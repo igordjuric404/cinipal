@@ -69,6 +69,33 @@ def human_user_id() -> str | None:
     return None
 
 
+HUB_NAME = "incidents"  # the general channel: one entry per incident. Not an `inc-` name.
+HUB: dict = {}
+
+
+def hub_channel() -> str:
+    """Find or create #incidents, join it, invite the person once. Return its id."""
+    if HUB.get("id"):
+        return HUB["id"]
+    cid = None
+    for page in client.conversations_list(types="public_channel", exclude_archived=True, limit=200):
+        cid = next((c["id"] for c in page.get("channels", []) if c["name"] == HUB_NAME), None)
+        if cid:
+            break
+    if cid is None:
+        cid = client.conversations_create(name=HUB_NAME)["channel"]["id"]
+    client.conversations_join(channel=cid)
+    person = human_user_id()
+    if person:
+        try:
+            client.conversations_invite(channel=cid, users=person)
+        except SlackApiError as e:
+            if e.response.get("error") != "already_in_channel":
+                raise
+    HUB["id"] = cid
+    return cid
+
+
 def alert_text(alert: dict) -> str:
     """Only what Grafana sends: rule name, labels, value, time.
     The connector reads this `text` as the alert context."""
@@ -201,6 +228,12 @@ def open_incident(alert: dict, items: list) -> None:
     inc["alert_ts"] = resp["ts"]
     client.conversations_setTopic(channel=cid, topic="Status: investigating")
     items.append(inc)
+    try:
+        hub = hub_channel()
+        inc["hub_ts"] = client.chat_postMessage(channel=hub, text=f":fire: {name}: <#{cid}>",
+                                                blocks=incident_blocks(inc))["ts"]
+    except Exception as e:  # noqa: BLE001 - the general channel must never break the incident flow
+        print(f"standin: could not post in #{HUB_NAME}: {type(e).__name__}", flush=True)
 
 
 def resolve_incident(inc: dict) -> None:
@@ -218,6 +251,15 @@ def resolve_incident(inc: dict) -> None:
                                text=f":white_check_mark: Resolved: {inc['alert']}", blocks=incident_blocks(inc))
         except SlackApiError as e:
             print(f"standin: could not update the incident message: {e.response.get('error')}", flush=True)
+    if inc.get("hub_ts"):
+        try:
+            hub = hub_channel()
+            client.chat_update(channel=hub, ts=inc["hub_ts"], text=f":white_check_mark: Resolved: {inc['alert']}",
+                               blocks=incident_blocks(inc))
+            secs = int((datetime.fromisoformat(inc["resolved_at"]) - datetime.fromisoformat(inc["opened_at"])).total_seconds())
+            client.chat_postMessage(channel=hub, thread_ts=inc["hub_ts"], text=f"Resolved after {secs} s")
+        except Exception as e:  # noqa: BLE001
+            print(f"standin: could not update #{HUB_NAME}: {type(e).__name__}", flush=True)
 
 
 @api.post("/alert")
@@ -267,4 +309,8 @@ def healthz():
 if __name__ == "__main__":
     AUTH.update(domain_guard(client).data)
     print(f"standin: Slack guard passed for {AUTH.get('url')}", flush=True)
+    try:
+        print(f"standin: #{HUB_NAME} is {hub_channel()}", flush=True)
+    except Exception as e:  # noqa: BLE001
+        print(f"standin: #{HUB_NAME} not ready, will retry at the first incident: {type(e).__name__}", flush=True)
     uvicorn.run(api, host="0.0.0.0", port=8090)
