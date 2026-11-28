@@ -49,7 +49,9 @@ What the person sees: `make incident` starts a random incident from a set of abo
 
 ## D. Ready to deploy, and open to the judges (added 28 Nov, 23:20)
 
-What the judges get: a link. On it they start a fake incident themselves. The bot really investigates it, with Grafana, the logs and the metrics, and they watch it happen. They can also click Approve. Milan can show the same thing on stage.
+What the judges get: access to the Slack test workspace. There they start a fake incident themselves. The bot really investigates it, with Grafana, the logs and the metrics, and they watch it happen in Slack. They can also click Approve. Milan can show the same thing on stage.
+
+Milan decided on 28 Nov, 23:25: no web app. Slack is the only way in for the judges. The public link for the hackathon is the screen-recorded video. Risk, known to Milan: the rules ask for a public link with no login, and for the jury to click through alone; Slack needs a login and a video cannot be clicked. Check this with the organizers.
 
 ### Deploy
 - The whole system runs on a remote machine (a VM), not on the laptop. One command: `make deploy` copies the code and `.env` to the VM over SSH (alias `nucipal-vm`), starts Docker Compose there, and waits until all services are healthy.
@@ -59,24 +61,20 @@ What the judges get: a link. On it they start a fake incident themselves. The bo
 - `make e2e` runs on the VM too. Before the link goes out: 3 green runs in a row on the VM.
 
 ### What the judges use
-Two ways in. Both can exist at the same time.
-1. **The public page (no login).** A web page with HTTPS. It has:
-   - A "Start a fake incident" button. It picks a random kind from C.
-   - A live view of the incident channel: the alert, the root cause, the evidence, the fix proposal, the recovery. It reads the same messages that Slack shows.
-   - An Approve button on the page, which runs the same plain-code fix path as Slack.
-   - A read-only link to Grafana (anonymous viewer), so they can see the alert and the graph go up and down.
-   - A link to join the Slack workspace, for those who want the real Slack view.
-2. **Slack.** Judges join the test workspace through an invite link. They see `#incidents` and each incident channel, and can click Approve there. Note: joining Slack needs an account, which counts as a login under the hackathon rules. So the public page is the part that meets the "no login" rule; Slack is the extra.
+- Milan adds the judges to the Slack test workspace (invite link or email invite).
+- In `#incidents`, a pinned message has a button "Start a fake incident". It starts a random kind from C. A slash command (for example `/fake-incident`) can do the same.
+- The judges then follow the new `inc-` channel: the alert, the root cause with evidence, the fix proposal, Approve, the recovery, and the filled `#incidents` entry.
+- They can ask the bot questions (feature A) and approve the runbook (feature B).
+- Optional: a read-only Grafana link in the bot's messages, so they can see the graph. This needs Grafana reachable from the internet (anonymous viewer behind a tunnel). Skip it if it costs time.
 
-### Guards (the link is public)
+### Guards (judges can start incidents)
 - One incident at a time. The button is off while one runs, and the page shows the running one.
 - A cooldown between incidents (for example 3 minutes) and a daily cap on incidents, because each one uses 2 to 3 Claude runs of the subscription.
 - If an incident hangs for more than 10 minutes, the system resets itself.
-- Only the page's own endpoints face the internet: start an incident, read the live view, approve. The admin endpoints of the demo app, the stand-in and the connector stay private.
+- Nothing on the VM needs to face the internet except SSH. Slack reaches the bot through Socket Mode, which is an outgoing connection. The admin endpoints of the demo app, the stand-in and the connector stay private.
 - The bot stays read-only; only the approved fix writes, as today.
 
 ### Needs Milan
-- A VM (Ubuntu 24.04, 4 vCPU, 8 GB RAM, public IPv4). Not a Tenderly cloud account.
-- A web address: a domain for the page, or a tunnel. A tunnel is quicker to set up.
-- Slack: turn on an invite link for the test workspace.
-- Decide who may click Approve: anyone who has the link, or only people in Slack.
+- A VM (Ubuntu 24.04, 4 vCPU, 8 GB RAM). Not a Tenderly cloud account.
+- Slack: invite the judges to the test workspace.
+- Decide who may click Approve: anyone in the workspace, or only some people.
