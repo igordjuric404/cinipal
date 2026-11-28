@@ -1,0 +1,108 @@
+"""Start one agent turn with `docker run` (spec 4.4) and read its output."""
+
+import json
+import os
+import subprocess
+import threading
+from collections import deque
+from typing import Callable
+
+from .messages import redact
+
+IMAGE = os.environ.get("AGENT_IMAGE", "nucipal-agent:latest")
+NETWORK = os.environ.get("AGENT_NETWORK", "nucipal_default")
+TIMEOUT = int(os.environ.get("AGENT_TURN_TIMEOUT", "300"))
+
+# Spec 4.3.1: the URLs to use when a key is empty (see demo/README.md).
+URL_DEFAULTS = {
+    "LOKI_URL": "http://lgtm:3100",
+    "PROM_URL": "http://lgtm:9090",
+    "GRAFANA_URL": "http://lgtm:3000",
+}
+
+
+def container_name(incident_id: str, turn: str) -> str:
+    return f"nucipal-agent-{incident_id}-{turn}"
+
+
+def docker_command(incident_id: str, turn: str) -> list[str]:
+    return [
+        "docker", "run", "--rm", "-i",
+        "--name", container_name(incident_id, turn),
+        "--network", NETWORK,
+        "-e", "CLAUDE_CODE_OAUTH_TOKEN", "-e", "AGENT_MODEL", "-e", "AGENT_MODE",
+        "-e", "LOKI_URL", "-e", "PROM_URL", "-e", "GRAFANA_URL",
+        "-v", f"nucipal-agent-state-{incident_id}:/state",
+        IMAGE, turn,
+    ]
+
+
+def run_turn(incident_id: str, turn: str, input_obj: dict,
+             on_line: Callable[[dict], None], timeout: int = TIMEOUT) -> dict:
+    """Run one turn. Calls on_line(obj) for each JSON line of stdout.
+    Returns the last `nucipal_result` object, or {"ok": False, "error": ...}."""
+    env = dict(os.environ)
+    # An empty value counts as not set.
+    for k, v in {**URL_DEFAULTS, "AGENT_MODEL": "sonnet", "AGENT_MODE": "real"}.items():
+        if not env.get(k):
+            env[k] = v
+    name = container_name(incident_id, turn)
+    subprocess.run(["docker", "rm", "-f", name], capture_output=True)  # old run with the same name
+
+    try:
+        proc = subprocess.Popen(
+            docker_command(incident_id, turn), env=env, text=True,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=1,
+        )
+    except OSError as e:
+        return {"type": "nucipal_result", "ok": False, "error": f"could not start docker: {e}"}
+
+    timed_out = threading.Event()
+
+    def kill():
+        timed_out.set()
+        subprocess.run(["docker", "kill", name], capture_output=True)
+        proc.kill()
+
+    timer = threading.Timer(timeout, kill)
+    timer.start()
+
+    stderr_tail: deque = deque(maxlen=20)
+    err_thread = threading.Thread(target=lambda: [stderr_tail.append(l) for l in proc.stderr], daemon=True)
+    err_thread.start()
+
+    result = None
+    try:
+        proc.stdin.write(json.dumps(input_obj) + "\n")
+        proc.stdin.close()
+        for raw in proc.stdout:
+            raw = raw.strip()
+            if not raw.startswith("{"):
+                continue
+            try:
+                obj = json.loads(raw)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(obj, dict):
+                continue
+            if obj.get("type") == "nucipal_result":
+                result = obj
+            try:
+                on_line(obj)
+            except Exception as e:  # progress is best effort
+                print(f"progress callback failed: {redact(e)}", flush=True)
+        proc.wait()
+    except (BrokenPipeError, OSError) as e:
+        proc.kill()
+        return {"type": "nucipal_result", "ok": False, "error": f"agent pipe error: {e}"}
+    finally:
+        timer.cancel()
+        err_thread.join(timeout=2)
+
+    if timed_out.is_set():
+        return {"type": "nucipal_result", "ok": False, "error": f"the agent turn took longer than {timeout} seconds"}
+    if result is None:
+        tail = redact("".join(stderr_tail))[-800:]
+        return {"type": "nucipal_result", "ok": False,
+                "error": f"no nucipal_result line (exit code {proc.returncode}). stderr: {tail}"}
+    return result

@@ -1,0 +1,102 @@
+# demo: orders-sync and its telemetry
+
+Status: written, **not run**. Nothing here was built or started yet.
+
+Fictional Acme service `orders-sync`, a load generator inside it, and one
+`grafana/otel-lgtm` container (Grafana, Loki, Prometheus). The contract is in
+`docs/build-spec.md`, section 4.1.
+
+## Start it alone
+
+From the repo root:
+
+```
+docker compose -p nucipal -f demo/compose.yml up -d --build
+docker compose -p nucipal -f demo/compose.yml ps
+curl -s localhost:8080/healthz
+```
+
+`orders-sync` is healthy only after it writes about 2 hours of mock log
+history. lgtm takes 30 to 90 seconds to start.
+
+Fault and fix by hand:
+
+```
+curl -s -X POST localhost:8080/admin/fault/nightly-price-import
+curl -s -X POST localhost:8080/admin/fix/rebuild-price-cache -H 'X-Approved-By: U000ANA' -H 'X-Proposal-Id: p-1'
+curl -s localhost:8080/admin/audit
+curl -s -X POST localhost:8080/admin/reset
+```
+
+Stop: `docker compose -p nucipal -f demo/compose.yml down`.
+
+## URLs for other containers on `nucipal_default`
+
+| Key | Value |
+|---|---|
+| `LOKI_URL` | `http://lgtm:3100` |
+| `PROM_URL` | `http://lgtm:9090` |
+| `GRAFANA_URL` | `http://lgtm:3000` |
+
+Loki and Prometheus are not published to the host. From the host, use
+Grafana on port 3000 (Explore), or the Grafana data source proxy:
+`http://localhost:3000/api/datasources/proxy/uid/loki/...` and
+`.../uid/prometheus/...`.
+
+## Labels
+
+- Logs: stream label `service_name` is `orders-sync` or `payment-webhook`.
+  Level is in `severity_text` (structured metadata): `INFO`, `WARN`, `ERROR`.
+- Metrics: `orders_sync_stale_price_ratio` and
+  `orders_sync_price_cache_age_seconds`, label `job="orders-sync"`.
+
+## Example queries
+
+LogQL (stale-price warnings):
+
+```
+curl -sG http://lgtm:3100/loki/api/v1/query_range \
+  --data-urlencode 'query={service_name="orders-sync"} |= "stale price served"' \
+  --data-urlencode 'since=30m' --data-urlencode 'limit=20'
+```
+
+PromQL (current stale ratio):
+
+```
+curl -sG http://lgtm:9090/api/v1/query \
+  --data-urlencode 'query=max(orders_sync_stale_price_ratio{job="orders-sync"})'
+```
+
+## Alert rule state (anonymous Viewer)
+
+```
+curl -s http://lgtm:3000/api/prometheus/grafana/api/v1/rules \
+  | jq '.data.groups[].rules[] | select(.name=="StalePrices") | .state'
+```
+
+The state is `inactive`, `pending` or `firing`.
+
+## What the app does
+
+- Load generator: 4 price lookups per second, each logs a request line.
+- Fault (`POST /admin/fault/nightly-price-import`): log lines from the import
+  job and the cache reset, then the cache holds yesterday's snapshot. 90% of
+  lookups log `stale price served ...` at WARN. The ratio goes over 0.5 in
+  about 10 seconds (10-second window, 5-second export).
+- Fix (`POST /admin/fix/rebuild-price-cache`): needs `X-Approved-By` and
+  `X-Proposal-Id`, else 400. The window is cleared, so the ratio is 0 at the
+  next export. Log line: `price-cache: rebuild done ... approved_by=<id>`.
+- False lead: `payment-webhook` logs `TLS handshake error ...` at ERROR every
+  3 to 8 seconds, in the history and live. The fault does not change it.
+- Mock history: about 2 hours of older log lines only. No older metric
+  points (Prometheus rejects old samples by default).
+- If the app restarts while lgtm keeps its data, Loki can reject the history
+  lines as too old for the stream. That is harmless.
+
+## Alert files
+
+`grafana/alerting/stale-prices.yaml`, mounted at
+`/otel-lgtm/grafana/conf/provisioning/alerting/`. Rule `StalePrices`
+(`max(orders_sync_stale_price_ratio) > 0.2`, every 10 s, pending 0), webhook
+contact point to `http://standin:8090/alert` with resolved messages on,
+policy `group_wait` 0s, `group_interval` 10s, `repeat_interval` 5m.

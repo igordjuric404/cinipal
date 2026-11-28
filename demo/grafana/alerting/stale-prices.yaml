@@ -1,0 +1,65 @@
+# Grafana alert provisioning for the orders-sync demo.
+# Mounted into the lgtm container at
+#   /otel-lgtm/grafana/conf/provisioning/alerting/
+# Holds: one contact point, one notification policy, one rule group.
+apiVersion: 1
+
+contactPoints:
+  - orgId: 1
+    name: standin-webhook
+    receivers:
+      - uid: standin-webhook
+        type: webhook
+        disableResolveMessage: false   # send "resolved" messages
+        settings:
+          url: http://standin:8090/alert
+          httpMethod: POST
+
+policies:
+  - orgId: 1
+    receiver: standin-webhook
+    group_by: ['alertname']
+    group_wait: 0s
+    group_interval: 10s
+    repeat_interval: 5m
+
+groups:
+  - orgId: 1
+    name: orders-sync
+    folder: Acme
+    interval: 10s
+    rules:
+      - uid: stale-prices
+        title: StalePrices
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: { from: 60, to: 0 }
+            datasourceUid: prometheus
+            model:
+              refId: A
+              expr: max(orders_sync_stale_price_ratio)
+              instant: true
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: { type: gt, params: [0.2] }
+        for: 0s
+        noDataState: OK
+        execErrState: OK
+        labels:
+          service: orders-sync
+          severity: critical
+        annotations:
+          summary: orders_sync_stale_price_ratio is over 0.2

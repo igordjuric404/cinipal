@@ -1,0 +1,114 @@
+"""Nucipal Slack connector: Bolt in Socket Mode plus a small HTTP API on 8070."""
+
+import os
+import sys
+
+import uvicorn
+from fastapi import Body, FastAPI, HTTPException
+from fastapi.responses import JSONResponse
+from slack_bolt import App
+from slack_bolt.adapter.socket_mode import SocketModeHandler
+from slack_bolt.request import BoltRequest
+from slack_sdk import WebClient
+
+from .eventlog import EventLog
+from .flow import Flow
+from .messages import redact
+
+
+def domain_guard(token: str) -> dict:
+    """Hard rule 2: stop unless the token belongs to the test workspace."""
+    domain = os.environ.get("SLACK_TEAM_DOMAIN", "").strip().removesuffix(".slack.com")
+    if not domain:
+        sys.exit("STOP: SLACK_TEAM_DOMAIN is empty.")
+    if not token or not os.environ.get("SLACK_APP_TOKEN"):
+        sys.exit("STOP: SLACK_BOT_TOKEN or SLACK_APP_TOKEN is empty.")
+    try:
+        auth = WebClient(token=token).auth_test().data
+    except Exception as e:
+        sys.exit(f"STOP: auth.test failed: {redact(e)}")
+    if f"//{domain}.slack.com" not in auth.get("url", ""):
+        sys.exit(f"STOP: the token belongs to {auth.get('url')}, not to {domain}.slack.com.")
+    return auth
+
+
+def build(auth: dict):
+    bot_token = os.environ["SLACK_BOT_TOKEN"]
+    app = App(token=bot_token)
+    events = EventLog(os.environ.get("EVENT_LOG_PATH", "/data/events.jsonl"))
+    flow = Flow(app.client, auth["user_id"], auth.get("bot_id", ""), events)
+
+    @app.event("channel_created")
+    def on_channel_created(event):
+        flow.on_channel_created(event.get("channel") or {})
+
+    # Events we get but do not use. A handler stops Bolt warnings.
+    @app.event("message")
+    def on_message():
+        pass
+
+    @app.event("member_joined_channel")
+    def on_member_joined():
+        pass
+
+    @app.event("app_mention")
+    def on_mention():
+        pass
+
+    # ack() first, slow work in a thread. Never respond(): use chat.update.
+    @app.action("approve_fix")
+    def on_approve(ack, body):
+        ack()
+        flow.start(flow.on_click, body, True)
+
+    @app.action("deny_fix")
+    def on_deny(ack, body):
+        ack()
+        flow.start(flow.on_click, body, False)
+
+    @app.action("preflight_click")
+    def on_preflight(ack, body):
+        ack()
+        flow.start(flow.on_preflight_click, body)
+
+    handler = SocketModeHandler(app, os.environ["SLACK_APP_TOKEN"])
+    api = FastAPI()
+
+    @api.get("/healthz")
+    def healthz():
+        connected = handler.client.is_connected()
+        body = {
+            "ok": connected,
+            "socket_mode": "connected" if connected else "disconnected",
+            "bot_user_id": auth["user_id"],
+            "team_domain": os.environ.get("SLACK_TEAM_DOMAIN", ""),
+        }
+        return JSONResponse(body, status_code=200 if connected else 503)
+
+    @api.get("/events")
+    def get_events(channel: str | None = None):
+        return events.get(channel)
+
+    @api.post("/test/slack-action")
+    def test_slack_action(payload: dict = Body(...)):
+        if os.environ.get("E2E_TEST_HOOKS", "0") != "1":
+            raise HTTPException(status_code=404, detail="test hooks are off")
+        if payload.get("type") != "block_actions":
+            raise HTTPException(status_code=400, detail="type must be block_actions")
+        payload["_nucipal_click_source"] = "test-hook"
+        resp = app.dispatch(BoltRequest(mode="socket_mode", body=payload))
+        return {"status": resp.status}
+
+    return handler, api
+
+
+def main() -> None:
+    auth = domain_guard(os.environ.get("SLACK_BOT_TOKEN", ""))
+    print(f"connector: Slack guard passed for {auth.get('url')} as {auth.get('user_id')}", flush=True)
+    handler, api = build(auth)
+    handler.connect()  # does not block; the HTTP server keeps the process alive
+    uvicorn.run(api, host="0.0.0.0", port=int(os.environ.get("CONNECTOR_PORT", "8070")))
+
+
+if __name__ == "__main__":
+    main()

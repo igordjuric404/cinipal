@@ -1,0 +1,8 @@
+# Build-only. The connector starts one container per agent turn with `docker run`.
+services:
+  agent-image:
+    image: nucipal-agent:latest
+    build:
+      context: ..
+      dockerfile: agent/Dockerfile
+    profiles: ["build"]

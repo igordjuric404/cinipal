@@ -1,0 +1,51 @@
+# connector: Nucipal Slack connector
+
+Status: written, **not run**. No Slack call, no Docker build and no agent run was made yet.
+
+Bolt for Python in Socket Mode, plus an HTTP API on port 8070 in the same process (spec 4.3). Tokens: `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN` (app "Nucipal"). At start it calls `auth.test` and stops if the workspace URL is not `<SLACK_TEAM_DOMAIN>.slack.com`.
+
+Only one connector may be connected to Slack at a time (hard rule 6). Stop any copy on a laptop before you start one on the VM.
+
+## What it does
+
+1. `channel_created` with a name that starts with `INCIDENT_CHANNEL_PREFIX`: join, post "I am on it" (`nucipal_ack`).
+2. Read the channel history every 2 s, up to 20 s, for the incident tool's first message. Its text is the alert context.
+3. Run the agent turn `investigate` with `docker run` (spec 4.4). One status message (`nucipal_status`) shows the tool the agent runs now.
+4. Post the root cause (`nucipal_root_cause`).
+5. Post the fix proposal. Text block `nucipal_fix_proposal_text`, buttons in the actions block `nucipal_fix_proposal` (`approve_fix`, `deny_fix`, value = proposal id). A fix that is not `rebuild_price_cache` on `orders-sync` is posted as text only, block `nucipal_fix_proposal`.
+6. Approve: `ack()`, then in a thread: check that the clicker is a person (`users.info`, not a bot), `chat.update` the buttons away ("Approved by @user"), `POST orders-sync:8080/admin/fix/rebuild-price-cache` with `X-Approved-By` and `X-Proposal-Id`, run the turn `verify`, post the recovery (`nucipal_recovery`).
+7. Deny: buttons removed, "Denied by @user". No fix.
+8. A proposal works once: `pending -> approved -> executed`. Other clicks do nothing.
+
+Each agent turn has a time limit (`AGENT_TURN_TIMEOUT`, default 300 s). On a failure the bot posts a `nucipal_error` message and logs an `error` event. Error text is cleaned of anything that looks like a token.
+
+Channels named `inc-preflight-...` get a one-button message instead (preflight step 3). A click logs `preflight_clicked` with the payload, without `token`, `response_url` and `trigger_id`.
+
+## HTTP API (port 8070)
+
+| Endpoint | Effect |
+|---|---|
+| `GET /healthz` | `{ok, socket_mode, bot_user_id, team_domain}`. 503 while Socket Mode is not connected. |
+| `GET /events?channel=<id>` | Event log of one incident. Without `channel`: all events. |
+| `POST /test/slack-action` | Only with `E2E_TEST_HOOKS=1`. Body: a `block_actions` payload. The event `fix_approved` then has `click_source: "test-hook"`. |
+
+Event log: `/data/events.jsonl` (named volume), one `{ts, incident_id, type, data}` per line.
+
+## Code
+
+| File | What |
+|---|---|
+| `app/main.py` | Start, domain guard, Bolt handlers, HTTP API. |
+| `app/flow.py` | The incident flow and the click handling. |
+| `app/agent.py` | `docker run` for one turn, stdout reader, time limit. |
+| `app/messages.py` | Pure text and block builders. No Slack calls. Easy to test. |
+| `app/eventlog.py` | JSON-lines event log with an index in memory. |
+
+Settings besides `.env`: `LOKI_URL`, `PROM_URL`, `GRAFANA_URL` are passed to the agent. If `.env` does not set them, the connector uses `http://lgtm:3100`, `http://lgtm:9090`, `http://lgtm:3000` (a guess; `demo/README.md` has the real values). Also `ORDERS_SYNC_URL` (default `http://orders-sync:8080`), `AGENT_IMAGE`, `AGENT_NETWORK`, `AGENT_TURN_TIMEOUT`.
+
+## Run
+
+From the repo root (the root compose file includes this one; the agent image `nucipal-agent:latest` must exist):
+
+    docker compose up -d --build connector
+    curl -s localhost:8070/healthz

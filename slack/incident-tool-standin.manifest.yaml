@@ -1,0 +1,25 @@
+display_information:
+  name: Incident Tool (stand-in)
+  description: Test stand-in for an incident tool. It opens and closes incident channels.
+  background_color: "#4a154b"
+features:
+  bot_user:
+    display_name: incident-tool
+    always_online: true
+oauth_config:
+  scopes:
+    bot:
+      - channels:manage
+      - channels:read
+      - channels:join
+      - channels:history
+      - chat:write
+      - chat:write.public
+      - pins:write
+      - pins:read
+      - reactions:read
+      - users:read
+settings:
+  org_deploy_enabled: false
+  socket_mode_enabled: false
+  token_rotation_enabled: false

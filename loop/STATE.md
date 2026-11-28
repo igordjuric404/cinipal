@@ -1,0 +1,38 @@
+# Loop state
+
+Read this first on each turn. Update it at the end of each turn.
+
+Spec: `docs/build-spec.md` (frozen). Loop rules: `build-loop.md` in the private research folder.
+
+## Now
+
+- Time of last update: Sat 28 Nov, 21:30. (Earlier notes in the loop files gave times up to 20 minutes ahead of the clock. Wave 1 really ran from about 21:17 to 21:26.)
+- Rung: 0 (nothing has run yet).
+- Wave 1 is done: four workers wrote the first code, one folder each. No worker ran Docker or installed packages.
+- Wave 2 is done (21:29 to 21:35): one integration worker read all folders against the spec and fixed the mismatches. It ran nothing. Its report: endpoints, ports, headers, block ids, action ids, the `docker run` line, the agent result line, label names and URLs match. It fixed the three agent events in `connector/app/flow.py`, empty-value defaults in `connector/app/agent.py`, the `environment:` blocks in three compose files, and one line in `agent/prompt-investigate.md` (excerpts without the helper's prefix). All Python pins exist on PyPI. `docker:27.3.1-cli` exists. `grafana/otel-lgtm` and the Claude Code CLI are not pinned.
+- Known risks for the first run, most likely first: (1) the preflight check 6 and the test expect `apiKeySource` to be exactly `"none"`; the real value for a subscription token is not known. Look at the raw value at the first real run and align the test (log it in `CHANGES.md`). (2) The Claude flags (`--tools`, `dontAsk`) and `--json-schema` with `$ref`, `anyOf`, `const` are not checked. (3) The `lgtm` image needs internet at start. (4) The replay fixtures do not match the real demo log lines; this matters only for looks.
+- The root `docker-compose.yml` parses (`docker compose config -q`). The `Makefile` is written, not run.
+
+| Worker | Folders | Status |
+|---|---|---|
+| Demo system | `demo/` | code written, not run. Guesses to test at the first run: (1) alert files mount at `/otel-lgtm/grafana/conf/provisioning/alerting/` (worker: about 85% sure). (2) `LOKI_URL=http://lgtm:3100`, `PROM_URL=http://lgtm:9090` (about 85%). (3) metric label `job="orders-sync"` (about 75%). (4) `execErrState: OK` and `noDataState: OK` are accepted (about 70%). (5) Loki takes 2 hours of old log lines: not checked. The `lgtm` image downloads a Grafana plugin at start, so it needs internet. |
+| Connector and stand-in | `connector/`, `standin/` | code written, not run. Open points: (1) it uses `http://lgtm:3100` and `:9090` when `LOKI_URL` and `PROM_URL` are empty: check against `demo/README.md`. (2) It gives channels named `inc-preflight-...` a one-button message and logs `preflight_clicked`: align with `e2e/preflight.py`, and keep only one Socket Mode process. (3) Package versions are pinned from memory: check at the first build. |
+| Agent and knowledge base | `agent/`, `kb/` | code written, not run. Read in the docs today: the answer of `--json-schema` is in `structured_output` on the last `result` line; the `init` line has `apiKeySource`. Guesses to test at the first run: (1) which `apiKeySource` value a subscription token shows. (2) `--json-schema` accepts `$defs`, `$ref`, `const`, `anyOf`. (3) The image installs Claude Code with the official install script, version not pinned. |
+| Test and preflight | `e2e/` | code written, not run. Its own choices: check 6 reads the agent result from the event log (spec 4.3.1 now says where); check 7 needs excerpts of 8 or more characters; check 10 also reads `click_source`; check 12 also checks the order of the 10 events; preflight check 3 fails while the connector runs. API guesses to test: the Grafana rules call for an anonymous Viewer, `apiKeySource: "none"`, the `sk-ant-` token prefix. |
+
+## Next steps
+
+1. Done: the four worker reports are collected. The root compose file and the `Makefile` exist.
+2. Done: the integration worker's report is collected. Its one edit inside `e2e/` is in `CHANGES.md`.
+3. Wait for `go` before any download, any Docker run, and any commit.
+4. After `go` and Docker: rung 1 (`make e2e-demo`).
+5. After the Slack tokens: `make preflight`, then rung 3.
+6. After the Claude token: rung 2, then rung 4.
+
+## Waiting on a person
+
+See `NEEDS_HUMAN.md`.
+
+## Attempts and stuck points
+
+None yet.

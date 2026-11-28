@@ -1,0 +1,10 @@
+# Root compose file. Each folder owns its own compose.yml.
+# Project name "nucipal" gives the network "nucipal_default".
+name: nucipal
+
+include:
+  - demo/compose.yml
+  - standin/compose.yml
+  - connector/compose.yml
+  - agent/compose.yml
+  - e2e/compose.yml

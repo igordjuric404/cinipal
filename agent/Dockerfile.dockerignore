@@ -1,0 +1,5 @@
+# Used by BuildKit for agent/Dockerfile. Send only kb/ and agent/ to the build.
+# This keeps .env (tokens) out of the build context.
+*
+!kb/
+!agent/

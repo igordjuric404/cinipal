@@ -1,0 +1,25 @@
+# Included by the root docker-compose.yml (project name nucipal).
+# Start with: docker compose run --rm e2e <script.py> [args]
+services:
+  e2e:
+    build: .
+    image: nucipal-e2e:latest
+    profiles: ["test"]
+    env_file: ../.env
+    # Spec 4.3.1: per-run settings and the default service URLs.
+    environment:
+      AGENT_MODE: ${AGENT_MODE:-real}
+      E2E_TEST_HOOKS: ${E2E_TEST_HOOKS:-0}
+      LOKI_URL: ${LOKI_URL:-http://lgtm:3100}
+      PROM_URL: ${PROM_URL:-http://lgtm:9090}
+      GRAFANA_URL: ${GRAFANA_URL:-http://lgtm:3000}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./runs:/app/e2e/runs
+      - ./fixtures:/app/e2e/fixtures
+      - ../slack:/app/slack:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import httpx, slack_sdk"]
+      interval: 30s
+      timeout: 5s
+      retries: 3

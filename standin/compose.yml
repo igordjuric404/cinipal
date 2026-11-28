@@ -1,0 +1,22 @@
+services:
+  standin:
+    build: .
+    image: nucipal-standin:latest
+    env_file: ../.env
+    # Spec 4.3.1: per-run setting. The shell (make e2e) can override it.
+    environment:
+      STANDIN_INVITE_HUMAN: ${STANDIN_INVITE_HUMAN:-0}
+    ports:
+      - "8090:8090"
+    volumes:
+      - standin-data:/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8090/healthz', timeout=3)"]
+      interval: 5s
+      timeout: 4s
+      retries: 10
+      start_period: 10s
+
+volumes:
+  standin-data:
