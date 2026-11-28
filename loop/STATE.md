@@ -15,7 +15,10 @@ Spec: `docs/build-spec.md` (frozen). Loop rules: `build-loop.md` in the private 
 - Open points: (1) check 2 has a small margin: 12 to 24 s against the 30 s limit, likely from the 10 s `group_interval`. (2) The agent sees earlier test runs in Loki and mentions them ("the import re-ran at ..."); this fades about 2 hours after the last test. (3) Not run yet: a person's click (rung 5).
 - Rung 5 is green (22:28): one run with Milan's real click passed all 12 checks. Event log: `fix_approved` by "Milan Došlić", `click_source: slack`. Proof: `e2e/runs/20261128T212230Z-real-wait`.
 - THE HAPPY PATH IS DONE on the laptop, by the spec's bar: rung 4 green 4 of 4, rung 5 once. Not done: the remote machine (no VM yet).
-- NEXT, in this order: (1) the design job below. (2) Raise the margin of check 2 if it is cheap (webhook delay after "firing"). (3) Write `loop/REPORT.md`. (4) Stop. The VM move and the public page wait for Milan.
+- Restyle done (22:45): the stand-in's incident message and the three bot messages follow `docs/slack-message-design.md`. Channels are now named `inc-<number>-staleprices`. After the restyle: 3 of 3 runs passed (1 replay, 2 real with all 12 checks).
+- Open points: (1) check 2 is close to its limit: 24 s against 30 s in 2 of 3 runs. Grafana sends the webhook about 20 s after the alert start; the cause is not found (guess: alert grouping inside Grafana, low confidence). (2) `standin/README.md` shows the old channel name format. (3) After back-to-back test runs the agent mentions the earlier runs; wait about 2 hours or restart `lgtm` with a clean volume before a demo.
+- THE LOOP HAS STOPPED (stop rule: nothing is left that works without a person). The heartbeat cron job is deleted. Morning report: `loop/REPORT.md`.
+- Waiting on Milan: a VM (SSH alias `nucipal-vm`) for the remote machine; then the public page for Sunday 15:30.
 - Milan plans to run the night in a NEW session: Opus with `--dangerously-skip-permissions`, started with `/loop 15m`. That session has no memory of this one. It works from this file, `docs/build-spec.md` and `build-loop.md`. The permission commands of Part 1, step D are then not needed.
 - Earlier note: at 21:51 all six secret keys in `.env` were empty. On each heartbeat: check which keys are filled (names only, never print values). Slack tokens filled: run `make preflight`, then rung 3 (`make e2e AGENT=replay CLICK=inject`). Claude token filled: run rung 2 (`make e2e-agent`). Both: rung 4.
 - Wave 1 is done: four workers wrote the first code, one folder each. No worker ran Docker or installed packages.
@@ -35,7 +38,7 @@ Spec: `docs/build-spec.md` (frozen). Loop rules: `build-loop.md` in the private 
 
 ## Next steps
 
-Design job, after rung 4 is green (not before; it must not break the checks): restyle the stand-in's incident message and the bot messages after `docs/slack-message-design.md` (layout of a real incident.io entry that Milan gave at 22:16; every incident has its own channel). Keep the block ids.
+DONE. Design job, after rung 4 is green (not before; it must not break the checks): restyle the stand-in's incident message and the bot messages after `docs/slack-message-design.md` (layout of a real incident.io entry that Milan gave at 22:16; every incident has its own channel). Keep the block ids.
 
 
 1. Done: the four worker reports are collected. The root compose file and the `Makefile` exist.

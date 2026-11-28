@@ -65,42 +65,62 @@ def error_message(what: str, detail: str) -> tuple[str, list]:
     return text, [_section("nucipal_error", text)]
 
 
+DIVIDER = {"type": "divider"}
+
+
+def _first_sentence(text: str) -> str:
+    text = str(text or "").strip()
+    m = re.match(r"(.+?[.!?])(\s|$)", text)
+    return m.group(1) if m else text
+
+
 def root_cause_message(result: dict) -> tuple[str, list]:
     rc = result.get("root_cause", {})
-    lines = [
-        f":mag: *Root cause:* {rc.get('summary', 'n/a')}",
-        f"Component: `{rc.get('component', '?')}`, trigger: `{rc.get('trigger_component', '?')}`",
+    head = [
+        ":mag: *Root cause found*",
+        rc.get("summary", "n/a"),
         "",
-        "*Evidence*",
+        f"*Component*: `{rc.get('component', '?')}`",
+        f"*Trigger*: `{rc.get('trigger_component', '?')}`",
     ]
-    for ev in result.get("evidence", []):
-        if ev.get("kind") == "log":
-            lines.append(f"• {_time(ev.get('ts'))} log: `{_cut(str(ev.get('excerpt', '')), 300)}`")
-        else:
-            lines.append(f"• {_time(ev.get('ts'))} metric: `{ev.get('query', '')}` = {_num(ev.get('value'))}")
-    ruled = result.get("ruled_out", [])
-    if ruled:
-        lines += ["", "*Ruled out*"]
-        lines += [f"• `{r.get('component', '?')}`: {r.get('why', '')}" for r in ruled]
     seen = result.get("seen_before") or {}
     if seen.get("count"):
-        lines += ["", f"*Seen before:* {seen['count']} times (source: `{seen.get('source', '?')}`)"]
-    lines += ["", f"*Confidence:* {result.get('confidence', '?')}"]
-    text = "\n".join(lines)
-    return f"Root cause: {rc.get('summary', 'n/a')}", [_section("nucipal_root_cause", text)]
+        head.append(f"*Seen before*: {seen['count']} times (`{seen.get('source', '?')}`)")
+    head.append(f"*Confidence*: {str(result.get('confidence', '?')).capitalize()}")
+    blocks = [_section("nucipal_root_cause", "\n".join(head))]
+
+    ev_lines = ["*Evidence*"]
+    for ev in result.get("evidence", []):
+        if ev.get("kind") == "log":
+            excerpt = _cut(str(ev.get("excerpt", "")), 300).replace("`", "'")
+            ev_lines.append(f"• {_time(ev.get('ts'))}  `{excerpt}`")
+        else:
+            ev_lines.append(f"• {_time(ev.get('ts'))}  metric `{ev.get('query', '')}` = *{_num(ev.get('value'))}*")
+    if len(ev_lines) > 1:
+        blocks += [DIVIDER, _section("nucipal_root_cause_evidence", "\n".join(ev_lines))]
+
+    ruled = result.get("ruled_out", [])
+    if ruled:
+        lines = ["*Ruled out*"] + [f"• `{r.get('component', '?')}`: {_first_sentence(r.get('why', ''))}" for r in ruled]
+        blocks += [DIVIDER, _section("nucipal_root_cause_ruled_out", "\n".join(lines))]
+    return f"Root cause: {rc.get('summary', 'n/a')}", blocks
 
 
 def fix_proposal_message(fix: dict, proposal_id: str, decision: str | None = None) -> tuple[str, list]:
     """The fix proposal. `decision` is None (show buttons), or a line like
     'Approved by <@U123>' that replaces the buttons."""
     action, target = fix.get("action", "none"), fix.get("target", "?")
-    body = (
-        f":wrench: *Proposed fix*\nAction: `{action}`\nTarget: `{target}`\nReason: {fix.get('reason', '')}"
-    )
+    lines = [
+        ":wrench: *Proposed fix*",
+        f"*Action*: `{action}`",
+        f"*Target*: `{target}`",
+        f"*Why*: {fix.get('reason', '')}",
+    ]
     if not is_allowed_fix(fix):
-        body += "\n_This action is not on the allow-list. I will not run it. A person must decide by hand._"
-        return f"Proposed fix: {action} on {target}", [_section("nucipal_fix_proposal", body)]
-    blocks = [_section("nucipal_fix_proposal_text", body)]
+        lines.append("_This action is not on the allow-list. I will not run it. A person must decide by hand._")
+        return f"Proposed fix: {action} on {target}", [_section("nucipal_fix_proposal", "\n".join(lines))]
+    lines.append("*Runs as*: the person who clicks Approve. Nothing runs before that.")
+    blocks = [_section("nucipal_fix_proposal_text", "\n".join(lines)), DIVIDER]
     if decision is None:
         blocks.append({
             "type": "actions",
@@ -127,12 +147,19 @@ def fix_result_message(fix: dict, http_status: int, approved_by: str) -> tuple[s
 
 def recovery_message(result: dict) -> tuple[str, list]:
     m = result.get("metric") or {}
-    head = ":white_check_mark: *Recovered.*" if result.get("recovered") else ":x: *Not recovered yet.*"
-    text = (
-        f"{head} {result.get('summary', '')}\n"
-        f"Metric `{m.get('query', '?')}`: before {_num(m.get('before'))}, after {_num(m.get('after'))}"
+    head = ":white_check_mark: *Recovered*" if result.get("recovered") else ":x: *Not recovered yet*"
+    metric = (
+        f"*Metric*: `{m.get('query', '?')}`\n"
+        f"*Before*: {_num(m.get('before'))}\n"
+        f"*After*: {_num(m.get('after'))}"
     )
-    return text, [_section("nucipal_recovery", text)]
+    word = "Recovered" if result.get("recovered") else "Not recovered yet"
+    text = f"{word}. Metric {m.get('query', '?')}: before {_num(m.get('before'))}, after {_num(m.get('after'))}"
+    return text, [
+        _section("nucipal_recovery", f"{head}\n{result.get('summary', '')}"),
+        DIVIDER,
+        _section("nucipal_recovery_metric", metric),
+    ]
 
 
 def preflight_message() -> tuple[str, list]:

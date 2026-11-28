@@ -11,3 +11,4 @@ One line per turn: time, rung, result.
 - 28 Nov 22:10. Real Slack tokens in `.env`. Worker started: preflight, rung 3, rung 4.
 - 28 Nov 22:10 to 22:33. Preflight (no click): pass. Rung 3: 3 of 3. Rung 4: 4 of 4, all 12 checks. Step times of the last run: fault to firing 8.1 s, firing to channel 19.8 s, channel to root cause 16.1 s, fix to alert normal 14.6 s, total 67.7 s. Fixes: message texts in `connector/app/messages.py`, one status text in `connector/app/flow.py`. 9 real Claude runs used.
 - 28 Nov 22:22 to 22:28. Rung 5 (`make e2e AGENT=real CLICK=wait`): 1 of 1 run passed, all 12 checks, with Milan's own click in Slack (`click_source: slack`). Proof: `e2e/runs/20261128T212230Z-real-wait`.
+- 28 Nov 22:35 to 22:45. Restyle of the Slack messages after `docs/slack-message-design.md`. 3 of 3 runs passed after it (1 replay, 2 real). Loop stopped: the rest needs a person.
