@@ -6,6 +6,15 @@ Spec: `docs/build-spec.md` (frozen). Loop rules: `build-loop.md` in the private 
 
 ## Now
 
+### NIGHT BUILD (started Sun 29 Nov, 00:25). The plan is `docs/night-plan.md`; Milan approved it.
+- Order: tests (all, locked) → D1 deploy → A ask → B runbook → C scenarios → D2 judge button → final regression → report. Freeze at 12:00.
+- Heartbeat cron at minutes 4, 19, 34, 49. `caffeinate` runs 16 h from 00:25.
+- Branch per feature (`feat-<x>`), fast-forward into `mvp` only when its gate is green. No push.
+- Step log (update after each step):
+  - 00:25 setup done. Next: test writers.
+
+### Earlier (Saturday)
+
 - Time of last update: Sat 28 Nov, 21:30. (Earlier notes in the loop files gave times up to 20 minutes ahead of the clock. Wave 1 really ran from about 21:17 to 21:26.)
 - Rung 1 is green (21:51): `make e2e-demo` passed 3 of 3 runs. Times are in `LOG.md`. Verified on the running system: `LOKI_URL=http://lgtm:3100`, `PROM_URL=http://lgtm:9090`, `GRAFANA_URL=http://lgtm:3000`; log label `service_name`; metric labels `job` and `service_name`; old log lines are in Loki; the alert rule loads from the file. The image `grafana/otel-lgtm` is not pinned (today: v0.41.2). Pin it by digest before the move to the VM.
 - The three other images build. The agent image passes the replay smoke test. Claude Code in the image: 2.1.332.

@@ -67,3 +67,6 @@ e2e-agent:
 e2e: build
 	AGENT_MODE=$(AGENT) E2E_TEST_HOOKS=$(HOOKS) STANDIN_INVITE_HUMAN=$(INVITE) $(DC) up -d --wait
 	AGENT_MODE=$(AGENT) E2E_TEST_HOOKS=$(HOOKS) STANDIN_INVITE_HUMAN=$(INVITE) $(DC) run --rm e2e happy_path.py --agent $(AGENT) --click $(CLICK)
+
+# Night build tests (docs/night-plan.md). Each test file group has its own make file.
+-include e2e/mk/*.mk
