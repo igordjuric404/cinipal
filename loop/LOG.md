@@ -13,3 +13,4 @@ One line per turn: time, rung, result.
 - 28 Nov 22:22 to 22:28. Rung 5 (`make e2e AGENT=real CLICK=wait`): 1 of 1 run passed, all 12 checks, with Milan's own click in Slack (`click_source: slack`). Proof: `e2e/runs/20261128T212230Z-real-wait`.
 - 28 Nov 22:35 to 22:45. Restyle of the Slack messages after `docs/slack-message-design.md`. 3 of 3 runs passed after it (1 replay, 2 real). Loop stopped: the rest needs a person.
 - 28 Nov 22:50 to 23:00. `#incidents` channel in `standin/app.py`. 2 of 2 runs passed (1 replay, 1 real).
+- 28 Nov 23:05 to 23:15. `#incidents` entry filled at resolve time (`standin/app.py`). 2 of 2 runs passed (1 replay, 1 real). `make demo-clean` built and removed again (Milan said no).

@@ -9,6 +9,8 @@ import os
 import re
 import sys
 import threading
+import urllib.parse
+import urllib.request
 from datetime import datetime, timezone
 
 import uvicorn
@@ -130,9 +132,61 @@ def _hhmmss(ts: str) -> str:
     return m.group(1) if m else "n/a"
 
 
-def incident_blocks(inc: dict) -> list:
+CONNECTOR_URL = os.environ.get("CONNECTOR_URL", "http://connector:8070")
+
+
+def _esc(text: str) -> str:
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def _first_sentence(text: str) -> str:
+    text = " ".join((text or "").split())
+    m = re.match(r"(.+?[.!?])(\s|$)", text)
+    return m.group(1) if m else text
+
+
+def _secs(start: str, end: str) -> int:
+    return int((datetime.fromisoformat(end) - datetime.fromisoformat(start)).total_seconds())
+
+
+def incident_outcome(inc: dict) -> dict:
+    """At resolve time only: read the connector's event log of this channel and
+    build the texts for Causes, Root Cause System and Steps to resolve.
+    On any failure return {}, so the old texts stay."""
+    url = f"{CONNECTOR_URL}/events?channel={urllib.parse.quote(inc['channel_id'])}"
+    try:
+        with urllib.request.urlopen(url, timeout=5) as r:
+            events = json.load(r)
+        last = {ev.get("type"): ev for ev in events}
+        out: dict = {}
+        rc_ev = last.get("root_cause_posted")
+        if rc_ev:
+            rc = ((rc_ev.get("data") or {}).get("result") or {}).get("root_cause") or {}
+            if rc.get("summary"):
+                out["causes"] = _esc(_first_sentence(rc["summary"]))
+            if rc.get("component"):
+                out["system"] = f"`{_esc(rc['component'])}`"
+            out["rc_secs"] = _secs(inc["opened_at"], rc_ev["ts"])
+        appr = last.get("fix_approved")
+        if appr:
+            d = appr.get("data") or {}
+            who = _esc(d.get("user_name") or "") or (f"<@{d['user_id']}>" if d.get("user_id") else "An engineer")
+            action = ((last.get("fix_executed") or last.get("fix_proposed") or {}).get("data") or {}).get("action")
+            action = f"`{_esc(action)}`" if action else "the fix"
+            hhmm = datetime.fromisoformat(appr["ts"]).astimezone(timezone.utc).strftime("%H:%M")
+            out["steps"] = (f"{who} approved {action} at {hhmm} UTC. "
+                            f"The alert cleared after {_secs(appr['ts'], inc['resolved_at'])} s.")
+        return out
+    except Exception as e:  # noqa: BLE001 - the incident must still resolve
+        print(f"standin: could not read the connector event log: {type(e).__name__}: {e}", flush=True)
+        return {}
+
+
+def incident_blocks(inc: dict, outcome: dict | None = None) -> list:
     """The incident entry: summary, fields, buttons (docs/slack-message-design.md).
-    At the start it holds only what Grafana sends; the causes are not known yet."""
+    At the start it holds only what Grafana sends; the causes are not known yet.
+    `outcome` (from incident_outcome) is given only at resolve time."""
+    outcome = outcome or {}
     resolved = bool(inc.get("resolved_at"))
     labels = inc.get("labels", {})
     service = labels.get("service", "unknown")
@@ -140,15 +194,16 @@ def incident_blocks(inc: dict) -> list:
         f"*Problem*: Alert `{inc['alert']}` fired on `{service}` "
         f"(value {inc.get('value', 'n/a')} at {inc.get('started', 'n/a')} UTC).\n"
         f"*Impact*: No confirmed user impact yet.\n"
-        f"*Causes*: Not known yet.\n"
+        f"*Causes*: {outcome.get('causes', 'Not known yet.')}\n"
         f"*Steps to resolve*: "
-        + ("The alert is back to normal in Grafana." if resolved else "Investigation started.")
+        + (outcome.get("steps") or
+           ("The alert is back to normal in Grafana." if resolved else "Investigation started."))
     )
     lead = f"<@{inc['lead']}>" if inc.get("lead") else "Ana"
     fields = "\n".join([
         f":control_knobs: *Type*: Incident Tool",
         f":fire: *Severity*: {labels.get('severity', 'unknown').capitalize()}",
-        f":atom_symbol: *Root Cause System*: not known yet",
+        f":atom_symbol: *Root Cause System*: {outcome.get('system', 'not known yet')}",
         f":pager: *Status*: {'Resolved' if resolved else 'Investigating'}",
         f":firefighter: *Incident Lead*: {lead}",
         f":handshake: *Triggered by*: <{GRAFANA_PUBLIC_URL}/alerting/list|Grafana Alerts>",
@@ -245,19 +300,22 @@ def resolve_incident(inc: dict) -> None:
     )
     client.conversations_setTopic(channel=inc["channel_id"], topic="Status: resolved")
     inc["resolved_at"] = now_iso()
+    outcome = incident_outcome(inc)
     if inc.get("alert_ts"):
         try:
             client.chat_update(channel=inc["channel_id"], ts=inc["alert_ts"],
-                               text=f":white_check_mark: Resolved: {inc['alert']}", blocks=incident_blocks(inc))
+                               text=f":white_check_mark: Resolved: {inc['alert']}", blocks=incident_blocks(inc, outcome))
         except SlackApiError as e:
             print(f"standin: could not update the incident message: {e.response.get('error')}", flush=True)
     if inc.get("hub_ts"):
         try:
             hub = hub_channel()
             client.chat_update(channel=hub, ts=inc["hub_ts"], text=f":white_check_mark: Resolved: {inc['alert']}",
-                               blocks=incident_blocks(inc))
-            secs = int((datetime.fromisoformat(inc["resolved_at"]) - datetime.fromisoformat(inc["opened_at"])).total_seconds())
-            client.chat_postMessage(channel=hub, thread_ts=inc["hub_ts"], text=f"Resolved after {secs} s")
+                               blocks=incident_blocks(inc, outcome))
+            reply = f"Resolved in {_secs(inc['opened_at'], inc['resolved_at'])} s from alert to recovery."
+            if "rc_secs" in outcome:
+                reply += f" Root cause found in {outcome['rc_secs']} s."
+            client.chat_postMessage(channel=hub, thread_ts=inc["hub_ts"], text=reply)
         except Exception as e:  # noqa: BLE001
             print(f"standin: could not update #{HUB_NAME}: {type(e).__name__}", flush=True)
 
