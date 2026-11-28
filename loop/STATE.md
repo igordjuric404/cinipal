@@ -7,11 +7,16 @@ Spec: `docs/build-spec.md` (frozen). Loop rules: `build-loop.md` in the private 
 ## Now
 
 - Time of last update: Sat 28 Nov, 21:30. (Earlier notes in the loop files gave times up to 20 minutes ahead of the clock. Wave 1 really ran from about 21:17 to 21:26.)
-- Rung: 0 (nothing has run yet).
+- Rung 1 is green (21:51): `make e2e-demo` passed 3 of 3 runs. Times are in `LOG.md`. Verified on the running system: `LOKI_URL=http://lgtm:3100`, `PROM_URL=http://lgtm:9090`, `GRAFANA_URL=http://lgtm:3000`; log label `service_name`; metric labels `job` and `service_name`; old log lines are in Loki; the alert rule loads from the file. The image `grafana/otel-lgtm` is not pinned (today: v0.41.2). Pin it by digest before the move to the VM.
+- The three other images build. The agent image passes the replay smoke test. Claude Code in the image: 2.1.332.
+- NOW WAITING ON TOKENS. At 21:51 all six secret keys in `.env` were empty. On each heartbeat: check which keys are filled (names only, never print values). Slack tokens filled: run `make preflight`, then rung 3 (`make e2e AGENT=replay CLICK=inject`). Claude token filled: run rung 2 (`make e2e-agent`). Both: rung 4.
 - Wave 1 is done: four workers wrote the first code, one folder each. No worker ran Docker or installed packages.
 - Wave 2 is done (21:29 to 21:35): one integration worker read all folders against the spec and fixed the mismatches. It ran nothing. Its report: endpoints, ports, headers, block ids, action ids, the `docker run` line, the agent result line, label names and URLs match. It fixed the three agent events in `connector/app/flow.py`, empty-value defaults in `connector/app/agent.py`, the `environment:` blocks in three compose files, and one line in `agent/prompt-investigate.md` (excerpts without the helper's prefix). All Python pins exist on PyPI. `docker:27.3.1-cli` exists. `grafana/otel-lgtm` and the Claude Code CLI are not pinned.
 - Known risks for the first run, most likely first: (1) the preflight check 6 and the test expect `apiKeySource` to be exactly `"none"`; the real value for a subscription token is not known. Look at the raw value at the first real run and align the test (log it in `CHANGES.md`). (2) The Claude flags (`--tools`, `dontAsk`) and `--json-schema` with `$ref`, `anyOf`, `const` are not checked. (3) The `lgtm` image needs internet at start. (4) The replay fixtures do not match the real demo log lines; this matters only for looks.
 - The root `docker-compose.yml` parses (`docker compose config -q`). The `Makefile` is written, not run.
+- 21:45: Milan said `go` (downloads, local commits with no push, bot actions in the test workspace, SSH to the VM, heartbeat, caffeinate). Docker Desktop runs (12 CPUs, 31 GB). Branch `mvp`, first commit `fd72e30` (scaffold, nothing run). The heartbeat cron job runs at minutes 4, 19, 34, 49. `caffeinate` runs for 12 hours.
+- Wave 3 is running since 21:47, two workers: (a) rung 1, `make e2e-demo` until 3 passes in a row, owns `demo/` and bug fixes in `e2e/`; (b) image builds for `standin/`, `connector/`, `agent/` and the replay smoke test of the agent image.
+- Tokens: Milan made the Slack workspace. A browser agent makes the two Slack apps and prints the four `.env` lines; Milan pastes them here. The Claude token comes from `claude setup-token` by hand. The permission commands (Part 1, step D) are not run yet.
 
 | Worker | Folders | Status |
 |---|---|---|

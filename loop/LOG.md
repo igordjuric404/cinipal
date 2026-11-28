@@ -1,0 +1,9 @@
+# Loop log
+
+One line per turn: time, rung, result.
+
+- 28 Nov 21:17 to 21:26. Wave 1. Four workers wrote the first code. Nothing run.
+- 28 Nov 21:29 to 21:35. Wave 2. One integration worker fixed mismatches against the spec. Nothing run.
+- 28 Nov 21:45. `go` from Milan. Docker up. Branch `mvp`, commit `fd72e30`.
+- 28 Nov 21:47 to 21:51. Rung 1 (`make e2e-demo`): 3 of 3 runs passed, on the first try. Fault to "firing": 8.1 s, 14.1 s, 8.0 s. Fix to "normal": 9.1 s, 12.1 s, 12.1 s. Proof: `e2e/runs/20261128T204733Z-demo`, `...204805Z-demo`, `...204842Z-demo`.
+- 28 Nov 21:47 to 21:51. Image builds: `standin`, `connector`, `agent` build. Agent image in replay mode gives a valid result for both turns. One fix: `agent/bin/nucipal-agent` no longer accepts empty input.

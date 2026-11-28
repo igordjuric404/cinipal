@@ -1,6 +1,10 @@
 # demo: orders-sync and its telemetry
 
-Status: written, **not run**. Nothing here was built or started yet.
+Status: **runs**. Rung 1 (`make e2e-demo`) passed 3 times in a row on
+28 Nov 2026, 21:47 to 21:49 Belgrade time. Image `grafana/otel-lgtm` was
+v0.41.2 with Grafana 13.3.1 (the image is not pinned).
+Measured: fault call to "firing" 8.1 s, 14.1 s, 8.0 s; fix call to "normal"
+9.1 s, 12.1 s, 12.1 s.
 
 Fictional Acme service `orders-sync`, a load generator inside it, and one
 `grafana/otel-lgtm` container (Grafana, Loki, Prometheus). The contract is in
@@ -32,11 +36,13 @@ Stop: `docker compose -p nucipal -f demo/compose.yml down`.
 
 ## URLs for other containers on `nucipal_default`
 
-| Key | Value |
-|---|---|
-| `LOKI_URL` | `http://lgtm:3100` |
-| `PROM_URL` | `http://lgtm:9090` |
-| `GRAFANA_URL` | `http://lgtm:3000` |
+Checked from a separate container on the network (all HTTP 200):
+
+| Key | Value | Check |
+|---|---|---|
+| `LOKI_URL` | `http://lgtm:3100` | `GET /ready` |
+| `PROM_URL` | `http://lgtm:9090` | `GET /-/ready` |
+| `GRAFANA_URL` | `http://lgtm:3000` | `GET /api/health` |
 
 Loki and Prometheus are not published to the host. From the host, use
 Grafana on port 3000 (Explore), or the Grafana data source proxy:
@@ -45,10 +51,19 @@ Grafana on port 3000 (Explore), or the Grafana data source proxy:
 
 ## Labels
 
-- Logs: stream label `service_name` is `orders-sync` or `payment-webhook`.
-  Level is in `severity_text` (structured metadata): `INFO`, `WARN`, `ERROR`.
-- Metrics: `orders_sync_stale_price_ratio` and
-  `orders_sync_price_cache_age_seconds`, label `job="orders-sync"`.
+Checked on the running system:
+
+- Logs: the only indexed label is `service_name`. Its values are
+  `orders-sync` and `payment-webhook`. Level is in `severity_text`
+  (structured metadata): `INFO`, `WARN`, `ERROR`. Loki also adds
+  `detected_level` (`info`, `warn`, `error`). Log attributes such as
+  `component` and `sku` are structured metadata too.
+- Metrics: the series is
+  `orders_sync_stale_price_ratio{job="orders-sync", service_name="orders-sync"}`.
+  `orders_sync_price_cache_age_seconds` has the same labels.
+- Mock history: Loki holds `orders-sync` lines and `payment-webhook`
+  `TLS handshake error` lines from 2 hours before the app start.
+- The `payment-webhook` TLS errors continue live, before and after the fault.
 
 ## Example queries
 
@@ -74,7 +89,10 @@ curl -s http://lgtm:3000/api/prometheus/grafana/api/v1/rules \
   | jq '.data.groups[].rules[] | select(.name=="StalePrices") | .state'
 ```
 
-The state is `inactive`, `pending` or `firing`.
+This call needs no login. It also works from the host on
+`http://localhost:3000`. The state is `inactive`, `pending` or `firing`.
+The rule shows `"provenance": "file"`: Grafana loads it from the mounted
+file. It lives in folder `Acme`, group `orders-sync`, uid `stale-prices`.
 
 ## What the app does
 

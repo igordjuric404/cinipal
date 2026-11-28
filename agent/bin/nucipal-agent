@@ -34,7 +34,7 @@ case "$turn" in
 esac
 
 input="$(cat)"
-printf '%s' "$input" | jq -e 'type == "object"' >/dev/null 2>&1 || fail "stdin is not one JSON object"
+printf '%s' "$input" | jq -se 'length == 1 and (.[0] | type == "object")' >/dev/null 2>&1 || fail "stdin is not one JSON object"
 
 # Read the init and result lines of the stream. Print the final result line.
 finish() {
