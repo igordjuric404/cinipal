@@ -1,6 +1,6 @@
 # Next features (decided by Milan, 28 Nov 2026, 23:05; not built yet)
 
-Milan chose these three. Build them only when he says go. Order to build: A, then B, then C. They touch the same files (`connector/app/`, `agent/`), so build them one after the other, never in parallel. Only one test run can use the Docker stack at a time.
+Milan chose these four. Build them only when he says go. Order to build: A, then B, then C, then D. D needs C for its random incidents. They touch the same files (`connector/app/`, `agent/`), so build them one after the other, never in parallel. Only one test run can use the Docker stack at a time.
 
 Each feature keeps the 12 checks of `docs/build-spec.md` green. Each one gets its own new test script; the existing test does not change.
 
@@ -46,3 +46,37 @@ What the person sees: `make incident` starts a random incident from a set of abo
 - The agent's result schema gets the new components and actions.
 - Test: a new target `make e2e-scenarios` runs each kind once with the real agent and an injected click. It checks: the alert fires, the channel opens, the root cause names the right component, the proposed action is the right one, and the alert clears after the fix. The 12-check test stays on stale prices.
 - Cost: each kind uses 2 to 3 real Claude runs per test run.
+
+## D. Ready to deploy, and open to the judges (added 28 Nov, 23:20)
+
+What the judges get: a link. On it they start a fake incident themselves. The bot really investigates it, with Grafana, the logs and the metrics, and they watch it happen. They can also click Approve. Milan can show the same thing on stage.
+
+### Deploy
+- The whole system runs on a remote machine (a VM), not on the laptop. One command: `make deploy` copies the code and `.env` to the VM over SSH (alias `nucipal-vm`), starts Docker Compose there, and waits until all services are healthy.
+- `.env` goes to the VM with file mode 600. Tokens never go into an image.
+- Pin all images (`grafana/otel-lgtm` by digest) and the Claude Code version, so the VM runs what the tests ran.
+- Every service restarts by itself (`restart: unless-stopped`). After a VM reboot, everything comes back.
+- `make e2e` runs on the VM too. Before the link goes out: 3 green runs in a row on the VM.
+
+### What the judges use
+Two ways in. Both can exist at the same time.
+1. **The public page (no login).** A web page with HTTPS. It has:
+   - A "Start a fake incident" button. It picks a random kind from C.
+   - A live view of the incident channel: the alert, the root cause, the evidence, the fix proposal, the recovery. It reads the same messages that Slack shows.
+   - An Approve button on the page, which runs the same plain-code fix path as Slack.
+   - A read-only link to Grafana (anonymous viewer), so they can see the alert and the graph go up and down.
+   - A link to join the Slack workspace, for those who want the real Slack view.
+2. **Slack.** Judges join the test workspace through an invite link. They see `#incidents` and each incident channel, and can click Approve there. Note: joining Slack needs an account, which counts as a login under the hackathon rules. So the public page is the part that meets the "no login" rule; Slack is the extra.
+
+### Guards (the link is public)
+- One incident at a time. The button is off while one runs, and the page shows the running one.
+- A cooldown between incidents (for example 3 minutes) and a daily cap on incidents, because each one uses 2 to 3 Claude runs of the subscription.
+- If an incident hangs for more than 10 minutes, the system resets itself.
+- Only the page's own endpoints face the internet: start an incident, read the live view, approve. The admin endpoints of the demo app, the stand-in and the connector stay private.
+- The bot stays read-only; only the approved fix writes, as today.
+
+### Needs Milan
+- A VM (Ubuntu 24.04, 4 vCPU, 8 GB RAM, public IPv4). Not a Tenderly cloud account.
+- A web address: a domain for the page, or a tunnel. A tunnel is quicker to set up.
+- Slack: turn on an invite link for the test workspace.
+- Decide who may click Approve: anyone who has the link, or only people in Slack.
