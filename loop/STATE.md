@@ -11,7 +11,9 @@ Spec: `docs/build-spec.md` (frozen). Loop rules: `build-loop.md` in the private 
 - The three other images build. The agent image passes the replay smoke test. Claude Code in the image: 2.1.332.
 - Rung 2 is green (22:04): the real agent alone passed 3 runs in a row (3 of 4 in total; run 1 failed on the schema files, fixed). `apiKeySource` is `"none"`. One `investigate` turn takes 12 to 20 s on `claude-sonnet-5-5`. The `verify` turn works (1 run by hand). Details in `LOG.md`.
 - Known weak point, not fixed: inside the agent container, read-only shell commands (`cat`, `find`, `sed`) run without an allow rule, and the Claude token is in the container environment. Not a hard wall. Out of scope for the happy path; put it in the morning report.
-- NEXT: the Slack tokens. When the four Slack keys in `.env` are filled: `make preflight-click` (Milan clicks once), then rung 3 (`make e2e AGENT=replay CLICK=inject`), then rung 4 (`make e2e AGENT=real CLICK=inject`, 3 passes in a row), then rung 5 with Milan's click.
+- Rung 3 and rung 4 are green (22:33). Preflight without the click: checks 1, 2, 3, 5, 6, 8 pass. Rung 3: 3 of 3 runs. Rung 4 (real agent, injected click): 4 of 4 runs, all 12 checks. Total time from the fault to "Alert resolved": 67.7 s in the last run. Details in `LOG.md`.
+- Open points: (1) check 2 has a small margin: 12 to 24 s against the 30 s limit, likely from the 10 s `group_interval`. (2) The agent sees earlier test runs in Loki and mentions them ("the import re-ran at ..."); this fades about 2 hours after the last test. (3) Not run yet: a person's click (rung 5).
+- NEXT: rung 5: `make e2e AGENT=real CLICK=wait`, Milan clicks Approve in Slack. Then the design job below. Then stop: the happy path is done.
 - Milan plans to run the night in a NEW session: Opus with `--dangerously-skip-permissions`, started with `/loop 15m`. That session has no memory of this one. It works from this file, `docs/build-spec.md` and `build-loop.md`. The permission commands of Part 1, step D are then not needed.
 - Earlier note: at 21:51 all six secret keys in `.env` were empty. On each heartbeat: check which keys are filled (names only, never print values). Slack tokens filled: run `make preflight`, then rung 3 (`make e2e AGENT=replay CLICK=inject`). Claude token filled: run rung 2 (`make e2e-agent`). Both: rung 4.
 - Wave 1 is done: four workers wrote the first code, one folder each. No worker ran Docker or installed packages.
@@ -30,6 +32,9 @@ Spec: `docs/build-spec.md` (frozen). Loop rules: `build-loop.md` in the private 
 | Test and preflight | `e2e/` | code written, not run. Its own choices: check 6 reads the agent result from the event log (spec 4.3.1 now says where); check 7 needs excerpts of 8 or more characters; check 10 also reads `click_source`; check 12 also checks the order of the 10 events; preflight check 3 fails while the connector runs. API guesses to test: the Grafana rules call for an anonymous Viewer, `apiKeySource: "none"`, the `sk-ant-` token prefix. |
 
 ## Next steps
+
+Design job, after rung 4 is green (not before; it must not break the checks): restyle the stand-in's incident message and the bot messages after `docs/slack-message-design.md` (layout of a real incident.io entry that Milan gave at 22:16; every incident has its own channel). Keep the block ids.
+
 
 1. Done: the four worker reports are collected. The root compose file and the `Makefile` exist.
 2. Done: the integration worker's report is collected. Its one edit inside `e2e/` is in `CHANGES.md`.

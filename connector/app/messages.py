@@ -28,6 +28,20 @@ def _cut(text: str, n: int = MAX_SECTION) -> str:
     return text if len(text) <= n else text[: n - 3] + "..."
 
 
+def _time(ts) -> str:
+    """'2026-11-28T21:16:07.595Z' -> '21:16:07'. Anything else stays as it is."""
+    m = re.search(r"T(\d\d:\d\d:\d\d)", str(ts or ""))
+    return m.group(1) if m else str(ts or "?")
+
+
+def _num(value) -> str:
+    """0.8974358974358975 -> '0.9'. Not a number: as it is."""
+    try:
+        return f"{float(value):.2f}".rstrip("0").rstrip(".")
+    except (TypeError, ValueError):
+        return str(value)
+
+
 def _section(block_id: str, text: str) -> dict:
     return {"type": "section", "block_id": block_id, "text": {"type": "mrkdwn", "text": _cut(text)}}
 
@@ -61,10 +75,9 @@ def root_cause_message(result: dict) -> tuple[str, list]:
     ]
     for ev in result.get("evidence", []):
         if ev.get("kind") == "log":
-            lines.append(f"> `{_cut(str(ev.get('excerpt', '')), 300)}`")
-            lines.append(f"  log query `{ev.get('query', '')}` at {ev.get('ts', '?')}")
+            lines.append(f"• {_time(ev.get('ts'))} log: `{_cut(str(ev.get('excerpt', '')), 300)}`")
         else:
-            lines.append(f"• metric `{ev.get('query', '')}` = {ev.get('value')} at {ev.get('ts', '?')}")
+            lines.append(f"• {_time(ev.get('ts'))} metric: `{ev.get('query', '')}` = {_num(ev.get('value'))}")
     ruled = result.get("ruled_out", [])
     if ruled:
         lines += ["", "*Ruled out*"]
@@ -117,7 +130,7 @@ def recovery_message(result: dict) -> tuple[str, list]:
     head = ":white_check_mark: *Recovered.*" if result.get("recovered") else ":x: *Not recovered yet.*"
     text = (
         f"{head} {result.get('summary', '')}\n"
-        f"Metric `{m.get('query', '?')}`: before {m.get('before')} -> after {m.get('after')}"
+        f"Metric `{m.get('query', '?')}`: before {_num(m.get('before'))}, after {_num(m.get('after'))}"
     )
     return text, [_section("nucipal_recovery", text)]
 

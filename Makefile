@@ -27,8 +27,9 @@ build:
 	$(DC) --profile build build agent-image
 	$(DC) --profile test build
 
+# Plain start for a demo: the person gets invited to each incident channel.
 up: build
-	$(DC) up -d --wait
+	STANDIN_INVITE_HUMAN=1 $(DC) up -d --wait
 
 down:
 	$(DC) down
@@ -65,4 +66,4 @@ e2e-agent:
 
 e2e: build
 	AGENT_MODE=$(AGENT) E2E_TEST_HOOKS=$(HOOKS) STANDIN_INVITE_HUMAN=$(INVITE) $(DC) up -d --wait
-	$(DC) run --rm e2e happy_path.py --agent $(AGENT) --click $(CLICK)
+	AGENT_MODE=$(AGENT) E2E_TEST_HOOKS=$(HOOKS) STANDIN_INVITE_HUMAN=$(INVITE) $(DC) run --rm e2e happy_path.py --agent $(AGENT) --click $(CLICK)

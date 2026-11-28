@@ -121,7 +121,7 @@ class Flow:
                 "proposal_id": proposal_id, "action": fix.get("action"), "target": fix.get("target"),
                 "allowed": allowed, "message_ts": ts,
             })
-            self.update(cid, status_ts, M.status_message("Investigation done. Waiting for a decision on the fix."))
+            self.update(cid, status_ts, M.status_message("Investigation done. The root cause and the fix proposal are below."))
         except Exception as e:
             self.fail(cid, "I could not post the result.", str(e))
 
