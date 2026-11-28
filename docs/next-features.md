@@ -58,7 +58,7 @@ Milan decided on 28 Nov, 23:25: no web app. Slack is the only way in for the jud
 - `.env` goes to the VM with file mode 600. Tokens never go into an image.
 - Pin all images (`grafana/otel-lgtm` by digest) and the Claude Code version, so the VM runs what the tests ran.
 - Every service restarts by itself (`restart: unless-stopped`). After a VM reboot, everything comes back.
-- `make e2e` runs on the VM too. Before the link goes out: 3 green runs in a row on the VM.
+- `make e2e` runs on the VM too. Before the judges get access: 3 green runs in a row on the VM.
 
 ### What the judges use
 - Milan adds the judges to the Slack test workspace (invite link or email invite).
