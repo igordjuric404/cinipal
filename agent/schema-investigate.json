@@ -1,24 +1,48 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Nucipal investigate result",
   "type": "object",
   "additionalProperties": false,
-  "required": ["root_cause", "evidence", "ruled_out", "seen_before", "fix", "confidence"],
-  "$defs": {
-    "component": {
-      "type": "string",
-      "enum": ["price-cache", "price-import", "payment-webhook", "orders-api", "database"]
-    }
-  },
+  "required": [
+    "root_cause",
+    "evidence",
+    "ruled_out",
+    "seen_before",
+    "fix",
+    "confidence"
+  ],
   "properties": {
     "root_cause": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["summary", "component", "trigger_component"],
+      "required": [
+        "summary",
+        "component",
+        "trigger_component"
+      ],
       "properties": {
-        "summary": {"type": "string"},
-        "component": {"$ref": "#/$defs/component"},
-        "trigger_component": {"$ref": "#/$defs/component"}
+        "summary": {
+          "type": "string"
+        },
+        "component": {
+          "type": "string",
+          "enum": [
+            "price-cache",
+            "price-import",
+            "payment-webhook",
+            "orders-api",
+            "database"
+          ]
+        },
+        "trigger_component": {
+          "type": "string",
+          "enum": [
+            "price-cache",
+            "price-import",
+            "payment-webhook",
+            "orders-api",
+            "database"
+          ]
+        }
       }
     },
     "evidence": {
@@ -29,23 +53,54 @@
           {
             "type": "object",
             "additionalProperties": false,
-            "required": ["kind", "query", "excerpt", "ts"],
+            "required": [
+              "kind",
+              "query",
+              "excerpt",
+              "ts"
+            ],
             "properties": {
-              "kind": {"const": "log"},
-              "query": {"type": "string", "description": "The LogQL query that returned the line."},
-              "excerpt": {"type": "string", "description": "An exact part of one log line, copied character for character."},
-              "ts": {"type": "string", "description": "Time of the log line, UTC, ISO 8601."}
+              "kind": {
+                "const": "log"
+              },
+              "query": {
+                "type": "string",
+                "description": "The LogQL query that returned the line."
+              },
+              "excerpt": {
+                "type": "string",
+                "description": "An exact part of one log line, copied character for character."
+              },
+              "ts": {
+                "type": "string",
+                "description": "Time of the log line, UTC, ISO 8601."
+              }
             }
           },
           {
             "type": "object",
             "additionalProperties": false,
-            "required": ["kind", "query", "value", "ts"],
+            "required": [
+              "kind",
+              "query",
+              "value",
+              "ts"
+            ],
             "properties": {
-              "kind": {"const": "metric"},
-              "query": {"type": "string", "description": "The PromQL query."},
-              "value": {"type": "number"},
-              "ts": {"type": "string", "description": "Time of the point, UTC, ISO 8601."}
+              "kind": {
+                "const": "metric"
+              },
+              "query": {
+                "type": "string",
+                "description": "The PromQL query."
+              },
+              "value": {
+                "type": "number"
+              },
+              "ts": {
+                "type": "string",
+                "description": "Time of the point, UTC, ISO 8601."
+              }
             }
           }
         ]
@@ -56,32 +111,78 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["component", "why"],
+        "required": [
+          "component",
+          "why"
+        ],
         "properties": {
-          "component": {"$ref": "#/$defs/component"},
-          "why": {"type": "string"}
+          "component": {
+            "type": "string",
+            "enum": [
+              "price-cache",
+              "price-import",
+              "payment-webhook",
+              "orders-api",
+              "database"
+            ]
+          },
+          "why": {
+            "type": "string"
+          }
         }
       }
     },
     "seen_before": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["count", "source"],
+      "required": [
+        "count",
+        "source"
+      ],
       "properties": {
-        "count": {"type": "integer", "minimum": 0},
-        "source": {"type": "string", "description": "Knowledge base file, for example runbooks/stale-prices.md."}
+        "count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "source": {
+          "type": "string",
+          "description": "Knowledge base file, for example runbooks/stale-prices.md."
+        }
       }
     },
     "fix": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["action", "target", "reason"],
+      "required": [
+        "action",
+        "target",
+        "reason"
+      ],
       "properties": {
-        "action": {"type": "string", "enum": ["rebuild_price_cache", "restart_service", "none"]},
-        "target": {"type": "string", "description": "Service name, for example orders-sync."},
-        "reason": {"type": "string"}
+        "action": {
+          "type": "string",
+          "enum": [
+            "rebuild_price_cache",
+            "restart_service",
+            "none"
+          ]
+        },
+        "target": {
+          "type": "string",
+          "description": "Service name, for example orders-sync."
+        },
+        "reason": {
+          "type": "string"
+        }
       }
     },
-    "confidence": {"type": "string", "enum": ["high", "medium", "low"]}
+    "confidence": {
+      "type": "string",
+      "enum": [
+        "high",
+        "medium",
+        "low"
+      ]
+    }
   }
 }

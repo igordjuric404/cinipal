@@ -98,8 +98,10 @@ Replay: set `AGENT_MODE=replay`. No token and no network are needed.
 
 ## Open points
 
-- Which `apiKeySource` value a `CLAUDE_CODE_OAUTH_TOKEN` run shows is not in the docs.
+- Seen on 28 Nov (Claude Code 2.1.332): a `CLAUDE_CODE_OAUTH_TOKEN` run shows `apiKeySource: "none"`.
   The script accepts every value except `ANTHROPIC_API_KEY` and `apiKeyHelper`. The fixture uses `none`.
+- `--json-schema` refuses a schema with `"$schema": ".../draft/2020-12/schema"`. The schema files
+  have no `$schema`, `$defs` or `$ref` now (the component enum is written out). `anyOf` and `const` work.
 - The built-in read-only commands (`cat`, `ls`, `grep`) still run without an allow rule.
   The token is in the container's environment. The prompt does not ask for it, but this is not a hard wall.
 - `LOKI_URL` and `PROM_URL` must be the base URL. The helpers add `/loki/api/v1/query_range`
