@@ -56,6 +56,7 @@ class Flow:
         self.turn_numbers: dict[str, int] = {}  # channel id -> number of the last agent container
         self.names: dict[str, str] = {}  # channel id -> channel name
         self.asked: set[tuple[str, str]] = set()  # (channel id, message ts) of mentions already handled
+        self.asking: set[tuple[str, str]] = set()  # mentions being handled now (no reply posted yet)
         self.restore()
         self.runbooks = Runbooks(self)  # feature B: the runbook draft after "Recovered"
 
@@ -72,12 +73,13 @@ class Flow:
 
     # ---------- helpers ----------
 
+    # Every message goes through redact_all: agent text never carries a token to Slack.
     def post(self, channel: str, msg: tuple[str, list]) -> str:
-        text, blocks = msg
+        text, blocks = M.redact_all(msg)
         return self.client.chat_postMessage(channel=channel, text=text, blocks=blocks)["ts"]
 
     def update(self, channel: str, ts: str, msg: tuple[str, list]) -> None:
-        text, blocks = msg
+        text, blocks = M.redact_all(msg)
         self.client.chat_update(channel=channel, ts=ts, text=text, blocks=blocks)
 
     def fail(self, channel: str, what: str, detail: str) -> None:
@@ -377,43 +379,61 @@ class Flow:
         return M.redact(text.strip())[:MAX_QUESTION_CHARS]
 
     def reply(self, channel: str, thread_ts: str, msg: tuple[str, list]) -> str:
-        text, blocks = msg
+        text, blocks = M.redact_all(msg)
         return self.client.chat_postMessage(channel=channel, thread_ts=thread_ts, text=text, blocks=blocks)["ts"]
 
     def on_mention(self, event: dict, source: str) -> None:
         """app_mention. Runs in Bolt's listener thread: it posts "Looking..." at once, in the
-        thread of the question, and leaves the agent turn to a thread and the channel queue."""
+        thread of the question, and leaves the agent turn to a thread and the channel queue.
+
+        A mention counts as handled only after its reply is posted. While it is being handled,
+        the same mention again is ignored. When no reply could be posted, the same event
+        can come again (the test hook) and gets a new try."""
         cid, ts, user = event.get("channel") or "", event.get("ts") or "", event.get("user") or ""
         if not cid or not ts:
             return
         if user == self.bot_user_id or (self.bot_id and event.get("bot_id") == self.bot_id):
             return  # our own message; mentions by people and by other bots are fine
+        key = (cid, ts)
         with self.lock:
-            if (cid, ts) in self.asked:
+            if key in self.asked or key in self.asking:
                 print(f"mention {cid}/{ts} ignored: already handled", flush=True)
                 return
-            self.asked.add((cid, ts))
+            self.asking.add(key)
+        try:
+            self._handle_mention(event, source, cid, ts, user)
+        finally:
+            with self.lock:
+                self.asking.discard(key)
+
+    def _handle_mention(self, event: dict, source: str, cid: str, ts: str, user: str) -> None:
         thread_ts = event.get("thread_ts") or ts
         try:
             name = self.channel_name(cid)
         except Exception as e:
-            print(f"mention {cid}/{ts} ignored: conversations.info failed: {M.redact(e)}", flush=True)
+            print(f"mention {cid}/{ts} not handled: conversations.info failed: {M.redact(e)}", flush=True)
             return
         if not name.startswith(PREFIX):
-            self.events.add(cid, "ask_outside", {"ts": ts, "user": user, "source": source, "channel_name": name})
             try:
                 self.reply(cid, thread_ts, M.ask_outside_message())
             except Exception as e:
                 print(f"could not reply outside an incident channel: {M.redact(e)}", flush=True)
+                return
+            with self.lock:
+                self.asked.add((cid, ts))
+            self.events.add(cid, "ask_outside", {"ts": ts, "user": user, "source": source, "channel_name": name})
             return
         question = self.question_text(event.get("text", ""))
-        self.events.add(cid, "ask_received", {"ts": ts, "thread_ts": thread_ts, "user": user, "source": source,
-                                              "question": question})
         try:
             reply_ts = self.reply(cid, thread_ts, M.ask_looking_message())
         except Exception as e:
             self.events.add(cid, "ask_failed", {"ts": ts, "error": f"could not post Looking...: {M.redact(e)}"[:500]})
             return
+        with self.lock:
+            self.asked.add((cid, ts))
+        # Logged after the reply: restore() reads it as "handled".
+        self.events.add(cid, "ask_received", {"ts": ts, "thread_ts": thread_ts, "user": user, "source": source,
+                                              "question": question, "reply_ts": reply_ts})
         self.start(self.answer_question, cid, ts, reply_ts, question, user, time.time())
 
     def answer_question(self, cid: str, ts: str, reply_ts: str, question: str, user: str, t0: float) -> None:

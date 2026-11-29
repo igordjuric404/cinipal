@@ -10,14 +10,30 @@ Layout (paths are relative to the KB root):
 - `incidents/*.md`       incident notes; front matter `runbook: <id>` links a note to its runbook
 """
 
+import hashlib
 import os
 import re
 import shutil
+import threading
+import uuid
 from datetime import datetime
 
 KB_DIR = os.environ.get("KB_DIR", "/kb")
 SEED_DIR = os.environ.get("KB_SEED_DIR", "/opt/nucipal/kb-seed")
 ID_MAX = 48
+NEW = "new"  # the base of a draft for a runbook file that did not exist
+
+# One KB write at a time in this process, so "check the base, then write" cannot interleave.
+_WRITE_LOCK = threading.Lock()
+
+
+class RunbookChanged(Exception):
+    """The runbook file is not the one the draft was based on."""
+
+
+def _tmp_name(name: str) -> str:
+    """A temp file name that no other writer uses (process, thread or call)."""
+    return f".tmp-{os.getpid()}-{uuid.uuid4().hex[:12]}-{name}"
 
 _ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 _RUNBOOK_REF_RE = re.compile(r"runbooks/([A-Za-z0-9._-]+?)\.md")
@@ -57,7 +73,7 @@ def seed(kb_dir: str | None = None, seed_dir: str | None = None) -> str:
             if os.path.lexists(target):
                 kept += 1
                 continue
-            tmp = os.path.join(target_dir, f".tmp-seed-{os.getpid()}-{name}")
+            tmp = os.path.join(target_dir, _tmp_name(f"seed-{name}"))
             shutil.copyfile(os.path.join(d, name), tmp)
             os.chmod(tmp, 0o644)
             os.replace(tmp, target)
@@ -105,6 +121,26 @@ def runbook_rel(runbook_id: str) -> str:
 
 def runbook_exists(runbook_id: str | None, kb_dir: str | None = None) -> bool:
     return bool(runbook_id) and os.path.isfile(os.path.join(root(kb_dir), runbook_rel(runbook_id)))
+
+
+def runbook_sha(runbook_id: str | None, kb_dir: str | None = None) -> str:
+    """sha256 (hex) of the bytes of `runbooks/<id>.md`, or NEW when there is no such file."""
+    if not runbook_exists(runbook_id, kb_dir):
+        return NEW
+    with open(os.path.join(root(kb_dir), runbook_rel(runbook_id)), "rb") as f:
+        return hashlib.sha256(f.read()).hexdigest()
+
+
+def free_runbook_id(runbook_id, kb_dir: str | None = None) -> str:
+    """A runbook id with no file yet: `runbook_id`, else `<id>-2`, `<id>-3`, ..."""
+    rid = clean_id(runbook_id) or "runbook"
+    if not runbook_exists(rid, kb_dir):
+        return rid
+    stem = rid[: ID_MAX - 4].rstrip("-")
+    for n in range(2, 1000):
+        if not runbook_exists(f"{stem}-{n}", kb_dir):
+            return f"{stem}-{n}"
+    return f"{stem[: ID_MAX - 13].rstrip('-')}-{uuid.uuid4().hex[:12]}"
 
 
 def resolve_runbook(source, kb_dir: str | None = None) -> str | None:
@@ -159,36 +195,48 @@ def seen_before(source, kb_dir: str | None = None) -> dict | None:
 
 def _atomic_write(path: str, text: str) -> None:
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = os.path.join(os.path.dirname(path), f".tmp-{os.getpid()}-{os.path.basename(path)}")
-    with open(tmp, "w", encoding="utf-8") as f:
-        f.write(text)
-    os.chmod(tmp, 0o644)
-    os.replace(tmp, path)
+    tmp = os.path.join(os.path.dirname(path), _tmp_name(os.path.basename(path)))
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, path)
+    finally:
+        if os.path.lexists(tmp):
+            os.remove(tmp)
 
 
-def save_runbook(runbook_id: str, header: str, body: str, now: datetime, kb_dir: str | None = None) -> dict:
+def save_runbook(runbook_id: str, header: str, body: str, now: datetime, kb_dir: str | None = None,
+                 base: str | None = None) -> dict:
     """Write `runbooks/<id>.md` = header line + body. An old version is first copied to
-    `runbooks/history/<id>-<UTC time>.md` (same bytes). Returns the relative paths."""
+    `runbooks/history/<id>-<UTC time>.md` (same bytes). Returns the relative paths.
+
+    `base`: runbook_sha() of the file the draft was based on (NEW: there was no file).
+    When the file is not that one now, nothing is written and RunbookChanged is raised.
+    None: no check (a draft from before this check existed)."""
     rid = clean_id(runbook_id)
     if not rid or rid != runbook_id:
         raise ValueError(f"bad runbook id {runbook_id!r}")
-    base = root(kb_dir)
+    kb_root = root(kb_dir)
     rel = runbook_rel(rid)
-    path = os.path.join(base, rel)
-    history = None
-    if os.path.isfile(path):
-        hdir = os.path.join(base, "runbooks", "history")
-        os.makedirs(hdir, exist_ok=True)
-        stamp = now.strftime("%Y%m%dT%H%M%SZ")
-        name, n = f"{rid}-{stamp}.md", 1
-        while os.path.exists(os.path.join(hdir, name)):
-            n += 1
-            name = f"{rid}-{stamp}-{n}.md"
-        shutil.copyfile(path, os.path.join(hdir, name))
-        os.chmod(os.path.join(hdir, name), 0o644)
-        history = f"runbooks/history/{name}"
-    text = body.replace("\r\n", "\n").rstrip("\n")
-    _atomic_write(path, f"{header}\n{text}\n")
+    path = os.path.join(kb_root, rel)
+    with _WRITE_LOCK:
+        if base is not None and runbook_sha(rid, kb_dir) != base:
+            raise RunbookChanged(rel)
+        history = None
+        if os.path.isfile(path):
+            hdir = os.path.join(kb_root, "runbooks", "history")
+            os.makedirs(hdir, exist_ok=True)
+            stamp = now.strftime("%Y%m%dT%H%M%SZ")
+            name, n = f"{rid}-{stamp}.md", 1
+            while os.path.exists(os.path.join(hdir, name)):
+                n += 1
+                name = f"{rid}-{stamp}-{n}.md"
+            shutil.copyfile(path, os.path.join(hdir, name))
+            os.chmod(os.path.join(hdir, name), 0o644)
+            history = f"runbooks/history/{name}"
+        text = body.replace("\r\n", "\n").rstrip("\n")
+        _atomic_write(path, f"{header}\n{text}\n")
     return {"path": rel, "history": history}
 
 
@@ -200,13 +248,22 @@ def note_rel(runbook_id: str, channel_name: str, now: datetime) -> str:
 def save_note(runbook_id: str, channel_name: str, fields: dict, body: str, now: datetime,
               kb_dir: str | None = None) -> str:
     """Write the incident note `incidents/<date>-<id>-<channel>.md` with front matter
-    `runbook: <id>` (and the other fields). Returns the relative path."""
-    rel = note_rel(runbook_id, channel_name, now)
+    `runbook: <id>` (and the other fields). Returns the relative path.
+    A note of that name exists already (a second save on the same day in the same channel):
+    the new note gets a time suffix, `...-<channel>-<HHMMSS>.md`, so none is overwritten."""
     front = ["---", f"runbook: {runbook_id}"]
     for key, value in fields.items():
         value = re.sub(r"\s+", " ", str(value or "")).strip()
         if value:
             front.append(f"{key}: {value}")
     front.append("---")
-    _atomic_write(os.path.join(root(kb_dir), rel), "\n".join(front) + "\n" + body.rstrip("\n") + "\n")
+    with _WRITE_LOCK:
+        rel = note_rel(runbook_id, channel_name, now)
+        if os.path.lexists(os.path.join(root(kb_dir), rel)):
+            stem = f"{rel[:-len('.md')]}-{now:%H%M%S}"
+            rel, n = f"{stem}.md", 1
+            while os.path.lexists(os.path.join(root(kb_dir), rel)):
+                n += 1
+                rel = f"{stem}-{n}.md"
+        _atomic_write(os.path.join(root(kb_dir), rel), "\n".join(front) + "\n" + body.rstrip("\n") + "\n")
     return rel

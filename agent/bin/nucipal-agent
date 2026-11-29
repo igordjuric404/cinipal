@@ -115,6 +115,23 @@ prompt="$prompt
 
 $(printf '%s' "$input" | jq .)"
 
+# Token safety: channel text reaches the ask turn, and this process env holds the Claude token.
+# Deny rules win over allow rules and over the built-in read-only commands (cat, sed, find ...).
+# Syntax (Claude Code permissions docs): `//path` is an absolute path (gitignore rules); a
+# Read deny also covers Grep, Glob and the file commands Claude Code knows in Bash (cat, head,
+# tail, sed); a Bash rule matches each part of a compound command; `cmd *` also matches the
+# bare `cmd`. Not denied: /kb, the helpers, and /state/claude/projects/ (Claude Code keeps
+# its session files and long tool outputs there and may read them back).
+deny=(
+  "Read(//proc/**)"
+  "Read(//state/claude/*.json)" "Read(//state/claude/.*)" "Read(//state/claude/backups/**)"
+  "Read(//state/claude/shell-snapshots/**)" "Read(//state/claude/session-env/**)" "Read(//state/claude/debug/**)"
+  "Bash(env *)" "Bash(printenv *)" "Bash(set)" "Bash(export *)" "Bash(declare *)" "Bash(typeset *)"
+  "Bash(*/proc/*)" "Bash(*/proc)" "Bash(*OAUTH*)" "Bash(*ENVIRON*)" "Bash(*\$ENV*)" "Bash(jq *env*)"
+  "Bash(xxd *)" "Bash(base64 *)" "Bash(od *)" "Bash(hexdump *)" "Bash(strings *)"
+  "Bash(python*)" "Bash(perl*)" "Bash(curl *)" "Bash(wget *)"
+)
+
 args=(
   -p
   --output-format stream-json --verbose
@@ -122,6 +139,7 @@ args=(
   --permission-mode dontAsk
   --tools "Bash,Read,Grep,Glob"
   --allowedTools "Bash(nucipal-logs *)" "Bash(nucipal-metrics *)" "Read(//kb/**)"
+  --disallowedTools "${deny[@]}"
   --json-schema "$(cat "$APP/schema-$turn.json")"
   "${session_args[@]}"
 )

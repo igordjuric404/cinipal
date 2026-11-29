@@ -23,8 +23,11 @@ if [ -n "$SSH_CONFIG" ] && [ ! -f "$SSH_CONFIG" ]; then die "no SSH config file 
 [ -f "$REPO/.env" ] || die "no .env in $REPO"
 COMMIT="$(git -C "$REPO" rev-parse HEAD)" || die "no git HEAD in $REPO"
 
-vm_ssh() { if [ -n "$SSH_CONFIG" ]; then ssh -F "$SSH_CONFIG" "$HOST" "$@"; else ssh "$HOST" "$@"; fi; }
-vm_scp() { if [ -n "$SSH_CONFIG" ]; then scp -q -F "$SSH_CONFIG" "$@"; else scp -q "$@"; fi; }
+# A fresh SSH login every time, never a shared (ControlMaster) one: a login reused from before
+# setup-vm.sh added the user to the docker group would not have that group.
+SSH_OPTS=(-o ControlMaster=no -o ControlPath=none)
+vm_ssh() { if [ -n "$SSH_CONFIG" ]; then ssh -F "$SSH_CONFIG" "${SSH_OPTS[@]}" "$HOST" "$@"; else ssh "${SSH_OPTS[@]}" "$HOST" "$@"; fi; }
+vm_scp() { if [ -n "$SSH_CONFIG" ]; then scp -q -F "$SSH_CONFIG" "${SSH_OPTS[@]}" "$@"; else scp -q "${SSH_OPTS[@]}" "$@"; fi; }
 
 dirty="$(git -C "$REPO" status --porcelain | grep -c . || true)"
 [ "$dirty" = 0 ] || log "note: $dirty uncommitted changes are NOT deployed (only commit ${COMMIT:0:12})"

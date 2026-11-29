@@ -59,6 +59,7 @@ Use Way 1 for updates. Way 2 unpacks over old files and does not remove them.
 
 - Only one connector may run at a time. Two connectors both answer Slack. `make deploy` and `make e2e-remote` stop the laptop connector.
 - All ports are on 127.0.0.1 only. To open Grafana from the laptop: `ssh -L 3000:127.0.0.1:3000 nucipal-vm`, then open http://localhost:3000.
+- Do not change Grafana's admin password. The `lgtm` health check logs in with the default `admin`/`admin`; with another password, `lgtm` stays unhealthy.
 - Status: `ssh nucipal-vm 'cd ~/nucipal && docker compose ps'`
 - Connector logs: `ssh nucipal-vm 'cd ~/nucipal && docker compose logs --tail=100 connector'`
 - A reboot is safe. Docker starts at boot, and every service has `restart: unless-stopped`.

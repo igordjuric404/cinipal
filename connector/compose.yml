@@ -13,6 +13,9 @@ services:
       CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
       AGENT_MODEL: ${AGENT_MODEL:-}
       INCIDENT_CHANNEL_PREFIX: ${INCIDENT_CHANNEL_PREFIX:-inc-}
+      # Optional (app/*.py has the same defaults): where a fix runs, and the agent turn limit.
+      ORDERS_SYNC_URL: ${ORDERS_SYNC_URL:-http://orders-sync:8080}
+      AGENT_TURN_TIMEOUT: ${AGENT_TURN_TIMEOUT:-300}
       # Spec 4.3.1: per-run settings.
       AGENT_MODE: ${AGENT_MODE:-real}
       E2E_TEST_HOOKS: ${E2E_TEST_HOOKS:-0}

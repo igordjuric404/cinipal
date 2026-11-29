@@ -82,6 +82,8 @@ HOST := $(DEPLOY_HOST)
 endif
 SSH_CONFIG ?=
 SSH_F = $(if $(SSH_CONFIG),-F "$(SSH_CONFIG)")
+# A fresh SSH login, never a shared one (a reused login may lack the docker group).
+SSH_FRESH = -o ControlMaster=no -o ControlPath=none
 
 .PHONY: deploy bundle e2e-remote
 
@@ -95,12 +97,12 @@ bundle:
 	      -o dist/nucipal-bundle.tar.gz HEAD \
 	 && echo "wrote dist/nucipal-bundle.tar.gz: commit $$c, no .env inside"
 
-# Only one connector may talk to Slack: the laptop connector is stopped first.
+# Only the VM may talk to Slack and Claude: the whole laptop stack is stopped first.
 # After the test the VM goes back to the normal settings (hooks off, the person invited).
 e2e-remote:
 	@test -n "$(HOST)" || { echo "usage: make e2e-remote HOST=<ssh host> [SSH_CONFIG=<file>]"; exit 2; }
-	@docker compose stop connector >/dev/null 2>&1 || true
-	ssh $(SSH_F) "$(HOST)" 'cd ~/nucipal || exit 1; make e2e-strict AGENT=real CLICK=inject; rc=$$?; make up >/dev/null 2>&1 || echo "make up failed on the VM"; exit $$rc'
+	@docker compose stop >/dev/null 2>&1 || true
+	ssh $(SSH_F) $(SSH_FRESH) "$(HOST)" 'cd ~/nucipal || exit 1; make e2e-strict AGENT=real CLICK=inject; rc=$$?; make up >/dev/null 2>&1 || echo "make up failed on the VM"; exit $$rc'
 
 # Night build tests (docs/night-plan.md). Each test file group has its own make file.
 -include e2e/mk/*.mk

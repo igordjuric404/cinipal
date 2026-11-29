@@ -28,6 +28,7 @@ MAX_DRAFT = 2900          # Slack section text limit is 3000 characters (after e
 STATUS_MIN_GAP = 2.0
 EDIT_CALLBACK = "runbook_edit_modal"
 EDIT_BLOCK, EDIT_ACTION = "runbook_text", "runbook_text_input"
+STALE_TEXT = "This runbook changed after the draft was written. Ask for a new draft."
 
 
 def now_iso() -> str:
@@ -170,10 +171,14 @@ class DraftStore:
 
     def _write(self) -> None:
         os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
-        tmp = self.path + ".tmp"
-        with open(tmp, "w") as f:
-            json.dump(self.drafts, f)
-        os.replace(tmp, self.path)
+        tmp = f"{self.path}.{os.getpid()}-{uuid.uuid4().hex[:12]}.tmp"
+        try:
+            with open(tmp, "w") as f:
+                json.dump(self.drafts, f)
+            os.replace(tmp, self.path)
+        finally:
+            if os.path.lexists(tmp):
+                os.remove(tmp)
 
     def get(self, draft_id: str) -> dict | None:
         with self.lock:
@@ -242,14 +247,19 @@ class Runbooks:
         flow = self.flow
         name = flow.channel_name(cid) or cid
         facts = self.incident_facts(cid)
-        rid = kb.clean_id(facts["seen"].get("runbook_id"))
-        exists = kb.runbook_exists(rid)
-        state = {"ts": None, "last": 0.0}
+        cited = kb.clean_id(facts["seen"].get("runbook_id"))
+        # The runbook the investigation cited counts only when its file is in the KB.
+        # Else the draft is a new runbook (with a fresh id, below).
+        rid = cited if kb.runbook_exists(cited) else None
+        exists = rid is not None
+        state = {"ts": None, "last": 0.0, "base": kb.NEW}
 
         def make_input() -> dict | None:
             session_id = flow.sessions.get(cid)
             if not session_id:
                 return None
+            # The draft's base: the runbook file as it is when the turn starts (the agent reads it then).
+            state["base"] = kb.runbook_sha(rid) if rid else kb.NEW
             return {
                 "incident_id": cid, "session_id": session_id, "channel_name": name,
                 "runbook_file": kb.runbook_rel(rid) if exists else "",
@@ -265,7 +275,7 @@ class Runbooks:
 
         # Start the turn first (the channel queue), then show the status line.
         future = flow.submit_agent(cid, "runbook", make_input, on_line, timeout=RUNBOOK_TIMEOUT)
-        flow.events.add(cid, "runbook_turn_queued", {"runbook_id": rid, "runbook_exists": exists})
+        flow.events.add(cid, "runbook_turn_queued", {"runbook_id": rid, "runbook_exists": exists, "cited": cited})
         try:
             state["ts"] = flow.post(cid, status_message("Writing a runbook draft from this incident..."))
         except Exception as e:
@@ -283,7 +293,7 @@ class Runbooks:
             problem = "the agent gave an empty draft"
         if problem:
             flow.events.add(cid, "runbook_failed", {"error": redact(problem)[:1000]})
-            msg = status_message(f"No runbook draft: {redact(problem)}. Nothing was saved.")
+            msg = status_message(f"No runbook draft: {escape(redact(problem))}. Nothing was saved.")
             if state["ts"]:
                 flow.update_quiet(cid, state["ts"], msg)
             else:
@@ -293,13 +303,17 @@ class Runbooks:
                     print(f"runbook failure post failed: {redact(e)}", flush=True)
             return
 
-        final_id = rid or kb.clean_id(out.get("runbook_id")) or kb.clean_id(f"runbook-{name}")
+        if rid:  # an update of the runbook the agent read in this turn
+            final_id, kind, base = rid, "update", state["base"]
+        else:  # a new runbook: an id with no file yet, so no existing runbook is overwritten
+            final_id = kb.free_runbook_id(kb.clean_id(out.get("runbook_id")) or kb.clean_id(f"runbook-{name}"))
+            kind, base = "new", kb.NEW
         result, rec, approved = facts["result"], facts["recovery"], facts["approved"]
         rc = result.get("root_cause") or {}
         d = {
             "id": "rb-" + uuid.uuid4().hex[:12],
             "channel": cid, "channel_name": name, "message_ts": state["ts"], "state": "open",
-            "runbook_id": final_id, "kind": "update" if kb.runbook_exists(final_id) else "new",
+            "runbook_id": final_id, "kind": kind, "base_sha": base,
             "what_changed": redact(str(out.get("what_changed") or "")).strip()[:600],
             "text": text, "cut": cut, "created_at": now_iso(), "session_id": res.get("session_id"),
             "incident": {
@@ -317,6 +331,7 @@ class Runbooks:
             d = self.store.update(d["id"], message_ts=ts) or d
         flow.events.add(cid, "runbook_drafted", {
             "draft_id": d["id"], "runbook_id": final_id, "kind": d["kind"], "message_ts": d["message_ts"],
+            "base_sha": base, "cited_runbook_id": cited,
             "chars": len(text), "cut": cut, "agent_runbook_id": out.get("runbook_id"),
             "agent_kind": out.get("kind"), "what_changed": d["what_changed"], "session_id": res.get("session_id"),
         })
@@ -402,10 +417,12 @@ class Runbooks:
         cid = d.get("channel", "")
         user, why = self.human(user_id)
         if not user:
-            return self.ignored(cid, "submit", draft_id, user_id, why, source)
+            self.ignored(cid, "submit", draft_id, user_id, why, source)
+            return self.submit_failed(d, user_id, why)
         claimed = self.store.claim(draft_id, "saving")
         if not claimed:
-            return self.ignored(cid, "submit", draft_id, user_id, "the draft was decided already", source)
+            self.ignored(cid, "submit", draft_id, user_id, "the draft was decided already", source)
+            return self.submit_failed(d, user_id, "someone decided this draft first")
         self.save(claimed, user, user_id, text, True, source)
 
     # ---------- the decisions ----------
@@ -420,12 +437,16 @@ class Runbooks:
                   f"| edited: {'yes' if edited else 'no'} -->")
         body = text.replace("\r\n", "\n")
         try:
-            saved = kb.save_runbook(d["runbook_id"], header, body, now)
+            # base: the file must still be the one the draft was based on (or still not exist).
+            saved = kb.save_runbook(d["runbook_id"], header, body, now, base=d.get("base_sha"))
+        except kb.RunbookChanged:
+            return self.stale(d, user_id, edited, source)
         except Exception as e:
             self.store.update(d["id"], state="open")
             flow.events.add(cid, "runbook_save_failed", {"draft_id": d["id"], "error": redact(e)[:500]})
             try:
-                flow.post(cid, status_message(f"I could not save the runbook: {redact(e)[:300]}. The draft is still open."))
+                flow.post(cid, status_message(f"I could not save the runbook: {escape(redact(e)[:300])}. "
+                                              "The draft is still open."))
             except Exception as e2:
                 print(f"runbook save-failed post failed: {redact(e2)}", flush=True)
             return
@@ -452,6 +473,34 @@ class Runbooks:
             flow.post(cid, (line, [_section("runbook_saved", f":books: {line}")]))
         except Exception as e:
             print(f"runbook saved post failed: {redact(e)}", flush=True)
+
+    def stale(self, d: dict, user_id: str, edited: bool, source: str) -> None:
+        """The runbook file changed after the draft was written: nothing is saved, the draft
+        is closed (no buttons), and the channel is told to ask for a new draft."""
+        flow, cid = self.flow, d["channel"]
+        self.store.update(d["id"], state="stale", decided_by=user_id, decided_at=now_iso())
+        flow.events.add(cid, "runbook_stale", {
+            "draft_id": d["id"], "user_id": user_id, "source": source, "edited": edited,
+            "runbook_id": d["runbook_id"], "base_sha": d.get("base_sha"), "now_sha": kb.runbook_sha(d["runbook_id"])})
+        if d.get("message_ts"):
+            flow.update_quiet(cid, d["message_ts"], draft_message(d, decision=STALE_TEXT))
+        try:
+            flow.post(cid, (STALE_TEXT, [_section("runbook_stale", f":warning: {STALE_TEXT}")]))
+        except Exception as e:
+            print(f"runbook stale post failed: {redact(e)}", flush=True)
+
+    def submit_failed(self, d: dict, user_id: str, why: str) -> None:
+        """A submitted edit that cannot be saved is said in the channel, never dropped."""
+        cid = d.get("channel")
+        if not cid:
+            return
+        still_open = (self.store.get(d.get("id", "")) or {}).get("state") == "open"
+        text = (f"I could not save the edited runbook from <@{user_id}>: {escape(redact(why))}. Nothing was saved."
+                + (" The draft is still open." if still_open else ""))
+        try:
+            self.flow.post(cid, (text, [_section("runbook_submit_failed", f":warning: {text}")]))
+        except Exception as e:
+            print(f"runbook submit-failed post failed: {redact(e)}", flush=True)
 
     def discard(self, d: dict, user_id: str, source: str) -> None:
         flow, cid = self.flow, d["channel"]

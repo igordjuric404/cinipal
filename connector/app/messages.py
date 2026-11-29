@@ -4,6 +4,7 @@ Each builder returns (text, blocks). `text` is the fallback for
 notifications; `blocks` is what people see.
 """
 
+import base64
 import os
 import re
 
@@ -34,13 +35,90 @@ _SECRET_KEYS = ("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "STANDIN_SLACK_BOT_TOKEN",
 
 
 def redact(text: str) -> str:
-    """Remove anything that looks like a token. Use it on every error text."""
+    """Remove anything that looks like a token. Use it on every error text.
+
+    Also removes each secret of _SECRET_KEYS in another form: reversed, hex, base64 and
+    base64url (also inside a longer encoded text, and split by line breaks), and any run of
+    at least _WINDOW characters of such a form (a part of a token)."""
     text = str(text)
-    for key in _SECRET_KEYS:
-        val = os.environ.get(key, "")
-        if len(val) > 8:
-            text = text.replace(val, "[redacted]")
-    return _TOKEN_RE.sub("[redacted]", text)
+    exact, windows = _secret_forms()
+    for form in exact:
+        text = text.replace(form, "[redacted]")
+    text = _TOKEN_RE.sub("[redacted]", text)
+    return _scrub_windows(text, windows) if windows else text
+
+
+def redact_all(obj):
+    """redact() on every string in a Slack message (its text and its blocks)."""
+    if isinstance(obj, str):
+        return redact(obj)
+    if isinstance(obj, (list, tuple)):
+        return type(obj)(redact_all(x) for x in obj)
+    if isinstance(obj, dict):
+        return {k: redact_all(v) for k, v in obj.items()}
+    return obj
+
+
+_WINDOW = 16  # this many characters in a row of a secret form count as a leak
+_FORMS_CACHE: tuple = (None, (), frozenset())
+
+
+def _forms_of(val: str) -> list[str]:
+    """The secret, reversed, as hex, and as base64 / base64url at each of the 3 byte offsets it
+    can have inside a longer encoded text. Of an encoded form only the part that depends on the
+    secret alone is kept (not the first group at an offset, not a last partial group)."""
+    raw = val.encode()
+    forms = [val, val[::-1], raw.hex(), raw.hex().upper()]
+    for k in range(3):
+        enc = base64.b64encode(b"\0" * k + raw).decode()
+        stable = enc[(4 if k else 0): 4 * ((k + len(raw)) // 3)]
+        forms += [stable, stable.replace("+", "-").replace("/", "_")]
+    return forms
+
+
+def _secret_forms() -> tuple[tuple, frozenset]:
+    """(exact forms, set of _WINDOW-long runs) for the secrets in the environment. Cached."""
+    global _FORMS_CACHE
+    vals = tuple(os.environ.get(k, "") for k in _SECRET_KEYS)
+    if _FORMS_CACHE[0] == vals:
+        return _FORMS_CACHE[1], _FORMS_CACHE[2]
+    exact, windows = set(), set()
+    for val in vals:
+        if len(val) <= 8:
+            continue
+        for form in _forms_of(val):
+            if len(form) >= _WINDOW:
+                windows.update(form[i:i + _WINDOW] for i in range(len(form) - _WINDOW + 1))
+            elif len(form) >= 8 or form == val:
+                exact.add(form)
+    exact_t = tuple(sorted(exact, key=len, reverse=True))
+    _FORMS_CACHE = (vals, exact_t, frozenset(windows))
+    return exact_t, _FORMS_CACHE[2]
+
+
+def _scrub_windows(text: str, windows: frozenset) -> str:
+    """Replace each stretch of `text` that holds a known run (whitespace inside ignored)."""
+    keep = [i for i, c in enumerate(text) if not c.isspace()]
+    if len(keep) < _WINDOW:
+        return text
+    squeezed = "".join(text[i] for i in keep)
+    hit = bytearray(len(text))
+    for j in range(len(squeezed) - _WINDOW + 1):
+        if squeezed[j:j + _WINDOW] in windows:
+            a, b = keep[j], keep[j + _WINDOW - 1]
+            hit[a:b + 1] = b"\x01" * (b + 1 - a)
+    if not any(hit):
+        return text
+    out, i = [], 0
+    while i < len(text):
+        if hit[i]:
+            while i < len(text) and hit[i]:
+                i += 1
+            out.append("[redacted]")
+        else:
+            out.append(text[i])
+            i += 1
+    return "".join(out)
 
 
 def _cut(text: str, n: int = MAX_SECTION) -> str:
@@ -113,7 +191,8 @@ def status_message(line: str) -> tuple[str, list]:
 
 
 def error_message(what: str, detail: str) -> tuple[str, list]:
-    text = f":warning: {what}\n```{_cut(redact(detail), 1500)}```\nNo fix was run. Please take over by hand."
+    # The detail is raw error text: escaped, so a `<!channel>` in it pings nobody.
+    text = f":warning: {what}\n```{_slack_escape(_cut(redact(detail), 1500))}```\nNo fix was run. Please take over by hand."
     return text, [_section("nucipal_error", text)]
 
 
@@ -275,8 +354,9 @@ def ask_answer_message(result: dict) -> tuple[str, list]:
 
 
 def ask_problem_message(text: str) -> tuple[str, list]:
-    """A reply in the answer's place when no answer could be made (no session, agent error)."""
-    text = f":warning: {redact(text)}"
+    """A reply in the answer's place when no answer could be made (no session, agent error).
+    The text can hold raw error text: escaped, so a `<!channel>` in it pings nobody."""
+    text = f":warning: {_slack_escape(redact(text))}"
     return text, [_section("nucipal_answer", _cut(text, 1500))]
 
 
