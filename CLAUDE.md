@@ -1,0 +1,103 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+The parent file `../CLAUDE.md` covers the hackathon, the Tenderly rule and the data rules. Its `nucipal/` sections were written before the night build of 29 Nov. Where it disagrees with this file, this file wins. Live status is in `loop/STATE.md`; the night summary is in `loop/REPORT.md`. Folder READMEs are stale.
+
+## Commands
+
+Everything runs in Docker through the `Makefile` and `e2e/mk/*.mk`. Nothing is installed on the host. There are no unit tests and no lint, format or typecheck config.
+
+| Command | What it does | Talks to |
+|---|---|---|
+| `make up` | Build, start 4 services, wait for health. Keeps the pinned judge button in `#incidents`. | Slack |
+| `make down` / `ps` / `logs` | Plain compose. `down` loses Loki and Prometheus data (lgtm has no volume). | — |
+| `make build` | Build the agent image and the test-profile images. | — |
+| `make incident [SCENARIO=<kind>]` | Start a random fault, or one kind. The full loop then runs. | Slack, model |
+| `make reset` | Clear every fault and the fix audit list on `orders-sync`. | — |
+| `make preflight[-click]` | Stop the connector, check tokens and scopes, restart it. | Slack, small model call |
+| `make e2e-demo` | Fault → alert → direct fix → alert clears. No agent. | — (see Gotchas) |
+| `make e2e-agent` | One real investigate turn. | Model |
+| `make e2e AGENT=real\|replay CLICK=inject\|wait` | `e2e/happy_path.py`. | Slack, model if real |
+| `make e2e-strict` | Happy path plus container, session and leak checks. | Slack, model |
+| `make e2e-ask`, `e2e-runbook`, `e2e-runbook-discard` | Feature A and B tests. Space `e2e-ask` runs 7+ min apart. | Slack, model (discard: replay) |
+| `make e2e-scenarios [PHASE=all\|demo\|agent] [KINDS=a,b]` | Feature C, all 7 kinds. `e2e-scenarios-demo` has no Slack or model (~17 min). | Slack, model |
+| `make e2e-judges`, `e2e-judges-real` | Judge-button guards. Wipes `/data/judge-state.json`. | Slack (real: model) |
+| `make deploy HOST=<ssh host>` | Stop the laptop connector, copy `git archive HEAD` and `.env` to the VM, set it up. See `docs/deploy.md`. | VM |
+| `make e2e-remote HOST=...` | Stop the laptop stack, run `e2e-strict` on the VM, then `make up` there. | VM, Slack, model |
+| `make e2e-deploy` | Deploy to two simulated Ubuntu VMs (`deploy/sim/`, SSH ports 2222/2223) and test them (~17 min). | Slack, model |
+| `make bundle` | `dist/nucipal-bundle.tar.gz`, no `.env` inside. | — |
+
+Do not run `make lock`. It rewrites the test lock.
+
+Smallest single test:
+
+```bash
+docker compose up -d --wait lgtm orders-sync
+docker compose run --rm e2e demo_check.py
+```
+
+Test conventions (`docs/test-contract.md`):
+- Every test script runs as `docker compose run --rm e2e <script> [args]` (profile `test`, `e2e/compose.yml`). The `e2e` service has no `depends_on`.
+- Per-run settings go to both `up` and `run`: `AGENT_MODE=real|replay` (replay plays `agent/fixtures/replay-<turn>.jsonl`), `E2E_TEST_HOOKS=1` (opens `POST /test/slack-action` to fake a click), `STANDIN_INVITE_HUMAN`, `JUDGE_COOLDOWN_S` / `JUDGE_HANG_S` / `JUDGE_DAILY_CAP`.
+- Exit codes: 0 pass, 1 fail, 2 environment not ready, 3 lock mismatch. A test also exits 3 if `PYTHONPATH`, `PYTHONSTARTUP` or `PYTHONHOME` is set, or a `__pycache__` folder is under `e2e/`.
+- Evidence goes to `e2e/runs/<UTC>-<name>/` (git-ignored).
+- `loop/checks/*.py` are not locked. Run them with `docker compose run --rm -v "$PWD/loop/checks:/checks:ro" e2e /checks/<x>.py`.
+
+## Locked tests
+
+`e2e/`, `agent/fixtures/` and `deploy/sim/` are locked by `e2e/LOCK.sha256` (44 files). Builders never edit them. Check with `shasum -a 256 -c e2e/LOCK.sha256`. Put disputes in `loop/TEST_DISPUTES.md`. `e2e/lib/scenarios.py` is the test oracle for the 7 kinds; a code scan fails if a kind id appears in `connector/` or `agent/prompt-*.md`.
+
+## Architecture
+
+Root `docker-compose.yml` only includes each folder's `compose.yml`. Project name `nucipal` gives the network `nucipal_default`. All four ports (3000 Grafana, 8080 `orders-sync`, 8090 stand-in, 8070 connector) bind to `127.0.0.1`, with no auth.
+
+Flow of one incident:
+1. `demo/`: `orders-sync` (also plays `payment-webhook`) and `grafana/otel-lgtm`. `POST /admin/fault/{random|<kind>}` changes metric gauges. Four Grafana rules watch them: `StalePrices` (`demo/grafana/alerting/stale-prices.yaml`) and `OrdersSyncErrors`, `OrderQueueBacklog`, `PaymentWebhookFailures` (`more-alerts.yaml`). Several kinds share one alert on purpose, so the agent must read logs.
+2. `standin/`: takes the Grafana webhook at `POST /alert`. It opens a channel named `{INCIDENT_CHANNEL_PREFIX}{NNNN}-{alertname, lower case, letters and digits}` (prefix default `inc-`, hyphen included) and posts to `#incidents`. It closes incidents of archived channels. `/archive-old` archives old ones.
+3. `connector/`: Slack Bolt, Socket Mode. It runs each agent turn as `docker run nucipal-agent <turn>` (`connector/app/agent.py`). All turns for one channel go through one single-worker queue (`connector/app/flow.py`). Rate-limit failures retry after 10 s, then 30 s.
+4. `agent/`: Claude Code CLI (pinned version) with `--permission-mode dontAsk` and deny rules (`agent/bin/nucipal-agent`). It reads Loki and Prometheus through `nucipal-logs` / `nucipal-metrics`, and the KB volume read-only. It prints one `nucipal_result` JSON line. Each turn uses `prompt-<turn>.md` and `schema-<turn>.json`.
+
+Agent turns:
+- `investigate`: on `channel_created` for a prefix channel. Posts root cause, "Seen before" and the fix proposal with Approve / Deny. "Seen before" is counted by code from KB front matter (`connector/app/kb.py`), not by the model.
+- `verify`: after Approve and a 2xx from the fix call. Resumes the session from the volume `nucipal-agent-state-<channel id>`.
+- `ask` (feature A): on `@Nucipal` mention in a prefix channel. Posts "Looking...", then edits it with the answer. Needs an investigate session.
+- `runbook` (feature B): only if verify says `recovered`. Posts a draft with Approve / Edit / Discard. A save writes `runbooks/<id>.md` to the KB volume, moves the old version to `runbooks/history/`, and adds an incident note. A stale draft (sha check) writes nothing.
+- Judge button (feature D2, `connector/app/judge.py`): pinned message in `#incidents`. A press calls `POST /admin/fault/random` and links to the next new channel. The incident ends on resolve, archive, a failed investigate turn or the hang timeout. At the end the channel's fix buttons stop working.
+
+Fixes: the agent picks an action name. `connector/app/messages.py` `FIX_ACTIONS` maps it to `POST /admin/fix/<path>` with one checked JSON parameter. An action not in the table gets no buttons. The call carries `X-Approved-By` (Slack user id) and `X-Proposal-Id`; missing headers give 400.
+
+### Adding a new incident kind
+
+Change all of these:
+- `demo/app/faults.py`: `KINDS`, `FIXES`, `HEALS`, `random_value`, `_start_<kind>`, `_fix_<action>`, the symptom code, `_every_fault_lines`, `_side_warning`, `history`.
+- `demo/app/main.py`: a gauge, if the kind needs a new metric. A new alert rule under `demo/grafana/alerting/`, if it needs a new alert.
+- `connector/app/messages.py`: `FIX_ACTIONS`.
+- `agent/schema-investigate.json`: the `fix.action` enum and the component enums. `agent/prompt-investigate.md`: the action list.
+- `kb/`: service card, runbook, incident notes (front matter `runbook: <id>`).
+- The test oracle `e2e/lib/scenarios.py` is locked, so a new kind also needs a test change through the night-plan process.
+
+## State
+
+- Survives restart and `make down` (volumes):
+  - `connector-data` (`/data`): `events.jsonl` (read at `GET :8070/events?channel=<id>`), `runbook-drafts.json`, `judge-state.json`. Judge tests leave the judge state dirty; wipe it only with the connector stopped (`e2e/mk/tests-cd.mk`).
+  - `nucipal-kb`: read-write in the connector, read-only in agents. At each start the connector copies missing files from the repo's `kb/` and refreshes files nobody edited (`.seed-hashes.json`). Files a person edited are never overwritten.
+  - `standin-data`: `incidents.json`, `counter.json`.
+  - `nucipal-agent-state-<channel id>`: one per incident.
+- Rebuilt from the event log at start: sessions and handled mentions.
+- Memory only: pending fix proposals. A connector restart makes old Approve buttons do nothing.
+
+## Gotchas
+
+- Only one Socket Mode connector may run, laptop or VM. `make preflight`, `make deploy` and `make e2e-remote` stop the laptop one. A failed deploy leaves it stopped. To go back from the VM to the laptop: stop the VM connector, then `make up`.
+- Prompts, schemas, fixtures and `e2e/` scripts are built into images: run `make build` after edits. `kb/` is bind-mounted into the connector as the seed (`connector/compose.yml`), so `kb/` edits reach the volume at the next connector restart, with no rebuild. Alert rule edits need `docker compose restart lgtm`.
+- `make e2e-demo` rebuilds `orders-sync` but not the `e2e` image.
+- Every `e2e*` target leaves test settings on (hook open, human not invited, replay). Run `make up` after it.
+- When the stand-in and the connector run, `make e2e-demo` and `make e2e-agent` also open a Slack incident and run the real agent.
+- Old test runs stay in Loki, and the agent cites them. Wait about 2 hours after the last test before a demo.
+- Keep Grafana's admin password `admin`; the lgtm health check uses it.
+- Do not set `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB` in the agent. It needs bubblewrap, and `claude` does not start.
+- Any non-bot user in the workspace can click Approve.
+- Other projects' containers run on this Docker (`otel-*`, `*__env-main-1`). Do not touch them.
+- `.claude/worktrees/` holds old builder worktrees on detached HEADs.
+- In Claude Code's Bash tool, `grep` skips git-ignored files. Use `command grep`.
