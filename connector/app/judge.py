@@ -8,7 +8,12 @@
   The connector never learns which kind of incident started or its parameters, and the
   agent still gets only the alert.
 - The running incident is the next new `inc-` channel after the press. It ends when the
-  incident tool marks that channel resolved, when the channel is archived, or at the hang reset.
+  incident tool marks that channel resolved, when the channel is archived, when the
+  investigate turn fails after all retries, or at the hang reset.
+- Archived while a fault is still on (GET /admin/state, only the count of faults is read),
+  or the investigate turn failed: the connector calls POST /admin/reset before the button
+  comes back. A failed reset is tried again every RESET_RETRY_S.
+- At every end, Flow.on_judge_end stops the fix buttons of that channel.
 - Every press gets a thread reply under the start message.
 
 Guards, saved in /data/judge-state.json (atomic writes), so a restart keeps them:
@@ -18,6 +23,8 @@ Guards, saved in /data/judge-state.json (atomic writes), so a restart keeps them
 - the hang reset: JUDGE_HANG_S (default 600) after the press with no end, the connector
   calls POST /admin/reset, posts "Reset after ..." in the incident channel, and the
   button is back (the cooldown starts then).
+A state file that is not valid is moved aside to `<path>.corrupt`, and the guards start
+with a cooldown (never open).
 """
 
 import copy
@@ -78,25 +85,70 @@ def empty_state() -> dict:
             "last_ended_at": None, "last_incident": None, "day": None, "started_today": 0}
 
 
+def _num(v) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
+def state_problem(data) -> str | None:
+    """Why a loaded state file cannot be used, or None."""
+    if not isinstance(data, dict):
+        return "not a JSON object"
+    for key in ("hub_channel", "start_ts", "day"):
+        if data.get(key) is not None and not isinstance(data[key], str):
+            return f"{key} is not text"
+    if data.get("last_ended_at") is not None and not _num(data["last_ended_at"]):
+        return "last_ended_at is not a number"
+    count = data.get("started_today")
+    if count is not None and not (isinstance(count, int) and not isinstance(count, bool) and count >= 0):
+        return "started_today is not a whole number"
+    run = data.get("running")
+    if run is not None and not (isinstance(run, dict) and isinstance(run.get("id"), str)
+                                and _num(run.get("started_at"))
+                                and (run.get("channel") is None or isinstance(run["channel"], str))):
+        return "running is not a valid incident"
+    if data.get("last_incident") is not None and not isinstance(data["last_incident"], dict):
+        return "last_incident is not an object"
+    return None
+
+
 class StateFile:
     """The guards on disk. One JSON object, written to a temp file and renamed (atomic)."""
 
     def __init__(self, path: str):
         self.path = path
+        self.problem: str | None = None  # set by load() when the file was not valid
 
-    def load(self) -> dict:
+    def load(self, now: float | None = None) -> dict:
+        """The saved guards. No file: empty guards. A file that is not valid: moved aside to
+        `<path>.corrupt`, and the guards start with a cooldown (from `now`), never open."""
         state = empty_state()
+        self.problem = None
         try:
             with open(self.path) as f:
                 data = json.load(f)
-            if isinstance(data, dict):
-                state.update({k: data[k] for k in state if k in data})
-            else:
-                print(f"judge: {self.path} is not a JSON object; starting with empty guards", flush=True)
         except FileNotFoundError:
-            pass
-        except (OSError, ValueError) as e:
-            print(f"judge: could not read {self.path} ({type(e).__name__}); starting with empty guards", flush=True)
+            return state
+        except ValueError as e:  # not JSON, or not UTF-8
+            return self._corrupt(state, now, f"not valid JSON ({type(e).__name__})", move=True)
+        except OSError as e:
+            return self._corrupt(state, now, f"could not read it ({type(e).__name__})", move=False)
+        problem = state_problem(data)
+        if problem:
+            return self._corrupt(state, now, problem, move=True)
+        state.update({k: data[k] for k in state if k in data})
+        return state
+
+    def _corrupt(self, state: dict, now: float | None, why: str, move: bool) -> dict:
+        where = ""
+        if move:
+            try:
+                os.replace(self.path, self.path + ".corrupt")
+                where = f"; moved to {self.path}.corrupt"
+            except OSError as e:
+                where = f"; could not move it aside ({type(e).__name__})"
+        self.problem = why + where
+        state["last_ended_at"] = time.time() if now is None else now
+        print(f"judge: {self.path} is not usable: {self.problem}; starting with a cooldown", flush=True)
         return state
 
     def save(self, state: dict) -> None:
@@ -224,10 +276,20 @@ def check_failed_reply(user_id: str) -> tuple[str, list]:
 
 def reset_note(hang_s: int, hub: str | None) -> tuple[str, list]:
     where = f"the pinned message in <#{hub}>" if hub else "the pinned message in #incidents"
-    text = (f":recycle: Reset after {minutes_text(hang_s)}: nobody fixed this fake incident in time, so I "
-            "cleared it on the demo system. The alert clears by itself soon. "
+    text = (f":recycle: Reset after {minutes_text(hang_s)}. I cleared this fake incident on the demo system. "
+            "The alert clears by itself soon. "
             f"A new fake incident can start from {where}.")
-    return "Reset after " + minutes_text(hang_s), [_section("fake_incident_reset", text)]
+    return "Reset after " + minutes_text(hang_s) + ".", [_section("fake_incident_reset", text)]
+
+
+AGENT_FAILED_TEXT = "The bot could not finish this one. The demo was reset."
+
+
+def agent_failed_note(channel: str | None = None) -> tuple[str, list]:
+    """In the incident channel (no channel), and under the start message (with the channel)."""
+    where = f" (<#{channel}>)" if channel else ""
+    text = f":recycle: {AGENT_FAILED_TEXT}{where}"
+    return AGENT_FAILED_TEXT, [_section("fake_incident_agent_failed", text)]
 
 
 # ---------------------------------------------------------------- HTTP to the demo app
@@ -247,15 +309,29 @@ def http_post(url: str, body: dict | None, timeout: float = 15) -> int:
         return 0
 
 
+def http_fault_count(url: str, timeout: float = 10) -> int:
+    """GET <orders-sync>/admin/state and return only the number of active faults (-1: no
+    answer or not readable). The kinds and parameters are not kept or logged."""
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, method="GET"), timeout=timeout) as r:
+            faults = json.loads(r.read().decode()).get("faults")
+        return len(faults) if isinstance(faults, list) else -1
+    except Exception as e:  # noqa: BLE001
+        print(f"judge: GET {url} failed: {type(e).__name__}", flush=True)
+        return -1
+
+
 # ---------------------------------------------------------------- the button
 
 class JudgeButton:
     def __init__(self, client, bot_user_id: str, bot_id: str, events, settings: dict | None = None,
                  state_path: str = STATE_PATH, orders_sync_url: str = ORDERS_SYNC_URL, post=http_post,
-                 clock=time.time, on_reset=None):
+                 clock=time.time, on_end=None, fault_count=http_fault_count):
         self.client = client
-        # Called with the channel id after a hang reset (Flow.on_judge_reset: its Approve buttons stop).
-        self.on_reset = on_reset
+        # Called as on_end(channel id, reset) at every end of a linked incident
+        # (Flow.on_judge_end: the fix buttons of that channel stop).
+        self.on_end = on_end
+        self.fault_count = fault_count
         self.bot_user_id = bot_user_id
         self.bot_id = bot_id
         self.events = events
@@ -266,13 +342,20 @@ class JudgeButton:
         self.lock = threading.Lock()         # the state and its file
         self.render_lock = threading.Lock()  # one chat.update of the start message at a time
         self.store = StateFile(state_path)
-        self.state = self.store.load()
+        self.state = self.store.load(now=clock())
         self.hub: str | None = None
         self.start_ts: str | None = None
         self.ready = False
         self.stopped = threading.Event()
         self.people: dict[str, tuple[bool, float]] = {}  # user id -> (is a person, checked at)
         self.polled = {"history": 0.0, "list": 0.0, "reset": 0.0}
+        if self.store.problem:
+            self._log("judge_state_corrupt", {"path": state_path, "problem": self.store.problem})
+            try:
+                with self.lock:
+                    self._save()  # a clean file with the cooldown, so a restart keeps it
+            except OSError as e:
+                print(f"judge: could not save the guards: {type(e).__name__}", flush=True)
         running = "running" if self.state.get("running") else "idle"
         print(f"judge: {self.settings}; state {running}, {self.state.get('started_today')} started on "
               f"{self.state.get('day')}", flush=True)
@@ -299,18 +382,19 @@ class JudgeButton:
     def is_start_message(self, msg: dict) -> bool:
         return self.from_us(msg) and any(b.get("block_id") == START_BLOCK for b in msg.get("blocks") or [])
 
-    def is_resolved(self, msg: dict) -> bool:
-        """The incident tool's "resolved" message, the topic set to "Status: resolved", or the
-        channel archived (the incident tool then closes the incident without a message)."""
+    def end_kind(self, msg: dict) -> str | None:
+        """"resolved" (the incident tool's "resolved" message, or the topic set to "Status:
+        resolved"), "archived" (the channel was archived), or None."""
         if msg.get("subtype") == "channel_archive":
-            return True
+            return "archived"
         if self.from_us(msg):
-            return False
+            return None
         if any(b.get("block_id") == RESOLVED_BLOCK for b in msg.get("blocks") or []):
-            return True
+            return "resolved"
         if msg.get("subtype") == "channel_topic":
-            return "status: resolved" in str(msg.get("topic") or msg.get("text") or "").lower()
-        return False
+            if "status: resolved" in str(msg.get("topic") or msg.get("text") or "").lower():
+                return "resolved"
+        return None
 
     def reply(self, channel: str | None, thread_ts: str | None, msg: tuple[str, list]) -> None:
         if not channel or not thread_ts:
@@ -563,25 +647,31 @@ class JudgeButton:
     # ---------- the end ----------
 
     def on_message(self, event: dict) -> None:
-        """Called for every message event. Fast path for the end: the incident tool's resolve."""
+        """Called for every message event. Fast path for the end: the incident tool's resolve,
+        or the channel archived."""
         with self.lock:
             run = self.state.get("running") or {}
             rid, cid = run.get("id"), run.get("channel")
-        if not cid or event.get("channel") != cid or not self.is_resolved(event):
-            return
-        threading.Thread(target=self.finish, args=(rid, "resolved"), daemon=True).start()
+        kind = self.end_kind(event) if cid and event.get("channel") == cid else None
+        if kind == "resolved":
+            threading.Thread(target=self.finish, args=(rid, "resolved"), daemon=True).start()
+        elif kind == "archived":
+            threading.Thread(target=self.abort_run, args=(rid, "archived"), daemon=True).start()
 
     def finish(self, rid: str, how: str) -> None:
-        if self.end(rid, how):
+        run = self.end(rid, how)
+        if run:
+            self.notify_end(run, reset=False)
             self.render()
 
-    def end(self, rid: str, how: str) -> bool:
-        """Mark the incident ended (the cooldown starts now). False when it is not the running one."""
+    def end(self, rid: str, how: str) -> dict | None:
+        """Mark the incident ended (the cooldown starts now). Returns the ended run, or None
+        when it is not the running one."""
         now = self.clock()
         with self.lock:
             run = self.state.get("running")
             if not run or run.get("id") != rid:
-                return False
+                return None
             self.state["running"] = None
             self.state["last_ended_at"] = now
             self.state["last_incident"] = {"channel": run.get("channel"), "how": how,
@@ -589,31 +679,43 @@ class JudgeButton:
             self._save()
         self._log("judge_ended", {"incident": rid, "channel": run.get("channel"), "how": how,
                                   "seconds": round(now - float(run["started_at"]), 1)})
-        return True
+        return run
 
-    def channel_resolved(self, run: dict) -> bool:
+    def notify_end(self, run: dict, reset: bool) -> None:
+        """Tell the flow, so the fix buttons of the incident channel stop. Never raises."""
+        if run.get("channel") and self.on_end:
+            try:
+                self.on_end(run["channel"], reset)
+            except Exception as e:  # noqa: BLE001
+                print(f"judge: the end callback failed: {M.redact(e)}", flush=True)
+
+    def channel_end(self, run: dict) -> str | None:
+        """"resolved" or "archived" from the incident channel's history (resolved wins), or None."""
         oldest = f"{float(run['started_at']) - 5:.6f}"
         try:
             msgs = self.client.conversations_history(channel=run["channel"], oldest=oldest, limit=100)
         except SlackApiError as e:
             print(f"judge: could not read the incident channel: {e.response.get('error')}", flush=True)
-            return False
-        return any(self.is_resolved(m) for m in msgs.get("messages", []))
+            return None
+        kinds = {self.end_kind(m) for m in msgs.get("messages", [])}
+        return "resolved" if "resolved" in kinds else ("archived" if "archived" in kinds else None)
+
+    def reset_demo(self, run: dict, why: str) -> bool:
+        """POST /admin/reset. False (logged; the watchdog tries again) when it failed."""
+        status = self.post(f"{self.orders_sync_url}/admin/reset", None)
+        if 200 <= status < 300:
+            return True
+        print(f"judge: the {why} reset failed (HTTP {status}); trying again in {RESET_RETRY_S:.0f} s", flush=True)
+        self._log("judge_reset_failed", {"incident": run["id"], "why": why, "http_status": status})
+        return False
 
     def hang_reset(self, run: dict) -> None:
         """No end within JUDGE_HANG_S of the press: clear the fault, say so, bring the button back."""
-        status = self.post(f"{self.orders_sync_url}/admin/reset", None)
-        if not 200 <= status < 300:
-            print(f"judge: the hang reset failed (HTTP {status}); trying again in {RESET_RETRY_S:.0f} s", flush=True)
-            self._log("judge_reset_failed", {"incident": run["id"], "http_status": status})
+        if not self.reset_demo(run, "hang"):
             return
         if not self.end(run["id"], "hang reset"):
             return
-        if run.get("channel") and self.on_reset:
-            try:
-                self.on_reset(run["channel"])
-            except Exception as e:  # noqa: BLE001
-                print(f"judge: the reset callback failed: {M.redact(e)}", flush=True)
+        self.notify_end(run, reset=True)
         text, blocks = reset_note(self.settings["hang_s"], self.hub)
         if run.get("channel"):
             try:
@@ -624,12 +726,64 @@ class JudgeButton:
             self.reply(self.hub, self.start_ts, (text, blocks))
         self.render()
 
+    # ---------- the early end: archived, or the agent failed ----------
+
+    def agent_failed(self, cid: str) -> None:
+        """Flow: the investigate turn of channel `cid` failed after all retries. When it is the
+        running judge incident, end it now (do not wait for the hang reset)."""
+        with self.lock:
+            run = self.state.get("running") or {}
+            rid = run.get("id") if cid and run.get("channel") == cid else None
+        if rid:
+            self.abort_run(rid, "agent failed")
+
+    def abort_run(self, rid: str, how: str) -> None:
+        """Mark the running incident for an early end (saved, so a restart keeps it), then try it."""
+        with self.lock:
+            run = self.state.get("running")
+            if not run or run.get("id") != rid:
+                return
+            if not run.get("abort"):
+                run["abort"] = how
+                self._save()
+            run = copy.deepcopy(run)
+        self._log("judge_abort", {"incident": rid, "channel": run.get("channel"), "how": run["abort"]})
+        self.polled["reset"] = self.clock()
+        self.abort(run)
+
+    def abort(self, run: dict) -> None:
+        """The early end. Archived with no fault on: just end. Otherwise POST /admin/reset
+        first; if that fails, the incident stays running and the watchdog tries again."""
+        how = run["abort"]
+        reset = True
+        if how == "archived":
+            reset = self.fault_count(f"{self.orders_sync_url}/admin/state") != 0  # unknown (-1): reset
+        if reset and not self.reset_demo(run, how):
+            return
+        if not self.end(run["id"], how + (" (reset)" if reset else "")):
+            return
+        self.notify_end(run, reset=reset)
+        if how == "agent failed":
+            if run.get("channel"):
+                try:
+                    self.client.chat_postMessage(channel=run["channel"], text=AGENT_FAILED_TEXT,
+                                                 blocks=agent_failed_note()[1])
+                except Exception as e:  # noqa: BLE001
+                    print(f"judge: could not post the agent-failed note: {M.redact(e)}", flush=True)
+            self.reply(self.hub, self.start_ts, agent_failed_note(run.get("channel")))
+        self.render()
+
     def tick(self) -> None:
         """One watchdog step."""
         now = self.clock()
         with self.lock:
             run = copy.deepcopy(self.state.get("running"))
         if not run:
+            return
+        if run.get("abort"):
+            if now - self.polled["reset"] >= RESET_RETRY_S:
+                self.polled["reset"] = now
+                self.abort(run)
             return
         if now - float(run["started_at"]) >= self.settings["hang_s"]:
             if now - self.polled["reset"] >= RESET_RETRY_S:
@@ -643,5 +797,8 @@ class JudgeButton:
             return
         if now - self.polled["history"] >= HISTORY_EVERY_S:
             self.polled["history"] = now
-            if self.channel_resolved(run) and self.end(run["id"], "resolved"):
-                self.render()
+            kind = self.channel_end(run)
+            if kind == "resolved":
+                self.finish(run["id"], "resolved")
+            elif kind == "archived":
+                self.abort_run(run["id"], "archived")

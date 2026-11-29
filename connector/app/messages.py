@@ -279,12 +279,14 @@ def fix_proposal_message(fix: dict, proposal_id: str, decision: str | None = Non
     return f"Proposed fix: {action} on {target}", blocks
 
 
-RESET_TEXT = "This incident was reset. Nothing was run."
+# The fake incident of the judge button ended (judge.py). Its fix proposals stop working.
+RESET_TEXT = "This incident was reset. Nothing was run."   # the demo system was reset
+ENDED_TEXT = "This incident has ended. Nothing was run."   # resolved, or archived with no fault on
 
 
-def reset_click_message() -> tuple[str, list]:
-    """The reply to an Approve or Deny click after the judge watchdog reset the incident."""
-    return RESET_TEXT, [_section("nucipal_fix_reset", f":recycle: {RESET_TEXT}")]
+def ended_click_message(text: str) -> tuple[str, list]:
+    """The reply to an Approve or Deny click on a proposal of an ended judge incident."""
+    return text, [_section("nucipal_fix_ended", f":recycle: {text}")]
 
 
 def fix_result_message(fix: dict, http_status: int, approved_by: str) -> tuple[str, list]:

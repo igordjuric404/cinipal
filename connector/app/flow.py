@@ -57,7 +57,11 @@ class Flow:
         self.names: dict[str, str] = {}  # channel id -> channel name
         self.asked: set[tuple[str, str]] = set()  # (channel id, message ts) of mentions already handled
         self.asking: set[tuple[str, str]] = set()  # mentions being handled now (no reply posted yet)
-        self.reset_channels: set[str] = set()  # channels whose fake incident the judge watchdog reset
+        # Channels whose judge incident ended (judge.py) -> the text that replaces their fix buttons.
+        self.ended_channels: dict[str, str] = {}
+        # Set by main.py (judge.agent_failed): called with the channel id when the investigate
+        # turn failed after all retries, so a judge incident ends at once.
+        self.on_investigate_failed: Callable[[str], None] | None = None
         self.restore()
         self.runbooks = Runbooks(self)  # feature B: the runbook draft after "Recovered"
 
@@ -195,6 +199,12 @@ class Flow:
             "incident_id": cid, "channel_name": name, "alert_text": alert_text, "started_at": now_iso(),
         })
         if result is None:
+            hook = self.on_investigate_failed
+            if hook:
+                try:
+                    hook(cid)
+                except Exception as e:
+                    print(f"the investigate-failed callback failed: {M.redact(e)}", flush=True)
             return
         body = result.get("result") or {}
         try:
@@ -204,12 +214,19 @@ class Flow:
             self.events.add(cid, "root_cause_posted", {"message_ts": rc_ts, "result": body, "seen_before": seen})
             fix = body.get("fix") or {"action": "none", "target": "?", "reason": "no fix in the result"}
             proposal_id = "prop-" + uuid.uuid4().hex[:12]
-            ts = self.post(cid, M.fix_proposal_message(fix, proposal_id))
+            with self.lock:
+                ended = self.ended_channels.get(cid)  # the judge incident ended: no active buttons
+            ts = self.post(cid, M.fix_proposal_message(fix, proposal_id, f"*{ended}*" if ended else None))
             plan = M.fix_plan(fix)
             if plan["runnable"]:
                 with self.lock:
-                    self.proposals[proposal_id] = {"state": "pending", "channel": cid, "ts": ts, "fix": fix,
-                                                   "plan": plan}
+                    late = None if ended else self.ended_channels.get(cid)  # ended while posting
+                    self.proposals[proposal_id] = {"state": "ended" if ended or late else "pending", "channel": cid,
+                                                   "ts": ts, "fix": fix, "plan": plan}
+                if late:
+                    self.update_quiet(cid, ts, M.fix_proposal_message(fix, proposal_id, f"*{late}*"))
+            if ended or (plan["runnable"] and late):
+                self.events.add(cid, "proposal_after_end", {"proposal_id": proposal_id})
             self.events.add(cid, "fix_proposed", {
                 "proposal_id": proposal_id, "action": fix.get("action"),
                 "target": plan["service"] or fix.get("target"), "params": plan["params"],
@@ -262,17 +279,27 @@ class Flow:
 
     # ---------- points 6 to 8: the click ----------
 
-    def on_judge_reset(self, cid: str) -> None:
-        """The judge watchdog reset the fake incident of this channel (judge.py). Its Approve
-        buttons stop working: a later click runs nothing and says so."""
+    def on_judge_end(self, cid: str, reset: bool) -> None:
+        """The judge incident of this channel ended (judge.py; `reset`: the demo system was
+        reset). Its pending fix proposals stop: the buttons go, and a late click runs nothing."""
+        text = M.RESET_TEXT if reset else M.ENDED_TEXT
         with self.lock:
-            self.reset_channels.add(cid)
-            n = 0
-            for p in self.proposals.values():
-                if p["channel"] == cid and p["state"] == "pending":
-                    p["state"] = "reset"
-                    n += 1
-        self.events.add(cid, "proposals_reset", {"pending_proposals": n})
+            self.ended_channels[cid] = text
+            stale = [(pid, p) for pid, p in self.proposals.items() if p["channel"] == cid and p["state"] == "pending"]
+            for _, p in stale:
+                p["state"] = "ended"
+        for pid, p in stale:
+            self.update_quiet(cid, p["ts"], M.fix_proposal_message(p["fix"], pid, f"*{text}*"))
+        self.events.add(cid, "proposals_ended", {"reset": reset, "pending_proposals": len(stale)})
+
+    def _ended_text(self, p: dict) -> str | None:
+        """Call with self.lock held. The text when the proposal belongs to an ended judge
+        incident (and marks it ended), else None."""
+        text = self.ended_channels.get(p["channel"])
+        if p["state"] == "ended" or (p["state"] == "pending" and text):
+            p["state"] = "ended"
+            return text or M.ENDED_TEXT
+        return None
 
     def on_click(self, body: dict, approve: bool) -> None:
         """Runs in a thread after ack()."""
@@ -282,15 +309,12 @@ class Flow:
         source = body.get("_nucipal_click_source", "slack")
         with self.lock:
             p = self.proposals.get(proposal_id)
-            reset = bool(p) and (p["state"] == "reset"
-                                 or (p["state"] == "pending" and p["channel"] in self.reset_channels))
-            if reset:
-                p["state"] = "reset"
-            elif not p or p["state"] != "pending":
+            ended = self._ended_text(p) if p else None
+            if not ended and (not p or p["state"] != "pending"):
                 print(f"click on proposal {proposal_id} ignored: not pending", flush=True)
                 return
-        if reset:
-            return self.reset_click(p, proposal_id, user_id, approve, source)
+        if ended:
+            return self.ended_click(p, proposal_id, user_id, approve, source, ended)
         try:
             user = self.client.users_info(user=user_id)["user"]
         except Exception as e:
@@ -299,10 +323,14 @@ class Flow:
         if user.get("is_bot") or user_id == "USLACKBOT":
             print(f"click ignored: {user_id} is a bot", flush=True)
             return
-        with self.lock:  # check again: a second click may have come in
-            if p["state"] != "pending":
+        with self.lock:  # check again: a second click, or the end of a judge incident, may have come in
+            ended = self._ended_text(p)
+            if not ended and p["state"] != "pending":
                 return
-            p["state"] = "approved" if approve else "denied"
+            if not ended:
+                p["state"] = "approved" if approve else "denied"
+        if ended:
+            return self.ended_click(p, proposal_id, user_id, approve, source, ended)
         cid, ts, fix = p["channel"], p["ts"], p["fix"]
         word = "Approved" if approve else "Denied"
         decision = f"*{word} by <@{user_id}>*" + ("" if approve else ". No fix will run.")
@@ -316,16 +344,16 @@ class Flow:
         })
         self.execute(cid, p, proposal_id, user_id)
 
-    def reset_click(self, p: dict, proposal_id: str, user_id: str, approve: bool, source: str) -> None:
-        """A click on a proposal of a reset incident: no fix runs; the buttons go away."""
+    def ended_click(self, p: dict, proposal_id: str, user_id: str, approve: bool, source: str, text: str) -> None:
+        """A click on a proposal of an ended judge incident: no fix runs; the buttons go away."""
         cid = p["channel"]
-        self.events.add(cid, "fix_click_after_reset", {"user_id": user_id, "proposal_id": proposal_id,
-                                                       "approve": approve, "click_source": source})
-        self.update_quiet(cid, p["ts"], M.fix_proposal_message(p["fix"], proposal_id, f"*{M.RESET_TEXT}*"))
+        self.events.add(cid, "fix_click_after_end", {"user_id": user_id, "proposal_id": proposal_id,
+                                                     "approve": approve, "click_source": source})
+        self.update_quiet(cid, p["ts"], M.fix_proposal_message(p["fix"], proposal_id, f"*{text}*"))
         try:
-            self.reply(cid, p["ts"], M.reset_click_message())
+            self.reply(cid, p["ts"], M.ended_click_message(text))
         except Exception as e:
-            print(f"could not post the reset reply: {M.redact(e)}", flush=True)
+            print(f"could not post the ended reply: {M.redact(e)}", flush=True)
 
     # ---------- point 6: run the fix, then verify ----------
 
