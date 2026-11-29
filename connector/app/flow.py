@@ -1,7 +1,7 @@
 """The incident flow (spec 4.3, points 1 to 9) and questions in the channel (feature A).
 
-Slow work runs in threads. All agent turns of one channel (investigate, verify, ask)
-go through one queue per channel, so they run one after the other, never two at once.
+Slow work runs in threads. All agent turns of one channel (investigate, verify, ask,
+runbook) go through one queue per channel, so they run one after the other, never two at once.
 """
 
 import os
@@ -12,15 +12,17 @@ import time
 import urllib.error
 import urllib.request
 import uuid
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime, timezone
 from typing import Callable
 
 from slack_sdk import WebClient
 
+from . import kb
 from . import messages as M
 from .agent import TIMEOUT, container_name, run_turn
 from .eventlog import EventLog
+from .runbook import Runbooks
 
 PREFIX = os.environ.get("INCIDENT_CHANNEL_PREFIX", "inc-")
 ORDERS_SYNC_URL = os.environ.get("ORDERS_SYNC_URL", "http://orders-sync:8080")
@@ -54,6 +56,7 @@ class Flow:
         self.names: dict[str, str] = {}  # channel id -> channel name
         self.asked: set[tuple[str, str]] = set()  # (channel id, message ts) of mentions already handled
         self.restore()
+        self.runbooks = Runbooks(self)  # feature B: the runbook draft after "Recovered"
 
     def restore(self) -> None:
         """After a restart: the session of each channel (last `agent_started`) and the mentions
@@ -108,7 +111,12 @@ class Flow:
         make_input() runs when the turn's time comes (so it sees the session of the turn
         before it). It returns the input, or None: then no container runs and the result
         has `skipped: true`. on_line(obj, container name) gets each stream line."""
-        return self.channel_queue(cid).submit(self._run_queued, cid, turn, make_input, on_line, timeout, name).result()
+        return self.submit_agent(cid, turn, make_input, on_line, timeout, name).result()
+
+    def submit_agent(self, cid: str, turn: str, make_input: Callable[[], dict | None],
+                     on_line: Callable[[dict, str], None], timeout: int = TIMEOUT, name: str | None = None) -> Future:
+        """Like run_agent, but returns at once: the future gives the result."""
+        return self.channel_queue(cid).submit(self._run_queued, cid, turn, make_input, on_line, timeout, name)
 
     def _run_queued(self, cid: str, turn: str, make_input, on_line, timeout: int, name: str | None) -> dict:
         try:
@@ -186,8 +194,10 @@ class Flow:
             return
         body = result.get("result") or {}
         try:
-            rc_ts = self.post(cid, M.root_cause_message(body))
-            self.events.add(cid, "root_cause_posted", {"message_ts": rc_ts, "result": body})
+            # Feature B: "Seen before" is counted by plain code from the KB notes of the cited runbook.
+            seen = kb.seen_before((body.get("seen_before") or {}).get("source"))
+            rc_ts = self.post(cid, M.root_cause_message(body, seen))
+            self.events.add(cid, "root_cause_posted", {"message_ts": rc_ts, "result": body, "seen_before": seen})
             fix = body.get("fix") or {"action": "none", "target": "?", "reason": "no fix in the result"}
             proposal_id = "prop-" + uuid.uuid4().hex[:12]
             ts = self.post(cid, M.fix_proposal_message(fix, proposal_id))
@@ -338,6 +348,9 @@ class Flow:
         # Spec 4.3.1: agent_finished once, after the verify turn ended
         # (after recovery_posted, to keep the happy-path order).
         self.events.add(cid, "agent_finished", {"session_id": res.get("session_id", session_id), "ok": True})
+        # Feature B: after "Recovered", the runbook turn drafts a runbook for a person to approve.
+        if body.get("recovered"):
+            self.runbooks.draft(cid, fix, user_id)
 
     # ---------- questions in the channel (feature A) ----------
 

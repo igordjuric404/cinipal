@@ -1,3 +1,8 @@
+---
+runbook: stale-prices
+date: 2026-08-14
+service: orders-sync
+---
 # Incident note: stale prices, 14 Aug 2026
 
 Service: `orders-sync`. On call: Ana. Status: resolved.

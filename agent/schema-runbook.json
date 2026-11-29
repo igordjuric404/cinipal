@@ -1,0 +1,36 @@
+{
+  "title": "Nucipal runbook result",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "kind",
+    "runbook_id",
+    "what_changed",
+    "draft"
+  ],
+  "properties": {
+    "kind": {
+      "type": "string",
+      "enum": [
+        "update",
+        "new"
+      ],
+      "description": "update: the input names a runbook file and the draft replaces it. new: there is no runbook yet."
+    },
+    "runbook_id": {
+      "type": "string",
+      "maxLength": 48,
+      "description": "The runbook file name without .md. For an update: the name of the existing file."
+    },
+    "what_changed": {
+      "type": "string",
+      "maxLength": 400,
+      "description": "One or two sentences for the person who approves: what the draft changes in the runbook, or what the new runbook covers."
+    },
+    "draft": {
+      "type": "string",
+      "maxLength": 2600,
+      "description": "The full runbook text for Slack, at most 2400 characters, with the five headings."
+    }
+  }
+}

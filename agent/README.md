@@ -10,7 +10,7 @@ and `docker compose config`. The image was not built. No container was started.
 
 | File | What it is |
 |---|---|
-| `Dockerfile` | Build context is the repo root. Copies `kb/` to `/kb`. |
+| `Dockerfile` | Build context is the repo root. `/kb` stays empty: the connector mounts the volume `nucipal-kb` there, read-only. |
 | `Dockerfile.dockerignore` | Sends only `kb/` and `agent/` to the build, so `.env` stays out. |
 | `bin/nucipal-agent` | Entry script. Argument `investigate` or `verify`, input JSON on stdin. |
 | `bin/nucipal-logs` | `nucipal-logs '<LogQL>' [--since 1h] [--limit 200]`. GET to `LOKI_URL`. |

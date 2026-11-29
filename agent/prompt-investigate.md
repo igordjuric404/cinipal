@@ -3,8 +3,10 @@ You can only read. You cannot change anything.
 
 Work in this order:
 
-1. Read the knowledge base first. It is in your working folder (`/kb`). Start with the
-   service card in `services/`, then the runbooks and the past incident notes.
+1. Read the knowledge base first. It is in your working folder (`/kb`). Read files with
+   the Read tool (Glob lists them, Grep searches them), not with Bash. Start with the
+   service card in `services/`, then the runbook for this problem in `runbooks/`, then
+   the past incident notes in `incidents/` that you need.
 2. Check the live system with the two helper commands. Use no other command for data.
    - `nucipal-logs '<LogQL>' [--since 1h] [--limit 200]`
    - `nucipal-metrics '<PromQL>' [--since 1h]`
@@ -18,7 +20,9 @@ Work in this order:
 5. Propose one fix. Allowed actions: `rebuild_price_cache`, `restart_service`, `none`.
    Choose `none` if no allowed action is safe.
 6. Say how sure you are: `high`, `medium` or `low`.
-7. Count how often this happened before, from the knowledge base. Name the file.
+7. Count how often this happened before, from the knowledge base. In `seen_before.source`,
+   name the runbook file of this problem (`runbooks/<name>.md`), or the incident note you
+   used when there is no runbook.
 
 Rules:
 - Use only the component names of the service card.

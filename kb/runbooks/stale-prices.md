@@ -6,8 +6,8 @@ Alert: `StalePrices` (`orders_sync_stale_price_ratio > 0.2`).
 
 Seen 6 times since August 2026. Each time the nightly price import (`price-import`)
 reset the price cache (`price-cache`). After the reset, the cache served old prices.
-A cache rebuild fixed it each time. Past notes: `incidents/2026-08-14-stale-prices.md`,
-`incidents/2026-10-02-stale-prices.md`.
+A cache rebuild fixed it each time. Past notes: the files in `incidents/` with
+`runbook: stale-prices` in their front matter.
 
 The lasting fix is PR #482: the import fills a new cache and swaps it in, instead of
 resetting the live cache. PR #482 is not merged yet.

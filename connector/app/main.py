@@ -11,6 +11,7 @@ from slack_bolt.adapter.socket_mode import SocketModeHandler
 from slack_bolt.request import BoltRequest
 from slack_sdk import WebClient
 
+from . import kb
 from .eventlog import EventLog
 from .flow import Flow
 from .messages import redact
@@ -72,6 +73,26 @@ def build(auth: dict):
         ack()
         flow.start(flow.on_preflight_click, body)
 
+    # Feature B: the runbook draft. Only these clicks write to the knowledge base.
+    @app.action("runbook_approve")
+    def on_runbook_approve(ack, body):
+        ack()
+        flow.start(flow.runbooks.on_click, body, "approve")
+
+    @app.action("runbook_edit")
+    def on_runbook_edit(ack, body):
+        ack()
+        flow.start(flow.runbooks.on_click, body, "edit")
+
+    @app.action("runbook_discard")
+    def on_runbook_discard(ack, body):
+        ack()
+        flow.start(flow.runbooks.on_click, body, "discard")
+
+    @app.view("runbook_edit_modal")
+    def on_runbook_submit(ack, body, view):
+        flow.runbooks.on_submit(ack, body, view)
+
     handler = SocketModeHandler(app, os.environ["SLACK_APP_TOKEN"])
     api = FastAPI()
 
@@ -99,8 +120,11 @@ def build(auth: dict):
             payload["_nucipal_click_source"] = "test-hook"
         elif kind == "event_callback" and (payload.get("event") or {}).get("type") == "app_mention":
             payload["_nucipal_event_source"] = "test-hook"
+        elif kind == "view_submission":
+            payload["_nucipal_view_source"] = "test-hook"
         else:
-            raise HTTPException(status_code=400, detail="type must be block_actions, or event_callback with app_mention")
+            raise HTTPException(status_code=400, detail="type must be block_actions, view_submission, "
+                                                        "or event_callback with app_mention")
         resp = app.dispatch(BoltRequest(mode="socket_mode", body=payload))
         return {"status": resp.status}
 
@@ -110,6 +134,10 @@ def build(auth: dict):
 def main() -> None:
     auth = domain_guard(os.environ.get("SLACK_BOT_TOKEN", ""))
     print(f"connector: Slack guard passed for {auth.get('url')} as {auth.get('user_id')}", flush=True)
+    try:
+        print(kb.seed(), flush=True)  # feature B: fill an empty nucipal-kb volume from the repo's kb/
+    except Exception as e:
+        print(f"KB seed failed: {type(e).__name__}: {e}", flush=True)
     handler, api = build(auth)
     handler.connect()  # does not block; the HTTP server keeps the process alive
     uvicorn.run(api, host="0.0.0.0", port=int(os.environ.get("CONNECTOR_PORT", "8070")))

@@ -24,6 +24,10 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - connector-data:/data
+      # Feature B: the knowledge base. Read-write here; agent containers mount it read-only.
+      # The connector fills it from the repo's kb/ (the seed) when it is empty.
+      - nucipal-kb:/kb
+      - ../kb:/opt/nucipal/kb-seed:ro
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8070/healthz', timeout=3)"]
@@ -34,3 +38,5 @@ services:
 
 volumes:
   connector-data:
+  nucipal-kb:
+    name: nucipal-kb

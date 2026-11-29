@@ -78,7 +78,8 @@ def _first_sentence(text: str) -> str:
     return m.group(1) if m else text
 
 
-def root_cause_message(result: dict) -> tuple[str, list]:
+def root_cause_message(result: dict, seen: dict | None = None) -> tuple[str, list]:
+    """`seen`: kb.seen_before() of the runbook the agent cites (the count is plain code), or None."""
     rc = result.get("root_cause", {})
     head = [
         ":mag: *Root cause found*",
@@ -87,9 +88,9 @@ def root_cause_message(result: dict) -> tuple[str, list]:
         f"*Component*: `{rc.get('component', '?')}`",
         f"*Trigger*: `{rc.get('trigger_component', '?')}`",
     ]
-    seen = result.get("seen_before") or {}
-    if seen.get("count"):
-        head.append(f"*Seen before*: {seen['count']} times (`{seen.get('source', '?')}`)")
+    if seen and isinstance(seen.get("count"), int):
+        word = "time" if seen["count"] == 1 else "times"
+        head.append(f"*Seen before*: {seen['count']} {word} (`{seen.get('source', '?')}`)")
     head.append(f"*Confidence*: {str(result.get('confidence', '?')).capitalize()}")
     blocks = [_section("nucipal_root_cause", "\n".join(head))]
 

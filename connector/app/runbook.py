@@ -1,0 +1,467 @@
+"""Feature B: a runbook at the end of the incident, approved by a person.
+
+After the "Recovered" message, a `runbook` agent turn (it resumes the incident's session)
+writes a draft. The connector posts it as a top-level channel message with three buttons:
+Approve, Edit, Discard. Only a click by a person writes to the knowledge base (kb.py):
+- Approve: save the draft as it is.
+- Edit: a Slack modal with the draft; its submit saves the edited text.
+- Discard: save nothing.
+A draft is decided once. Clicks by bots, later clicks and unknown draft ids save nothing.
+Drafts are kept in a JSON file next to the event log, so they survive a restart.
+"""
+
+import json
+import os
+import re
+import threading
+import time
+import uuid
+from datetime import datetime, timezone
+
+from slack_sdk.errors import SlackApiError
+
+from . import kb
+from .messages import progress_from_line, redact
+
+RUNBOOK_TIMEOUT = 240     # seconds; the agent script stops claude after 200 s
+MAX_DRAFT = 2900          # Slack section text limit is 3000 characters (after escaping)
+STATUS_MIN_GAP = 2.0
+EDIT_CALLBACK = "runbook_edit_modal"
+EDIT_BLOCK, EDIT_ACTION = "runbook_text", "runbook_text_input"
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def escape(text: str) -> str:
+    """Slack wants &, < and > escaped in message text."""
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def fit_draft(text) -> tuple[str, bool]:
+    """The draft as it will be shown and saved: line ends cleaned, at most MAX_DRAFT
+    characters after escaping (whole lines are cut from the end). Returns (text, cut)."""
+    text = redact(str(text or "")).replace("\r\n", "\n")
+    text = "\n".join(line.rstrip() for line in text.split("\n")).strip("\n")
+    if len(escape(text)) <= MAX_DRAFT:
+        return text, False
+    lines = text.split("\n")
+    while lines and len(escape("\n".join(lines))) > MAX_DRAFT:
+        lines.pop()
+    return "\n".join(lines).rstrip(), True
+
+
+def clean_name(name: str) -> str:
+    """A person's name for the approval header (one line, no characters that break it)."""
+    name = re.sub(r"[\r\n|<>()]+", " ", str(name or "")).replace("--", "-")
+    return re.sub(r"\s+", " ", name).strip()[:80]
+
+
+# ---------- Slack messages (pure) ----------
+
+def _section(block_id: str, text: str) -> dict:
+    return {"type": "section", "block_id": block_id, "text": {"type": "mrkdwn", "text": text[:MAX_DRAFT]}}
+
+
+def status_message(line: str) -> tuple[str, list]:
+    text = f":memo: {line}"
+    return text, [_section("runbook_status", text)]
+
+
+def draft_message(d: dict, decision: str | None = None) -> tuple[str, list]:
+    """The draft: an intro, block `runbook_draft` with the draft text only, then the three
+    buttons (all with the draft id as value), or the decision line instead of the buttons."""
+    path = f"`{kb.runbook_rel(d['runbook_id'])}`"
+    if d.get("kind") == "update":
+        lines = [f":memo: *Runbook draft*: an update of {path}"]
+    else:
+        lines = [f":memo: *Runbook draft*: a new runbook, {path}"]
+    if d.get("what_changed"):
+        lines.append(escape(d["what_changed"]))
+    if d.get("cut"):
+        lines.append("_The draft was too long, so I cut its last lines._")
+    if decision is None:
+        lines.append("Approve saves it to the knowledge base. Edit lets you change it first. "
+                     "Discard drops it. Nothing is saved without a click.")
+    blocks = [
+        _section("runbook_draft_intro", "\n".join(lines)),
+        {"type": "section", "block_id": "runbook_draft",
+         "text": {"type": "mrkdwn", "text": escape(d["text"]), "verbatim": True}},
+    ]
+    if decision is None:
+        value = d["id"]
+        blocks.append({
+            "type": "actions",
+            "block_id": "runbook_draft_actions",
+            "elements": [
+                {"type": "button", "action_id": "runbook_approve", "style": "primary",
+                 "text": {"type": "plain_text", "text": "Approve"}, "value": value},
+                {"type": "button", "action_id": "runbook_edit",
+                 "text": {"type": "plain_text", "text": "Edit"}, "value": value},
+                {"type": "button", "action_id": "runbook_discard", "style": "danger",
+                 "text": {"type": "plain_text", "text": "Discard"}, "value": value},
+            ],
+        })
+    else:
+        blocks.append(_section("runbook_draft_decision", decision))
+    return f"Runbook draft for {kb.runbook_rel(d['runbook_id'])}: Approve, Edit or Discard.", blocks
+
+
+def edit_view(d: dict) -> dict:
+    """The Edit modal: one multi-line text field that holds the draft."""
+    return {
+        "type": "modal",
+        "callback_id": EDIT_CALLBACK,
+        "private_metadata": d["id"],
+        "title": {"type": "plain_text", "text": "Edit the runbook"},
+        "submit": {"type": "plain_text", "text": "Save"},
+        "close": {"type": "plain_text", "text": "Cancel"},
+        "blocks": [
+            {"type": "context", "elements": [{
+                "type": "mrkdwn",
+                "text": f"Save puts this text in the knowledge base as `{kb.runbook_rel(d['runbook_id'])}`. "
+                        "Your name and the time go on top."}]},
+            {"type": "input", "block_id": EDIT_BLOCK,
+             "label": {"type": "plain_text", "text": "Runbook"},
+             "element": {"type": "plain_text_input", "action_id": EDIT_ACTION, "multiline": True,
+                         "initial_value": d["text"], "max_length": 3000}},
+        ],
+    }
+
+
+def note_body(d: dict, approver_name: str, at: str, edited: bool) -> str:
+    """The incident note that goes with a saved runbook (plain code, from the incident's results)."""
+    inc = d.get("incident") or {}
+    day = datetime.now(timezone.utc).strftime("%d %b %Y").lstrip("0")
+    lines = [f"# Incident note: {d['channel_name']}, {day}", ""]
+    lines.append(f"Runbook: `{kb.runbook_rel(d['runbook_id'])}` "
+                 f"({'updated' if d.get('kind') == 'update' else 'new'} after this incident"
+                 f"{', edited by a person' if edited else ''}). Approved by {approver_name} at {at}.")
+    lines += ["", "## What happened", "", inc.get("summary") or "(no root cause summary)"]
+    if inc.get("component"):
+        lines.append(f"Component: `{inc['component']}`. Trigger: `{inc.get('trigger') or '?'}`.")
+    lines += ["", "## Fix", ""]
+    fix = f"`{inc.get('fix_action') or '?'}` on `{inc.get('fix_target') or '?'}`"
+    if inc.get("fix_approved_name") or inc.get("fix_approved_by"):
+        fix += f", approved by {inc.get('fix_approved_name') or inc.get('fix_approved_by')}"
+    lines.append(fix + ".")
+    if inc.get("recovery"):
+        lines.append(inc["recovery"])
+    return "\n".join(lines) + "\n"
+
+
+# ---------- the draft store (survives a restart) ----------
+
+class DraftStore:
+    def __init__(self, path: str):
+        self.path = path
+        self.lock = threading.Lock()
+        self.drafts: dict[str, dict] = {}
+        try:
+            with open(path) as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                self.drafts = {k: v for k, v in data.items() if isinstance(v, dict)}
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError) as e:
+            print(f"runbook drafts: could not read {path}: {e}", flush=True)
+
+    def _write(self) -> None:
+        os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
+        tmp = self.path + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(self.drafts, f)
+        os.replace(tmp, self.path)
+
+    def get(self, draft_id: str) -> dict | None:
+        with self.lock:
+            d = self.drafts.get(draft_id or "")
+            return dict(d) if d else None
+
+    def put(self, d: dict) -> None:
+        with self.lock:
+            self.drafts[d["id"]] = dict(d)
+            self._write()
+
+    def update(self, draft_id: str, **fields) -> dict | None:
+        with self.lock:
+            d = self.drafts.get(draft_id)
+            if d is None:
+                return None
+            d.update(fields)
+            self._write()
+            return dict(d)
+
+    def claim(self, draft_id: str, to_state: str) -> dict | None:
+        """Move an open draft to `to_state`. None when it is unknown or not open (a second click)."""
+        with self.lock:
+            d = self.drafts.get(draft_id or "")
+            if not d or d.get("state") != "open":
+                return None
+            d["state"] = to_state
+            self._write()
+            return dict(d)
+
+
+# ---------- the flow ----------
+
+class Runbooks:
+    def __init__(self, flow):
+        self.flow = flow
+        default = os.path.join(os.path.dirname(flow.events.path) or ".", "runbook-drafts.json")
+        self.store = DraftStore(os.environ.get("RUNBOOK_DRAFTS_PATH", default))
+        print(f"runbook drafts: {len(self.store.drafts)} loaded", flush=True)
+
+    # ---------- the runbook turn ----------
+
+    def incident_facts(self, cid: str) -> dict:
+        """What the event log knows about the incident: the seen-before runbook and the results."""
+        facts = {"seen": {}, "result": {}, "recovery": {}, "approved": {}}
+        for ev in self.flow.events.get(cid):
+            data = ev.get("data") or {}
+            if ev.get("type") == "root_cause_posted":
+                facts["seen"] = data.get("seen_before") or {}
+                facts["result"] = data.get("result") or {}
+            elif ev.get("type") == "recovery_posted":
+                facts["recovery"] = data.get("result") or {}
+            elif ev.get("type") == "fix_approved":
+                facts["approved"] = data
+        return facts
+
+    def draft(self, cid: str, fix: dict, approver: str) -> None:
+        """Run the runbook turn and post the draft. Runs in the thread of the click, after the
+        verify turn. Never logs an `error` event: a failed draft is `runbook_failed`."""
+        try:
+            self._draft(cid, fix, approver)
+        except Exception as e:
+            self.flow.events.add(cid, "runbook_failed", {"error": f"the runbook step crashed: {redact(e)}"[:500]})
+
+    def _draft(self, cid: str, fix: dict, approver: str) -> None:
+        flow = self.flow
+        name = flow.channel_name(cid) or cid
+        facts = self.incident_facts(cid)
+        rid = kb.clean_id(facts["seen"].get("runbook_id"))
+        exists = kb.runbook_exists(rid)
+        state = {"ts": None, "last": 0.0}
+
+        def make_input() -> dict | None:
+            session_id = flow.sessions.get(cid)
+            if not session_id:
+                return None
+            return {
+                "incident_id": cid, "session_id": session_id, "channel_name": name,
+                "runbook_file": kb.runbook_rel(rid) if exists else "",
+                "fix": {"action": fix.get("action"), "target": fix.get("target"), "approved_by": approver},
+                "recovered_at": now_iso(),
+            }
+
+        def on_line(obj: dict, container: str) -> None:
+            text = progress_from_line(obj)
+            if text and state["ts"] and time.time() - state["last"] >= STATUS_MIN_GAP:
+                state["last"] = time.time()
+                flow.update_quiet(cid, state["ts"], status_message(f"Writing the runbook draft. {text}"))
+
+        # Start the turn first (the channel queue), then show the status line.
+        future = flow.submit_agent(cid, "runbook", make_input, on_line, timeout=RUNBOOK_TIMEOUT)
+        flow.events.add(cid, "runbook_turn_queued", {"runbook_id": rid, "runbook_exists": exists})
+        try:
+            state["ts"] = flow.post(cid, status_message("Writing a runbook draft from this incident..."))
+        except Exception as e:
+            print(f"runbook status post failed: {redact(e)}", flush=True)
+        res = future.result()
+
+        problem = None
+        out = res.get("result") or {}
+        text, cut = fit_draft(out.get("draft")) if res.get("ok") else ("", False)
+        if res.get("skipped"):
+            problem = "there is no agent session in this channel"
+        elif not res.get("ok"):
+            problem = f"the agent turn failed: {str(res.get('error') or 'unknown error')[:300]}"
+        elif not text.strip():
+            problem = "the agent gave an empty draft"
+        if problem:
+            flow.events.add(cid, "runbook_failed", {"error": redact(problem)[:1000]})
+            msg = status_message(f"No runbook draft: {redact(problem)}. Nothing was saved.")
+            if state["ts"]:
+                flow.update_quiet(cid, state["ts"], msg)
+            else:
+                try:
+                    flow.post(cid, msg)
+                except Exception as e:
+                    print(f"runbook failure post failed: {redact(e)}", flush=True)
+            return
+
+        final_id = rid or kb.clean_id(out.get("runbook_id")) or kb.clean_id(f"runbook-{name}")
+        result, rec, approved = facts["result"], facts["recovery"], facts["approved"]
+        rc = result.get("root_cause") or {}
+        d = {
+            "id": "rb-" + uuid.uuid4().hex[:12],
+            "channel": cid, "channel_name": name, "message_ts": state["ts"], "state": "open",
+            "runbook_id": final_id, "kind": "update" if kb.runbook_exists(final_id) else "new",
+            "what_changed": redact(str(out.get("what_changed") or "")).strip()[:600],
+            "text": text, "cut": cut, "created_at": now_iso(), "session_id": res.get("session_id"),
+            "incident": {
+                "summary": rc.get("summary"), "component": rc.get("component"), "trigger": rc.get("trigger_component"),
+                "fix_action": fix.get("action"), "fix_target": fix.get("target"), "fix_approved_by": approver,
+                "fix_approved_name": approved.get("user_name"), "recovery": rec.get("summary"),
+            },
+        }
+        self.store.put(d)
+        msg = draft_message(d)
+        if state["ts"]:
+            flow.update(cid, state["ts"], msg)
+        else:
+            ts = flow.post(cid, msg)
+            d = self.store.update(d["id"], message_ts=ts) or d
+        flow.events.add(cid, "runbook_drafted", {
+            "draft_id": d["id"], "runbook_id": final_id, "kind": d["kind"], "message_ts": d["message_ts"],
+            "chars": len(text), "cut": cut, "agent_runbook_id": out.get("runbook_id"),
+            "agent_kind": out.get("kind"), "what_changed": d["what_changed"], "session_id": res.get("session_id"),
+        })
+
+    # ---------- clicks ----------
+
+    def human(self, user_id: str) -> tuple[dict | None, str]:
+        """users.info of the clicker. (None, why) for a bot or when it cannot be checked."""
+        if not user_id:
+            return None, "no user id"
+        try:
+            user = self.flow.client.users_info(user=user_id)["user"]
+        except Exception as e:
+            return None, f"users.info failed: {redact(e)}"[:300]
+        if user.get("is_bot") or user_id == "USLACKBOT":
+            return None, "the user is a bot"
+        return user, ""
+
+    def ignored(self, cid: str, what: str, draft_id: str, user_id: str, why: str, source: str) -> None:
+        print(f"runbook {what} on {draft_id} by {user_id} ignored: {why}", flush=True)
+        self.flow.events.add(cid, "runbook_click_ignored", {
+            "what": what, "draft_id": draft_id, "user_id": user_id, "reason": why, "source": source})
+
+    def on_click(self, body: dict, what: str) -> None:
+        """runbook_approve / runbook_edit / runbook_discard. Runs in a thread after ack()."""
+        action = (body.get("actions") or [{}])[0]
+        draft_id = str(action.get("value") or "")
+        user_id = (body.get("user") or {}).get("id", "")
+        source = body.get("_nucipal_click_source", "slack")
+        d = self.store.get(draft_id)
+        cid = (d or {}).get("channel") or (body.get("channel") or {}).get("id") or ""
+        if not d:
+            return self.ignored(cid, what, draft_id, user_id, "unknown draft id", source)
+        if d.get("state") != "open":
+            return self.ignored(cid, what, draft_id, user_id, f"the draft is {d.get('state')}", source)
+        user, why = self.human(user_id)
+        if not user:
+            return self.ignored(cid, what, draft_id, user_id, why, source)
+        if what == "edit":
+            return self.open_edit(d, body, user_id, source)
+        claimed = self.store.claim(draft_id, "saving" if what == "approve" else "discarded")
+        if not claimed:
+            return self.ignored(cid, what, draft_id, user_id, "the draft was decided already", source)
+        if what == "approve":
+            self.save(claimed, user, user_id, claimed["text"], False, source)
+        else:
+            self.discard(claimed, user_id, source)
+
+    def open_edit(self, d: dict, body: dict, user_id: str, source: str) -> None:
+        view = edit_view(d)
+        ok, error = True, ""
+        try:
+            self.flow.client.views_open(trigger_id=body.get("trigger_id") or "", view=view)
+        except SlackApiError as e:
+            ok, error = False, str((e.response or {}).get("error") or e)
+        except Exception as e:
+            ok, error = False, redact(e)[:300]
+        # The view goes into the event log too (an injected click has no real trigger_id).
+        self.flow.events.add(d["channel"], "runbook_edit_opened", {
+            "draft_id": d["id"], "user_id": user_id, "source": source, "ok": ok, "error": error, "view": view})
+
+    def on_submit(self, ack, body: dict, view: dict) -> None:
+        """view_submission of the Edit modal. Runs in Bolt's listener: ack() at once."""
+        view = view or {}
+        draft_id = str(view.get("private_metadata") or "")
+        user_id = (body.get("user") or {}).get("id", "")
+        source = body.get("_nucipal_view_source", "slack")
+        values = (view.get("state") or {}).get("values") or {}
+        text = str(((values.get(EDIT_BLOCK) or {}).get(EDIT_ACTION) or {}).get("value") or "")
+        d = self.store.get(draft_id)
+        if not d or d.get("state") != "open":
+            ack(response_action="errors", errors={EDIT_BLOCK: "This draft is closed or unknown. Nothing was saved."})
+            why = "unknown draft id" if not d else f"the draft is {d.get('state')}"
+            return self.ignored((d or {}).get("channel", ""), "submit", draft_id, user_id, why, source)
+        if not text.strip():
+            ack(response_action="errors", errors={EDIT_BLOCK: "The text is empty. Nothing was saved."})
+            return self.ignored(d["channel"], "submit", draft_id, user_id, "empty text", source)
+        ack()
+        self.flow.start(self._submitted, draft_id, user_id, text, source)
+
+    def _submitted(self, draft_id: str, user_id: str, text: str, source: str) -> None:
+        d = self.store.get(draft_id) or {}
+        cid = d.get("channel", "")
+        user, why = self.human(user_id)
+        if not user:
+            return self.ignored(cid, "submit", draft_id, user_id, why, source)
+        claimed = self.store.claim(draft_id, "saving")
+        if not claimed:
+            return self.ignored(cid, "submit", draft_id, user_id, "the draft was decided already", source)
+        self.save(claimed, user, user_id, text, True, source)
+
+    # ---------- the decisions ----------
+
+    def save(self, d: dict, user: dict, user_id: str, text: str, edited: bool, source: str) -> None:
+        flow, cid = self.flow, d["channel"]
+        now = datetime.now(timezone.utc)
+        at = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+        name = clean_name((user.get("profile") or {}).get("real_name") or user.get("real_name") or user.get("name")) or user_id
+        incident = d.get("channel_name") or cid
+        header = (f"<!-- approved_by: {name} ({user_id}) | approved_at: {at} | incident: {incident} "
+                  f"| edited: {'yes' if edited else 'no'} -->")
+        body = text.replace("\r\n", "\n")
+        try:
+            saved = kb.save_runbook(d["runbook_id"], header, body, now)
+        except Exception as e:
+            self.store.update(d["id"], state="open")
+            flow.events.add(cid, "runbook_save_failed", {"draft_id": d["id"], "error": redact(e)[:500]})
+            try:
+                flow.post(cid, status_message(f"I could not save the runbook: {redact(e)[:300]}. The draft is still open."))
+            except Exception as e2:
+                print(f"runbook save-failed post failed: {redact(e2)}", flush=True)
+            return
+        note, note_error = None, ""
+        try:
+            note = kb.save_note(d["runbook_id"], incident,
+                                {"incident": incident, "date": now.strftime("%Y-%m-%d"),
+                                 "approved_by": f"{name} ({user_id})", "edited": "yes" if edited else "no"},
+                                note_body(d, name, at, edited), now)
+        except Exception as e:
+            note_error = redact(e)[:300]
+        self.store.update(d["id"], state="saved", saved_by=user_id, saved_at=at, edited=edited,
+                          path=saved["path"], history=saved["history"], note=note)
+        flow.events.add(cid, "runbook_saved", {
+            "draft_id": d["id"], "user_id": user_id, "source": source, "edited": edited, "path": saved["path"],
+            "history": saved["history"], "note": note, "note_error": note_error, "approved_at": at})
+        line = (f"Saved to the knowledge base by <@{user_id}>{' with edits' if edited else ''}: "
+                f"`{saved['path']}`.")
+        if saved["history"]:
+            line += f" The old version is in `{saved['history']}`."
+        if d.get("message_ts"):
+            flow.update_quiet(cid, d["message_ts"], draft_message(d, decision=line))
+        try:
+            flow.post(cid, (line, [_section("runbook_saved", f":books: {line}")]))
+        except Exception as e:
+            print(f"runbook saved post failed: {redact(e)}", flush=True)
+
+    def discard(self, d: dict, user_id: str, source: str) -> None:
+        flow, cid = self.flow, d["channel"]
+        self.store.update(d["id"], decided_by=user_id, decided_at=now_iso())
+        flow.events.add(cid, "runbook_discarded", {"draft_id": d["id"], "user_id": user_id, "source": source})
+        if d.get("message_ts"):
+            flow.update_quiet(cid, d["message_ts"],
+                              draft_message(d, decision=f"Discarded by <@{user_id}>. Nothing was saved."))
+        text = f"Discarded. Nothing was saved. <@{user_id}> discarded the runbook draft."
+        try:
+            flow.post(cid, (text, [_section("runbook_discarded", f":wastebasket: {text}")]))
+        except Exception as e:
+            print(f"runbook discard post failed: {redact(e)}", flush=True)

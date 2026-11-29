@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Entry script of the agent image. One incident turn per container.
-# Usage: nucipal-agent investigate|verify|ask   (input JSON on stdin)
-# verify and ask resume the investigate session (`session_id` in the input).
+# Usage: nucipal-agent investigate|verify|ask|runbook   (input JSON on stdin)
+# verify, ask and runbook resume the investigate session (`session_id` in the input).
 # Output: the stream-json lines of `claude -p`, then ONE `nucipal_result` line.
 set -uo pipefail
 
@@ -32,7 +32,8 @@ trap on_exit EXIT
 case "$turn" in
   investigate|verify) limit=300 ;;
   ask) limit=150 ;;  # a person waits in the channel
-  *) fail "turn must be investigate, verify or ask" ;;
+  runbook) limit=200 ;;  # the draft after "Recovered" (feature B)
+  *) fail "turn must be investigate, verify, ask or runbook" ;;
 esac
 
 input="$(cat)"

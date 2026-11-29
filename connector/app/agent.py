@@ -12,6 +12,7 @@ from .messages import redact
 IMAGE = os.environ.get("AGENT_IMAGE", "nucipal-agent:latest")
 NETWORK = os.environ.get("AGENT_NETWORK", "nucipal_default")
 TIMEOUT = int(os.environ.get("AGENT_TURN_TIMEOUT", "300"))
+KB_VOLUME = "nucipal-kb"  # the exact Docker volume name (connector/compose.yml)
 
 # Spec 4.3.1: the URLs to use when a key is empty (see demo/README.md).
 URL_DEFAULTS = {
@@ -34,6 +35,8 @@ def docker_command(incident_id: str, turn: str, name: str) -> list[str]:
         "-e", "CLAUDE_CODE_OAUTH_TOKEN", "-e", "AGENT_MODEL", "-e", "AGENT_MODE",
         "-e", "LOKI_URL", "-e", "PROM_URL", "-e", "GRAFANA_URL",
         "-v", f"nucipal-agent-state-{incident_id}:/state",
+        # Feature B: the knowledge base volume, read-only for every turn (only a click writes to it).
+        "-v", f"{KB_VOLUME}:/kb:ro",
         IMAGE, turn,
     ]
 
