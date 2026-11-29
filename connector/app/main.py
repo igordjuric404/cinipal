@@ -14,6 +14,7 @@ from slack_sdk import WebClient
 from . import kb
 from .eventlog import EventLog
 from .flow import Flow
+from .judge import START_ACTION, JudgeButton
 from .messages import redact
 
 
@@ -38,16 +39,21 @@ def build(auth: dict):
     app = App(token=bot_token)
     events = EventLog(os.environ.get("EVENT_LOG_PATH", "/data/events.jsonl"))
     flow = Flow(app.client, auth["user_id"], auth.get("bot_id", ""), events)
+    # Feature D2: the judge button in #incidents (connector/app/judge.py).
+    judge = JudgeButton(app.client, auth["user_id"], auth.get("bot_id", ""), events)
 
     @app.event("channel_created")
     def on_channel_created(event):
-        flow.on_channel_created(event.get("channel") or {})
+        channel = event.get("channel") or {}
+        flow.on_channel_created(channel)
+        judge.on_channel_created(channel)
+
+    # The judge button watches for the incident tool's "resolved" message. Fast, no Slack call.
+    @app.event("message")
+    def on_message(event):
+        judge.on_message(event or {})
 
     # Events we get but do not use. A handler stops Bolt warnings.
-    @app.event("message")
-    def on_message():
-        pass
-
     @app.event("member_joined_channel")
     def on_member_joined():
         pass
@@ -93,6 +99,12 @@ def build(auth: dict):
     def on_runbook_submit(ack, body, view):
         flow.runbooks.on_submit(ack, body, view)
 
+    # Feature D2: the judge button.
+    @app.action(START_ACTION)
+    def on_start_fake_incident(ack, body):
+        ack()
+        flow.start(judge.on_press, body)
+
     handler = SocketModeHandler(app, os.environ["SLACK_APP_TOKEN"])
     api = FastAPI()
 
@@ -128,7 +140,7 @@ def build(auth: dict):
         resp = app.dispatch(BoltRequest(mode="socket_mode", body=payload))
         return {"status": resp.status}
 
-    return handler, api
+    return handler, api, judge
 
 
 def main() -> None:
@@ -138,8 +150,9 @@ def main() -> None:
         print(kb.seed(), flush=True)  # feature B: copy missing kb/ seed files into the nucipal-kb volume
     except Exception as e:
         print(f"KB seed failed: {type(e).__name__}: {e}", flush=True)
-    handler, api = build(auth)
+    handler, api, judge = build(auth)
     handler.connect()  # does not block; the HTTP server keeps the process alive
+    judge.start()      # the start message in #incidents, then the watchdog (a thread)
     uvicorn.run(api, host="0.0.0.0", port=int(os.environ.get("CONNECTOR_PORT", "8070")))
 
 
