@@ -2,12 +2,17 @@ services:
   standin:
     build: .
     image: nucipal-standin:latest
-    env_file: ../.env
-    # Spec 4.3.1: per-run setting. The shell (make e2e) can override it.
+    # Only the keys the stand-in reads (app.py). Values come from the root .env
+    # (compose interpolation). Never the connector's tokens or the Claude token.
     environment:
+      SLACK_TEAM_DOMAIN: ${SLACK_TEAM_DOMAIN:-}
+      STANDIN_SLACK_BOT_TOKEN: ${STANDIN_SLACK_BOT_TOKEN:-}
+      SLACK_HUMAN_USER_ID: ${SLACK_HUMAN_USER_ID:-}
+      INCIDENT_CHANNEL_PREFIX: ${INCIDENT_CHANNEL_PREFIX:-inc-}
+      # Spec 4.3.1: per-run setting. The shell (make e2e) can override it.
       STANDIN_INVITE_HUMAN: ${STANDIN_INVITE_HUMAN:-0}
     ports:
-      - "8090:8090"
+      - "127.0.0.1:8090:8090"
     volumes:
       - standin-data:/data
     restart: unless-stopped

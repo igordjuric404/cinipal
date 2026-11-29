@@ -1,6 +1,6 @@
 # Agent image: headless Claude Code for one incident turn.
 # Build context: the repo root (so kb/ can be copied).
-FROM python:3.12-slim-bookworm
+FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends bash ca-certificates curl jq coreutils \
@@ -12,11 +12,14 @@ RUN useradd --create-home --uid 10001 --shell /bin/bash agent \
  && chown -R agent:agent /state
 
 # Install the Claude Code CLI as the non-root user (native installer -> ~/.local/bin).
+# Pinned: the version that passed all tests. The build stops if another version lands.
+ARG CLAUDE_CODE_VERSION=2.1.332
 USER agent
 ENV PATH=/home/agent/.local/bin:$PATH \
     DISABLE_AUTOUPDATER=1
-RUN curl -fsSL https://claude.ai/install.sh | bash \
- && claude --version
+RUN curl -fsSL https://claude.ai/install.sh | bash -s "$CLAUDE_CODE_VERSION" \
+ && claude --version \
+ && claude --version | grep -q "^$CLAUDE_CODE_VERSION "
 
 # App files, read-only for the agent user.
 USER root

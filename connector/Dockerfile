@@ -1,8 +1,8 @@
 # The Docker CLI binary only. The connector talks to the host daemon
 # through the mounted socket /var/run/docker.sock.
-FROM docker:27.3.1-cli AS dockercli
+FROM docker:27.3.1-cli@sha256:328eb399a065780c2cebe9224de003aa14084cf69efae882ac27430f921819b7 AS dockercli
 
-FROM python:3.12-slim
+FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
 COPY --from=dockercli /usr/local/bin/docker /usr/local/bin/docker
 WORKDIR /srv
 COPY requirements.txt .

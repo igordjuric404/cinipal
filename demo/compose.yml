@@ -2,12 +2,14 @@
 # The root docker-compose.yml includes this file and sets the project name.
 services:
   lgtm:
-    image: grafana/otel-lgtm
+    # Pinned by digest (multi-arch index of v0.41.2, the image the tests passed with).
+    image: grafana/otel-lgtm@sha256:79dbbe04d810bfe93fd0310610a1643ba4ed420e7432143a810e71e9cba2541e
+    restart: unless-stopped
     environment:
       GF_AUTH_ANONYMOUS_ENABLED: "true"
       GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     volumes:
       - ./grafana/alerting:/otel-lgtm/grafana/conf/provisioning/alerting:ro
     healthcheck:
@@ -20,12 +22,13 @@ services:
 
   orders-sync:
     build: .
+    restart: unless-stopped
     environment:
       OTEL_EXPORTER_OTLP_ENDPOINT: http://lgtm:4318
       OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf
       OTEL_METRIC_EXPORT_INTERVAL: "5000"
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     depends_on:
       lgtm:
         condition: service_healthy

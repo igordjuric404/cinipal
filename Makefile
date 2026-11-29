@@ -22,6 +22,9 @@ help:
 	@echo "make e2e-agent        rung 2: the agent alone"
 	@echo "make e2e              rungs 3 to 5: AGENT=real|replay CLICK=inject|wait"
 	@echo "make down             stop the whole system"
+	@echo "make deploy HOST=...  deploy to a VM over SSH (docs/deploy.md)"
+	@echo "make bundle           one file with the code for a VM, no .env"
+	@echo "make e2e-remote HOST=...  the strict happy path on the VM"
 
 build:
 	$(DC) --profile build build agent-image
@@ -67,6 +70,36 @@ e2e-agent:
 e2e: build
 	AGENT_MODE=$(AGENT) E2E_TEST_HOOKS=$(HOOKS) STANDIN_INVITE_HUMAN=$(INVITE) $(DC) up -d --wait
 	AGENT_MODE=$(AGENT) E2E_TEST_HOOKS=$(HOOKS) STANDIN_INVITE_HUMAN=$(INVITE) $(DC) run --rm e2e happy_path.py --agent $(AGENT) --click $(CLICK)
+
+# Deploy to a VM (docs/deploy.md). A deploy/ folder exists, so these must be .PHONY.
+#   make deploy HOST=<ssh host> [SSH_CONFIG=<file>]       laptop -> VM over SSH, prints "ready"
+#   make bundle                                          dist/nucipal-bundle.tar.gz (code, no .env)
+#   make e2e-remote HOST=<ssh host> [SSH_CONFIG=<file>]  the strict happy path on the VM
+# HOST counts only from the command line (or DEPLOY_HOST), never from the shell's own HOST.
+ifneq ($(origin HOST),command line)
+HOST := $(DEPLOY_HOST)
+endif
+SSH_CONFIG ?=
+SSH_F = $(if $(SSH_CONFIG),-F "$(SSH_CONFIG)")
+
+.PHONY: deploy bundle e2e-remote
+
+deploy:
+	@bash deploy/deploy.sh "$(HOST)" "$(SSH_CONFIG)"
+
+bundle:
+	@mkdir -p dist
+	@c=$$(git rev-parse HEAD) \
+	 && git archive --format=tar.gz --prefix=nucipal/ --add-virtual-file=nucipal/DEPLOYED_COMMIT:$$c \
+	      -o dist/nucipal-bundle.tar.gz HEAD \
+	 && echo "wrote dist/nucipal-bundle.tar.gz: commit $$c, no .env inside"
+
+# Only one connector may talk to Slack: the laptop connector is stopped first.
+# After the test the VM goes back to the normal settings (hooks off, the person invited).
+e2e-remote:
+	@test -n "$(HOST)" || { echo "usage: make e2e-remote HOST=<ssh host> [SSH_CONFIG=<file>]"; exit 2; }
+	@docker compose stop connector >/dev/null 2>&1 || true
+	ssh $(SSH_F) "$(HOST)" 'cd ~/nucipal || exit 1; make e2e-strict AGENT=real CLICK=inject; rc=$$?; make up >/dev/null 2>&1 || echo "make up failed on the VM"; exit $$rc'
 
 # Night build tests (docs/night-plan.md). Each test file group has its own make file.
 -include e2e/mk/*.mk

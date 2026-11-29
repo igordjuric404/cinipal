@@ -2,16 +2,25 @@ services:
   connector:
     build: .
     image: nucipal-connector:latest
-    env_file: ../.env
-    # Spec 4.3.1: per-run settings. The shell (make e2e) can override them.
+    # Only the keys the connector reads (app/*.py). Values come from the root .env
+    # (compose interpolation); the shell (make e2e) can override the per-run settings.
+    # Never the stand-in's token: the connector is a different Slack app.
     environment:
+      SLACK_TEAM_DOMAIN: ${SLACK_TEAM_DOMAIN:-}
+      SLACK_BOT_TOKEN: ${SLACK_BOT_TOKEN:-}
+      SLACK_APP_TOKEN: ${SLACK_APP_TOKEN:-}
+      # Passed on to each agent container (app/agent.py).
+      CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
+      AGENT_MODEL: ${AGENT_MODEL:-}
+      INCIDENT_CHANNEL_PREFIX: ${INCIDENT_CHANNEL_PREFIX:-inc-}
+      # Spec 4.3.1: per-run settings.
       AGENT_MODE: ${AGENT_MODE:-real}
       E2E_TEST_HOOKS: ${E2E_TEST_HOOKS:-0}
       LOKI_URL: ${LOKI_URL:-http://lgtm:3100}
       PROM_URL: ${PROM_URL:-http://lgtm:9090}
       GRAFANA_URL: ${GRAFANA_URL:-http://lgtm:3000}
     ports:
-      - "8070:8070"
+      - "127.0.0.1:8070:8070"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - connector-data:/data
