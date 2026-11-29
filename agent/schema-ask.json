@@ -1,0 +1,77 @@
+{
+  "title": "Nucipal ask result",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "answer",
+    "evidence"
+  ],
+  "properties": {
+    "answer": {
+      "type": "string",
+      "description": "The answer for the incident channel. At most 120 words."
+    },
+    "evidence": {
+      "type": "array",
+      "maxItems": 3,
+      "description": "Up to 3 items that back the answer. An empty list when the answer needs no data.",
+      "items": {
+        "anyOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "query",
+              "excerpt",
+              "ts"
+            ],
+            "properties": {
+              "kind": {
+                "const": "log"
+              },
+              "query": {
+                "type": "string",
+                "description": "The LogQL query that returned the line."
+              },
+              "excerpt": {
+                "type": "string",
+                "description": "An exact part of one log line, copied character for character."
+              },
+              "ts": {
+                "type": "string",
+                "description": "Time of the log line, UTC, ISO 8601."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "query",
+              "value",
+              "ts"
+            ],
+            "properties": {
+              "kind": {
+                "const": "metric"
+              },
+              "query": {
+                "type": "string",
+                "description": "The PromQL query."
+              },
+              "value": {
+                "type": "number"
+              },
+              "ts": {
+                "type": "string",
+                "description": "Time of the point, UTC, ISO 8601."
+              }
+            }
+          }
+        ]
+      }
+    }
+  }
+}

@@ -9,13 +9,15 @@ See docs/build-spec.md section 4.1 for the contract.
 
 import asyncio
 import random
+import re
+import secrets
 import threading
 import time
 from collections import deque
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 
-from fastapi import FastAPI, Header
+from fastapi import Body, FastAPI, Header
 from fastapi.responses import JSONResponse
 from opentelemetry.metrics import CallbackOptions, Observation
 
@@ -276,16 +278,23 @@ async def get_price(sku: str):
     return lookup_price(sku)
 
 
+BATCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+
+
 @app.post("/admin/fault/nightly-price-import")
-async def start_fault():
+async def start_fault(params: dict | None = Body(default=None)):
+    """Optional JSON body {"batch": "<id>"}: the import batch id in the log lines (random if absent)."""
+    batch = (params or {}).get("batch") or "b-" + secrets.token_hex(3)
+    if not isinstance(batch, str) or not BATCH_RE.match(batch):
+        return JSONResponse({"ok": False, "error": "batch must be 1 to 64 of A-Z a-z 0-9 _ . -"}, status_code=400)
     run_id = "npi-" + datetime.now(tz=timezone.utc).strftime("%H%M%S")
     snapshot = yesterday_version()
-    log_app.log("INFO", f"nightly-price-import: job started trigger=scheduler run_id={run_id}",
-                component="price-import", run_id=run_id)
-    log_app.log("INFO", f"nightly-price-import: fetched {len(SKUS)} price rows from supplier feed",
-                component="price-import", run_id=run_id)
-    log_app.log("WARN", f"price-cache: cache reset requested by nightly-price-import run_id={run_id}, "
-                f"dropping {len(SKUS)} entries", component="price-cache", run_id=run_id)
+    log_app.log("INFO", f"nightly-price-import: job started trigger=scheduler run_id={run_id} batch={batch}",
+                component="price-import", run_id=run_id, batch=batch)
+    log_app.log("INFO", f"nightly-price-import: fetched {len(SKUS)} price rows from supplier feed batch={batch}",
+                component="price-import", run_id=run_id, batch=batch)
+    log_app.log("WARN", f"price-cache: cache reset requested by nightly-price-import run_id={run_id} batch={batch}, "
+                f"dropping {len(SKUS)} entries", component="price-cache", run_id=run_id, batch=batch)
     with lock:
         state["fault"] = True
         state["cache_built_at"] = time.time() - SNAPSHOT_AGE_S
@@ -294,8 +303,8 @@ async def start_fault():
     log_app.log("WARN", f"price-cache: warm-up loaded snapshot cache_version={snapshot} "
                 f"(age 26h) entries={len(SKUS)}", component="price-cache")
     log_app.log("INFO", f"nightly-price-import: job finished status=ok rows={len(SKUS)} "
-                f"run_id={run_id}", component="price-import", run_id=run_id)
-    return {"ok": True, "fault": "nightly-price-import", "run_id": run_id}
+                f"run_id={run_id} batch={batch}", component="price-import", run_id=run_id, batch=batch)
+    return {"ok": True, "fault": "nightly-price-import", "run_id": run_id, "batch": batch}
 
 
 @app.post("/admin/fix/rebuild-price-cache")

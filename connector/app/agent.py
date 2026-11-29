@@ -21,14 +21,15 @@ URL_DEFAULTS = {
 }
 
 
-def container_name(incident_id: str, turn: str) -> str:
-    return f"nucipal-agent-{incident_id}-{turn}"
+def container_name(incident_id: str, turn: str, n: int) -> str:
+    """`nucipal-agent-<channel id>-<turn>-<n>`: one name per turn run, so two runs never clash."""
+    return f"nucipal-agent-{incident_id}-{turn}-{n}"
 
 
-def docker_command(incident_id: str, turn: str) -> list[str]:
+def docker_command(incident_id: str, turn: str, name: str) -> list[str]:
     return [
         "docker", "run", "--rm", "-i",
-        "--name", container_name(incident_id, turn),
+        "--name", name,
         "--network", NETWORK,
         "-e", "CLAUDE_CODE_OAUTH_TOKEN", "-e", "AGENT_MODEL", "-e", "AGENT_MODE",
         "-e", "LOKI_URL", "-e", "PROM_URL", "-e", "GRAFANA_URL",
@@ -37,21 +38,21 @@ def docker_command(incident_id: str, turn: str) -> list[str]:
     ]
 
 
-def run_turn(incident_id: str, turn: str, input_obj: dict,
-             on_line: Callable[[dict], None], timeout: int = TIMEOUT) -> dict:
-    """Run one turn. Calls on_line(obj) for each JSON line of stdout.
+def run_turn(incident_id: str, turn: str, input_obj: dict, on_line: Callable[[dict], None],
+             name: str, timeout: int = TIMEOUT) -> dict:
+    """Run one turn in the container `name`. Calls on_line(obj) for each JSON line of stdout.
     Returns the last `nucipal_result` object, or {"ok": False, "error": ...}."""
     env = dict(os.environ)
     # An empty value counts as not set.
     for k, v in {**URL_DEFAULTS, "AGENT_MODEL": "sonnet", "AGENT_MODE": "real"}.items():
         if not env.get(k):
             env[k] = v
-    name = container_name(incident_id, turn)
-    subprocess.run(["docker", "rm", "-f", name], capture_output=True)  # old run with the same name
+    # A left-over container with this name (from before a connector restart) would block the run.
+    subprocess.run(["docker", "rm", "-f", name], capture_output=True)
 
     try:
         proc = subprocess.Popen(
-            docker_command(incident_id, turn), env=env, text=True,
+            docker_command(incident_id, turn, name), env=env, text=True,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=1,
         )
     except OSError as e:

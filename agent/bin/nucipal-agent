@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Entry script of the agent image. One incident turn per container.
-# Usage: nucipal-agent investigate|verify   (input JSON on stdin)
+# Usage: nucipal-agent investigate|verify|ask   (input JSON on stdin)
+# verify and ask resume the investigate session (`session_id` in the input).
 # Output: the stream-json lines of `claude -p`, then ONE `nucipal_result` line.
 set -uo pipefail
 
@@ -29,8 +30,9 @@ on_exit() {
 trap on_exit EXIT
 
 case "$turn" in
-  investigate|verify) ;;
-  *) fail "turn must be investigate or verify" ;;
+  investigate|verify) limit=300 ;;
+  ask) limit=150 ;;  # a person waits in the channel
+  *) fail "turn must be investigate, verify or ask" ;;
 esac
 
 input="$(cat)"
@@ -91,11 +93,23 @@ if [ "$turn" = investigate ]; then
   session_args=(--session-id "$sid")
 else
   sid="$(printf '%s' "$input" | jq -r '.session_id // empty')"
-  [[ "$sid" =~ $uuid_re ]] || fail "verify input has no valid session_id"
+  [[ "$sid" =~ $uuid_re ]] || fail "$turn input has no valid session_id"
   session_args=(--resume "$sid")
 fi
 
-prompt="$(cat "$APP/prompt-$turn.md")
+prompt="$(cat "$APP/prompt-$turn.md")"
+if [ "$turn" = ask ]; then
+  # The question as plain text too, not only inside the JSON (no escaping).
+  question="$(printf '%s' "$input" | jq -r '.question // empty')"
+  [ -n "$question" ] || fail "ask input has no question"
+  prompt="$prompt
+
+## Question
+
+$question
+"
+fi
+prompt="$prompt
 ## Input
 
 $(printf '%s' "$input" | jq .)"
@@ -113,7 +127,7 @@ args=(
 
 # The working folder is /kb, so Read, Grep and Glob there need no approval.
 cd /kb || fail "cannot enter /kb"
-printf '%s' "$prompt" | timeout 300 claude "${args[@]}" | tee -a "$stream"
+printf '%s' "$prompt" | timeout "$limit" claude "${args[@]}" | tee -a "$stream"
 rc=${PIPESTATUS[1]}
-[ "$rc" = 124 ] && fail "claude timed out after 300 seconds"
+[ "$rc" = 124 ] && fail "claude timed out after $limit seconds"
 finish

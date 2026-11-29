@@ -51,9 +51,10 @@ def build(auth: dict):
     def on_member_joined():
         pass
 
+    # A question to the bot. Bolt acks the event; on_mention only posts "Looking..." and starts a thread.
     @app.event("app_mention")
-    def on_mention():
-        pass
+    def on_mention(event, body):
+        flow.on_mention(event or {}, body.get("_nucipal_event_source", "slack"))
 
     # ack() first, slow work in a thread. Never respond(): use chat.update.
     @app.action("approve_fix")
@@ -93,9 +94,13 @@ def build(auth: dict):
     def test_slack_action(payload: dict = Body(...)):
         if os.environ.get("E2E_TEST_HOOKS", "0") != "1":
             raise HTTPException(status_code=404, detail="test hooks are off")
-        if payload.get("type") != "block_actions":
-            raise HTTPException(status_code=400, detail="type must be block_actions")
-        payload["_nucipal_click_source"] = "test-hook"
+        kind = payload.get("type")
+        if kind == "block_actions":
+            payload["_nucipal_click_source"] = "test-hook"
+        elif kind == "event_callback" and (payload.get("event") or {}).get("type") == "app_mention":
+            payload["_nucipal_event_source"] = "test-hook"
+        else:
+            raise HTTPException(status_code=400, detail="type must be block_actions, or event_callback with app_mention")
         resp = app.dispatch(BoltRequest(mode="socket_mode", body=payload))
         return {"status": resp.status}
 

@@ -25,7 +25,7 @@ RUN curl -fsSL https://claude.ai/install.sh | bash -s "$CLAUDE_CODE_VERSION" \
 USER root
 COPY kb/ /kb/
 COPY agent/bin/nucipal-agent agent/bin/nucipal-logs agent/bin/nucipal-metrics /usr/local/bin/
-COPY agent/prompt-investigate.md agent/prompt-verify.md agent/schema-investigate.json agent/schema-verify.json /opt/nucipal/
+COPY agent/prompt-*.md agent/schema-*.json /opt/nucipal/
 COPY agent/fixtures/ /opt/nucipal/fixtures/
 RUN chmod 755 /usr/local/bin/nucipal-agent /usr/local/bin/nucipal-logs /usr/local/bin/nucipal-metrics \
  && chmod -R a+rX,go-w /kb /opt/nucipal

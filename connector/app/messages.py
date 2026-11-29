@@ -162,6 +162,63 @@ def recovery_message(result: dict) -> tuple[str, list]:
     ]
 
 
+# ---------- questions in the channel (feature A) ----------
+
+ASK_MAX_WORDS = 140      # the prompt asks for 120; this is a hard cut
+ASK_MAX_EVIDENCE = 3
+OUTSIDE_TEXT = "I work in incident channels."
+
+
+def _slack_escape(text: str) -> str:
+    """Slack wants &, < and > escaped in message text."""
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def _cut_words(text: str, n: int) -> str:
+    """Keep the first n words (and the spacing between them)."""
+    words = list(re.finditer(r"\S+", text))
+    if len(words) <= n:
+        return text
+    return text[: words[n - 1].end()] + "..."
+
+
+def ask_looking_message() -> tuple[str, list]:
+    text = "Looking..."
+    return text, [_section("nucipal_answer_status", f":mag: {text}")]
+
+
+def ask_outside_message() -> tuple[str, list]:
+    return OUTSIDE_TEXT, [_section("nucipal_answer_outside", OUTSIDE_TEXT)]
+
+
+def ask_answer_message(result: dict) -> tuple[str, list]:
+    """The answer to a question: block `nucipal_answer`, then log lines in `nucipal_answer_evidence`
+    (one per line, in backticks), then metric points in `nucipal_answer_metrics`."""
+    answer = _cut_words(redact(str(result.get("answer") or "").strip()), ASK_MAX_WORDS) or "I have no answer."
+    answer = _slack_escape(answer)
+    blocks = [_section("nucipal_answer", answer)]
+    evidence = [e for e in result.get("evidence") or [] if isinstance(e, dict)][:ASK_MAX_EVIDENCE]
+    logs = [e for e in evidence if e.get("kind") == "log" and str(e.get("excerpt") or "").strip()]
+    metrics = [e for e in evidence if e.get("kind") == "metric"]
+    if logs:
+        lines = ["*Evidence*"]
+        for ev in logs:
+            excerpt = _slack_escape(_cut(redact(str(ev["excerpt"]).strip()), 300).replace("`", "'"))
+            lines.append(f"• {_time(ev.get('ts'))}  `{excerpt}`")
+        blocks.append(_section("nucipal_answer_evidence", "\n".join(lines)))
+    if metrics:
+        lines = [f"• {_time(ev.get('ts'))}  metric `{redact(str(ev.get('query', ''))).replace('`', "'")}` = "
+                 f"*{_num(ev.get('value'))}*" for ev in metrics]
+        blocks.append(_section("nucipal_answer_metrics", "\n".join(lines)))
+    return _cut(answer, 300), blocks
+
+
+def ask_problem_message(text: str) -> tuple[str, list]:
+    """A reply in the answer's place when no answer could be made (no session, agent error)."""
+    text = f":warning: {redact(text)}"
+    return text, [_section("nucipal_answer", _cut(text, 1500))]
+
+
 def preflight_message() -> tuple[str, list]:
     text = "Preflight check. Click the button once."
     return text, [
