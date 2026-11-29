@@ -30,9 +30,9 @@ Morning steps for a real VM. Each step is one command.
    - It runs the strict happy path there (real Claude, about 2 minutes).
    - Then it puts the VM back to the normal settings (test hooks off, you are invited).
 
-Measured on the simulated VM (arm64, Docker Desktop, 29 Nov): a fresh VM to `ready` in
-136 s, the bundle path in 151 s, an update with no image change in 10 s, back to healthy
-after a reboot in 14 s. A real amd64 VM builds its own images and downloads over 1 GB,
+Measured on the simulated VM (arm64, Docker Desktop, 29 Nov, last full test): a fresh VM
+to `ready` in 128 s, the bundle path in 140 s, an update with no image change in 11 s, back
+to healthy after a reboot in 14 s. A real amd64 VM builds its own images and downloads over 1 GB,
 so the first deploy may take a few minutes more. An update that changes code rebuilds
 only the changed images.
 
