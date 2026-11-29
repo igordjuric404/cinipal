@@ -40,7 +40,8 @@ def build(auth: dict):
     events = EventLog(os.environ.get("EVENT_LOG_PATH", "/data/events.jsonl"))
     flow = Flow(app.client, auth["user_id"], auth.get("bot_id", ""), events)
     # Feature D2: the judge button in #incidents (connector/app/judge.py).
-    judge = JudgeButton(app.client, auth["user_id"], auth.get("bot_id", ""), events)
+    # After a hang reset, the Approve buttons of that incident channel stop working.
+    judge = JudgeButton(app.client, auth["user_id"], auth.get("bot_id", ""), events, on_reset=flow.on_judge_reset)
 
     @app.event("channel_created")
     def on_channel_created(event):

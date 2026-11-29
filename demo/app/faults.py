@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Callable
 
-PARAM_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+PARAM_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")  # whole value only: use fullmatch
 
 STEP_S = 0.25              # one step: one price lookup and one order request
 RATIO_WINDOW_S = 10        # the ratio metrics count the last 10 s
@@ -114,7 +114,7 @@ def old_price(sku: str) -> float:
 
 
 def valid_value(value) -> bool:
-    return isinstance(value, str) and bool(PARAM_RE.match(value))
+    return isinstance(value, str) and bool(PARAM_RE.fullmatch(value))
 
 
 @dataclass

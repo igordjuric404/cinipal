@@ -57,6 +57,7 @@ class Flow:
         self.names: dict[str, str] = {}  # channel id -> channel name
         self.asked: set[tuple[str, str]] = set()  # (channel id, message ts) of mentions already handled
         self.asking: set[tuple[str, str]] = set()  # mentions being handled now (no reply posted yet)
+        self.reset_channels: set[str] = set()  # channels whose fake incident the judge watchdog reset
         self.restore()
         self.runbooks = Runbooks(self)  # feature B: the runbook draft after "Recovered"
 
@@ -261,6 +262,18 @@ class Flow:
 
     # ---------- points 6 to 8: the click ----------
 
+    def on_judge_reset(self, cid: str) -> None:
+        """The judge watchdog reset the fake incident of this channel (judge.py). Its Approve
+        buttons stop working: a later click runs nothing and says so."""
+        with self.lock:
+            self.reset_channels.add(cid)
+            n = 0
+            for p in self.proposals.values():
+                if p["channel"] == cid and p["state"] == "pending":
+                    p["state"] = "reset"
+                    n += 1
+        self.events.add(cid, "proposals_reset", {"pending_proposals": n})
+
     def on_click(self, body: dict, approve: bool) -> None:
         """Runs in a thread after ack()."""
         action = (body.get("actions") or [{}])[0]
@@ -269,9 +282,15 @@ class Flow:
         source = body.get("_nucipal_click_source", "slack")
         with self.lock:
             p = self.proposals.get(proposal_id)
-            if not p or p["state"] != "pending":
+            reset = bool(p) and (p["state"] == "reset"
+                                 or (p["state"] == "pending" and p["channel"] in self.reset_channels))
+            if reset:
+                p["state"] = "reset"
+            elif not p or p["state"] != "pending":
                 print(f"click on proposal {proposal_id} ignored: not pending", flush=True)
                 return
+        if reset:
+            return self.reset_click(p, proposal_id, user_id, approve, source)
         try:
             user = self.client.users_info(user=user_id)["user"]
         except Exception as e:
@@ -296,6 +315,17 @@ class Flow:
             "proposal_id": proposal_id, "click_source": source,
         })
         self.execute(cid, p, proposal_id, user_id)
+
+    def reset_click(self, p: dict, proposal_id: str, user_id: str, approve: bool, source: str) -> None:
+        """A click on a proposal of a reset incident: no fix runs; the buttons go away."""
+        cid = p["channel"]
+        self.events.add(cid, "fix_click_after_reset", {"user_id": user_id, "proposal_id": proposal_id,
+                                                       "approve": approve, "click_source": source})
+        self.update_quiet(cid, p["ts"], M.fix_proposal_message(p["fix"], proposal_id, f"*{M.RESET_TEXT}*"))
+        try:
+            self.reply(cid, p["ts"], M.reset_click_message())
+        except Exception as e:
+            print(f"could not post the reset reply: {M.redact(e)}", flush=True)
 
     # ---------- point 6: run the fix, then verify ----------
 

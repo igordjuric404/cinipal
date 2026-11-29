@@ -252,8 +252,10 @@ def http_post(url: str, body: dict | None, timeout: float = 15) -> int:
 class JudgeButton:
     def __init__(self, client, bot_user_id: str, bot_id: str, events, settings: dict | None = None,
                  state_path: str = STATE_PATH, orders_sync_url: str = ORDERS_SYNC_URL, post=http_post,
-                 clock=time.time):
+                 clock=time.time, on_reset=None):
         self.client = client
+        # Called with the channel id after a hang reset (Flow.on_judge_reset: its Approve buttons stop).
+        self.on_reset = on_reset
         self.bot_user_id = bot_user_id
         self.bot_id = bot_id
         self.events = events
@@ -607,6 +609,11 @@ class JudgeButton:
             return
         if not self.end(run["id"], "hang reset"):
             return
+        if run.get("channel") and self.on_reset:
+            try:
+                self.on_reset(run["channel"])
+            except Exception as e:  # noqa: BLE001
+                print(f"judge: the reset callback failed: {M.redact(e)}", flush=True)
         text, blocks = reset_note(self.settings["hang_s"], self.hub)
         if run.get("channel"):
             try:

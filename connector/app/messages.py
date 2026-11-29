@@ -24,7 +24,7 @@ FIX_ACTIONS = {
     "restart_consumer": {"path": "restart-consumer", "param": "consumer", "service": "orders-sync"},
     "reload_signing_key": {"path": "reload-signing-key", "param": "key_id", "service": "payment-webhook"},
 }
-PARAM_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+PARAM_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")  # whole value only: use fullmatch
 
 # The link to the provisioned Grafana dashboard (demo/grafana/dashboards/) in the root cause message.
 GRAFANA_PUBLIC_URL = (os.environ.get("GRAFANA_PUBLIC_URL") or "http://localhost:3000").rstrip("/")
@@ -165,7 +165,7 @@ def fix_plan(fix: dict) -> dict:
     if spec["param"]:
         given = fix.get("params") if isinstance(fix.get("params"), dict) else {}
         value = given.get(spec["param"])
-        if not isinstance(value, str) or not PARAM_RE.match(value):
+        if not isinstance(value, str) or not PARAM_RE.fullmatch(value):
             plan["why_not"] = f"The proposal has no valid `{spec['param']}` value."
             return plan
         plan["params"] = {spec["param"]: value}
@@ -206,19 +206,22 @@ def _first_sentence(text: str) -> str:
 
 
 def root_cause_message(result: dict, seen: dict | None = None) -> tuple[str, list]:
-    """`seen`: kb.seen_before() of the runbook the agent cites (the count is plain code), or None."""
+    """`seen`: kb.seen_before() of the runbook the agent cites (the count is plain code), or None.
+    The agent's text is escaped (a `<!channel>` in it pings nobody); the evidence block too,
+    which Slack shows as the exact log text."""
     rc = result.get("root_cause", {})
+    esc = _esc
     head = [
         ":mag: *Root cause found*",
-        rc.get("summary", "n/a"),
+        esc(rc.get("summary", "n/a")),
         "",
-        f"*Component*: `{rc.get('component', '?')}`",
-        f"*Trigger*: `{rc.get('trigger_component', '?')}`",
+        f"*Component*: `{esc(rc.get('component', '?'))}`",
+        f"*Trigger*: `{esc(rc.get('trigger_component', '?'))}`",
     ]
     if seen and isinstance(seen.get("count"), int):
         word = "time" if seen["count"] == 1 else "times"
         head.append(f"*Seen before*: {seen['count']} {word} (`{seen.get('source', '?')}`)")
-    head.append(f"*Confidence*: {str(result.get('confidence', '?')).capitalize()}")
+    head.append(f"*Confidence*: {esc(str(result.get('confidence', '?')).capitalize())}")
     head.append(f"*Dashboard*: <{GRAFANA_PUBLIC_URL}{DASHBOARD_PATH}|Acme dashboard in Grafana>")
     blocks = [_section("nucipal_root_cause", "\n".join(head))]
 
@@ -236,9 +239,10 @@ def root_cause_message(result: dict, seen: dict | None = None) -> tuple[str, lis
 
     ruled = result.get("ruled_out", [])
     if ruled:
-        lines = ["*Ruled out*"] + [f"• `{r.get('component', '?')}`: {_first_sentence(r.get('why', ''))}" for r in ruled]
+        lines = ["*Ruled out*"] + [f"• `{esc(r.get('component', '?'))}`: {esc(_first_sentence(r.get('why', '')))}"
+                                   for r in ruled]
         blocks += [DIVIDER, _section("nucipal_root_cause_ruled_out", "\n".join(lines))]
-    return f"Root cause: {rc.get('summary', 'n/a')}", blocks
+    return f"Root cause: {esc(rc.get('summary', 'n/a'))}", blocks
 
 
 def fix_proposal_message(fix: dict, proposal_id: str, decision: str | None = None) -> tuple[str, list]:
@@ -246,14 +250,15 @@ def fix_proposal_message(fix: dict, proposal_id: str, decision: str | None = Non
     'Approved by <@U123>' that replaces the buttons. A proposal that is not runnable
     (see fix_plan) has no buttons and says that a person must decide."""
     plan = fix_plan(fix)
-    action = plan["action"]
-    target = plan["service"] or fix.get("target") or "?"
+    # The agent's action (when not on the list), target and reason are escaped.
+    action = _esc(plan["action"])
+    target = _esc(plan["service"] or fix.get("target") or "?")
     lines = [":wrench: *Proposed fix*", f"*Action*: `{action}`"]
     if plan["params"]:
         lines.append(f"*Parameter*: {_param_text(plan)}")
-    lines += [f"*Target*: `{target}`", f"*Why*: {fix.get('reason', '')}"]
+    lines += [f"*Target*: `{target}`", f"*Why*: {_esc(fix.get('reason', ''))}"]
     if not plan["runnable"]:
-        lines.append(f"_{plan['why_not']} This needs a person: I will not run anything. "
+        lines.append(f"_{_esc(plan['why_not'])} This needs a person: I will not run anything. "
                      f"A person must decide what to do._")
         return f"Proposed fix: {action} (needs a person)", [_section("nucipal_fix_proposal", "\n".join(lines))]
     lines.append("*Runs as*: the person who clicks Approve. Nothing runs before that.")
@@ -272,6 +277,14 @@ def fix_proposal_message(fix: dict, proposal_id: str, decision: str | None = Non
     else:
         blocks.append(_section("nucipal_fix_proposal", decision))
     return f"Proposed fix: {action} on {target}", blocks
+
+
+RESET_TEXT = "This incident was reset. Nothing was run."
+
+
+def reset_click_message() -> tuple[str, list]:
+    """The reply to an Approve or Deny click after the judge watchdog reset the incident."""
+    return RESET_TEXT, [_section("nucipal_fix_reset", f":recycle: {RESET_TEXT}")]
 
 
 def fix_result_message(fix: dict, http_status: int, approved_by: str) -> tuple[str, list]:
@@ -312,6 +325,11 @@ OUTSIDE_TEXT = "I work in incident channels."
 def _slack_escape(text: str) -> str:
     """Slack wants &, < and > escaped in message text."""
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def _esc(value) -> str:
+    """_slack_escape for any value the agent gave (None and numbers too)."""
+    return _slack_escape(str(value if value is not None else ""))
 
 
 def _cut_words(text: str, n: int) -> str:
@@ -381,7 +399,8 @@ def progress_from_line(obj: dict) -> str | None:
                 continue
             inp = part.get("input") or {}
             detail = inp.get("command") or inp.get("file_path") or inp.get("pattern") or inp.get("path") or ""
-            return _cut(f"Running {part.get('name', 'tool')}: {redact(detail)}", 200)
+            # Escaped after the cut, so no half `&amp;` and no `<!channel>` from a tool input.
+            return _esc(_cut(f"Running {part.get('name', 'tool')}: {redact(detail)}", 200))
     except (AttributeError, TypeError):
         return None
     return None

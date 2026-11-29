@@ -11,6 +11,7 @@ Layout (paths are relative to the KB root):
 """
 
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -35,6 +36,7 @@ def _tmp_name(name: str) -> str:
     """A temp file name that no other writer uses (process, thread or call)."""
     return f".tmp-{os.getpid()}-{uuid.uuid4().hex[:12]}-{name}"
 
+
 _ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 _RUNBOOK_REF_RE = re.compile(r"runbooks/([A-Za-z0-9._-]+?)\.md")
 _NOTE_REF_RE = re.compile(r"incidents/([A-Za-z0-9._-]+?\.md)")
@@ -50,17 +52,59 @@ def _visible(names) -> list[str]:
     return [n for n in names if not n.startswith(".")]
 
 
+# In the KB volume: {relative path: sha256 of the seed version last put there (or found equal)}.
+SEED_HASHES = ".seed-hashes.json"
+
+# sha256 of the earlier committed versions of seed files (from git, up to commit 659d9a2).
+# Only for a volume that has no SEED_HASHES file yet (made before it existed): a file that
+# equals one of these is an untouched old seed, so it gets today's version. Later seed
+# changes need no entry here: SEED_HASHES records them.
+EARLIER_SEEDS = {
+    "incidents/2026-08-14-stale-prices.md": {"e131ea3f6718eb1eeb5dbdb9a66c9eb8c3a70515bd21839db5377147f3aeaf0f"},
+    "incidents/2026-10-02-stale-prices.md": {"404a97cb0044c18f24ecdfecf78b19fd915d19819b574c63e3dc5350e0b5ea97"},
+    "runbooks/stale-prices.md": {"4b1df4a749f1a8959bb60363b31355c03e8f1502aea15ce6404f97132b1828bd",
+                                 "6c9287572b4baa4b0b0df440cba5fc4e2874c58a42b0d7adccdb944e51461a0d"},
+    "services/orders-sync.md": {"1669ffeadfab476d1329714f709d3833fe0ae41ff37085b495cf043f10abe15a"},
+}
+
+
+def _sha_file(path: str) -> str:
+    with open(path, "rb") as f:
+        return hashlib.sha256(f.read()).hexdigest()
+
+
+def _load_seed_hashes(path: str) -> dict[str, str] | None:
+    """The recorded seed hashes, or None when the file is missing or unreadable."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return None
+    return {k: v for k, v in data.items() if isinstance(k, str) and isinstance(v, str)} if isinstance(data, dict) else None
+
+
 def seed(kb_dir: str | None = None, seed_dir: str | None = None) -> str:
-    """Copy the seed files (the repo's kb/, mounted at SEED_DIR) that are MISSING in the KB
-    volume. Runs at every connector start. An existing file is never overwritten, so approved
-    runbooks stay, and new seed files (for example new service cards) still arrive.
-    Dot files (for example .DS_Store) are left out. Returns one line for the log."""
+    """Bring the seed files (the repo's kb/, mounted at SEED_DIR) into the KB volume.
+    Runs at every connector start. Returns one line for the log.
+
+    - A missing file is copied.
+    - A file that still equals the seed version recorded in SEED_HASHES (nobody edited it)
+      gets the new seed version.
+    - Any other file is never touched: approved runbooks, history, incident notes, files the
+      seed never had, and files a person changed.
+    - No SEED_HASHES yet: only files equal to today's seed are recorded, and a file equal to
+      an earlier seed version (EARLIER_SEEDS) counts as unedited, so it gets today's version.
+    Dot files (for example .DS_Store) are left out."""
     base, src = root(kb_dir), seed_dir or SEED_DIR
     if not os.path.isdir(base):
         return f"KB seed: {base} is not mounted; nothing done"
     if not os.path.isdir(src) or not _visible(os.listdir(src)):
         return f"KB seed: no seed files in {src}; nothing done"
-    copied, kept = [], 0
+    hashes_path = os.path.join(base, SEED_HASHES)
+    recorded = _load_seed_hashes(hashes_path)
+    first = recorded is None
+    hashes = dict(recorded or {})
+    copied, updated, kept, edited = [], [], 0, 0
     for d, dirs, files in os.walk(src):
         dirs[:] = sorted(n for n in dirs if not n.startswith("."))
         rel_dir = os.path.relpath(d, src)
@@ -69,17 +113,42 @@ def seed(kb_dir: str | None = None, seed_dir: str | None = None) -> str:
             os.makedirs(target_dir, exist_ok=True)
             os.chmod(target_dir, 0o755)
         for name in sorted(_visible(files)):
-            target = os.path.join(target_dir, name)
-            if os.path.lexists(target):
-                kept += 1
-                continue
+            rel = os.path.normpath(os.path.join(rel_dir, name))
+            source, target = os.path.join(d, name), os.path.join(target_dir, name)
+            seed_sha = _sha_file(source)
+            existed = os.path.lexists(target)
+            if existed:
+                if os.path.islink(target) or not os.path.isfile(target):
+                    kept += 1
+                    continue
+                have = _sha_file(target)
+                if have == seed_sha:
+                    hashes[rel] = seed_sha
+                    kept += 1
+                    continue
+                unedited = (have in EARLIER_SEEDS.get(rel, ())) if first else (recorded.get(rel) == have)
+                if not unedited:
+                    edited += 1
+                    continue
             tmp = os.path.join(target_dir, _tmp_name(f"seed-{name}"))
-            shutil.copyfile(os.path.join(d, name), tmp)
-            os.chmod(tmp, 0o644)
-            os.replace(tmp, target)
-            copied.append(os.path.normpath(os.path.join(rel_dir, name)))
-    shown = ", ".join(copied[:10]) + (" ..." if len(copied) > 10 else "")
-    return f"KB seed: copied {len(copied)} missing files into {base} ({shown or 'none'}); {kept} already there"
+            try:
+                shutil.copyfile(source, tmp)
+                os.chmod(tmp, 0o644)
+                os.replace(tmp, target)
+            finally:
+                if os.path.lexists(tmp):
+                    os.remove(tmp)
+            hashes[rel] = seed_sha
+            (updated if existed else copied).append(rel)
+    if hashes != recorded:
+        _atomic_write(hashes_path, json.dumps(hashes, indent=1, sort_keys=True) + "\n")
+
+    def shown(names: list[str]) -> str:
+        return ", ".join(names[:10]) + (" ..." if len(names) > 10 else "") or "none"
+
+    return (f"KB seed: copied {len(copied)} missing files ({shown(copied)}); updated {len(updated)} unedited "
+            f"files to the new seed ({shown(updated)}); {kept} already current; {edited} changed by a person, "
+            f"kept{'; first start: seed hashes recorded' if first else ''}")
 
 
 # ---------- reading ----------
