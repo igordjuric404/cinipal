@@ -42,8 +42,12 @@ def _num(value) -> str:
         return str(value)
 
 
-def _section(block_id: str, text: str) -> dict:
-    return {"type": "section", "block_id": block_id, "text": {"type": "mrkdwn", "text": _cut(text)}}
+def _section(block_id: str, text: str, verbatim: bool = False) -> dict:
+    """verbatim=True: Slack keeps the text as it is (no auto links), for exact log lines."""
+    obj = {"type": "mrkdwn", "text": _cut(text)}
+    if verbatim:
+        obj["verbatim"] = True
+    return {"type": "section", "block_id": block_id, "text": obj}
 
 
 def is_allowed_fix(fix: dict) -> bool:
@@ -205,11 +209,11 @@ def ask_answer_message(result: dict) -> tuple[str, list]:
         for ev in logs:
             excerpt = _slack_escape(_cut(redact(str(ev["excerpt"]).strip()), 300).replace("`", "'"))
             lines.append(f"• {_time(ev.get('ts'))}  `{excerpt}`")
-        blocks.append(_section("nucipal_answer_evidence", "\n".join(lines)))
+        blocks.append(_section("nucipal_answer_evidence", "\n".join(lines), verbatim=True))
     if metrics:
-        lines = [f"• {_time(ev.get('ts'))}  metric `{redact(str(ev.get('query', ''))).replace('`', "'")}` = "
+        lines = [f"• {_time(ev.get('ts'))}  metric `{_slack_escape(redact(str(ev.get('query', ''))).replace('`', "'"))}` = "
                  f"*{_num(ev.get('value'))}*" for ev in metrics]
-        blocks.append(_section("nucipal_answer_metrics", "\n".join(lines)))
+        blocks.append(_section("nucipal_answer_metrics", "\n".join(lines), verbatim=True))
     return _cut(answer, 300), blocks
 
 
