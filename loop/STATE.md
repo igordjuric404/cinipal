@@ -11,7 +11,12 @@ Spec: `docs/build-spec.md` (frozen). Loop rules: `build-loop.md` in the private 
 - Heartbeat cron at minutes 4, 19, 34, 49. `caffeinate` runs 16 h from 00:25.
 - Branch per feature (`feat-<x>`), fast-forward into `mvp` only when its gate is green. No push.
 - Step log (update after each step):
-  - 00:25 setup done. Next: test writers.
+  - 00:25 setup done (commit `6cd5f4e`).
+  - 00:35 two test writers running in parallel (files only, no Docker): part 1 = shared helpers, `strict_check.py`, `ask_check.py`, `runbook_check.py`, `e2e/mk/tests-ab.mk`, `e2e/lock.sh`; part 2 = `lib/scenarios.py`, `scenarios_check.py`, `judge_check.py`, `deploy_check.sh`, `deploy/sim/`, `e2e/mk/tests-cd.mk`. Next: red-team review, red runs, lock, commit.
+  - 01:25 both writers done. Decisions: strict s4 bans kind ids and fault paths, not action names (a full action list in the prompt is a menu, not the answer); judge test cooldown 60 s (Slack read gap). Two red-team reviewers running (part 1, part 2).
+  - 01:50 both reviews in (12 + 13 problems; 4 cheat paths each, mainly: lock gaps, session files not tied to real containers, env prefix wildcards, leak paths through labels/metrics/tool results, deploy checks passable from the laptop). Both writers are applying the fixes. Decisions: a non-dry `/admin/fault/random` returns only `{"started": true}`; the judge restart check runs in cooldown 1; C and D2 use the hardened helpers. Contracts go to `docs/test-contract.md` (strict, A, B) and `docs/test-contract-cd.md` (C, D).
+  - 02:25 red runs part 1 done, all red at the expected feature check: strict real red only on s5 (connector holds the stand-in token; D1 fixes it), strict replay red on s2+, ask red A1, runbook red B1.2, discard red B3.2. Real session file: `/state/claude/projects/-kb/<uuid>.jsonl`, shared by investigate+verify. Part 2 decisions accepted: judge cooldown 120 s, leak-mode hang 600 s. Part 2 red runs running now.
+  - 02:20 note: other containers on this Docker (about 59 of them: `otel-60f42ae0dd2f-*`, the OpenTelemetry demo shop, and `*__env-main-1`) were started by something outside this session. Not ours: do not touch them. They use random high ports (no clash with 3000/8070/8080/8090) but share CPU and memory.
 
 ### Earlier (Saturday)
 
