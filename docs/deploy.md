@@ -27,7 +27,7 @@ Morning steps for a real VM. Each step is one command.
    - It installs Docker, builds the images on the VM, starts everything and waits for health.
    - The last line says `ready`.
 4. Test on the VM: `make e2e-remote HOST=nucipal-vm`
-   - It runs the strict happy path there (real Claude, about 5 minutes).
+   - It runs the strict happy path there (real Claude, about 2 minutes).
    - Then it puts the VM back to the normal settings (test hooks off, you are invited).
 
 Measured on the simulated VM (arm64, Docker Desktop, 29 Nov): a fresh VM to `ready` in
