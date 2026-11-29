@@ -1,0 +1,26 @@
+docker compose --profile build build agent-image
+docker compose --profile test build
+AGENT_MODE=real E2E_TEST_HOOKS=1 STANDIN_INVITE_HUMAN=0 docker compose up -d --wait
+AGENT_MODE=real E2E_TEST_HOOKS=1 STANDIN_INVITE_HUMAN=0 docker compose run --rm -e E2E_LOCK_REQUIRED=1 e2e scenarios_check.py --phase all 
+lock: 40 e2e files match e2e/LOCK.sha256
+Demo phase: connector and stand-in are stopped. No Slack channel, no Claude run.
+[G0] PASS    Reset leaves no alert firing or pending  (0.0s / limit 120s)
+[G1] PASS    The 4 alert rules exist in Grafana  (- / limit -)  states {'StalePrices': 'normal', 'OrdersSyncErrors': 'normal', 'OrderQueueBacklog': 'normal', 'PaymentWebhookFailures': 'normal'}
+[G2] PASS    No alert rule label or annotation states the answer  (- / limit -)  4 rules read from ruler
+[G3] PASS    The Acme dashboard has a panel query for each alert rule's metric  (- / limit -)  dashboards ['Acme orders-sync and payment-webhook']
+[G4] PASS    40 dry random picks give 5 or more kinds of the table and start nothing  (- / limit -)  7 kinds in 40 picks: ['bad-feature-flag', 'db-pool-exhausted', 'queue-consumer-stuck', 'stale-price-import', 'supplier-outage', 'supplier-rate-limit', 'webhook-key-rotated']
+[G4b] PASS    A real random pick answers only {"started": true} and starts one fault with parameters  (- / limit -)
+Quiet window: waiting until 300 s after the reset (noise check)
+[G5] PASS    Background noise: 3 or more different WARN messages in 5 quiet minutes, no alert fires  (300.0s / limit -)  5 WARN message kinds in 17 WARN lines
+[G6] PASS    Nothing in the quiet window states the answer (log lines, labels, metadata, metrics)  (- / limit -)  1349 log lines, 72 series scanned
+Demo: supplier-outage
+[K0] PASS    supplier-outage: reset clears every fault and alert  (0.0s / limit 120s)
+[K1] PASS    supplier-outage: the fault starts with the test's parameter  (- / limit -)  supplier=granada-feeds-3068
+[K2] PASS    supplier-outage: only StalePrices fires  (18.1s / limit 90s)  last StalePrices state 'firing'
+[K3] PASS    supplier-outage: the parameter value reaches Loki in the fault window  (- / limit -)  67 of 196 lines hold granada-feeds-3068
+[K4] PASS    supplier-outage: a false lead starts (another component or service; not noise, not TLS)  (- / limit -)  1 false leads, e.g. orders-sync/order-queue: order-queue: consumer group rebalance took 3.1s (3 members)
+[K5] PASS    supplier-outage: nothing in the fault window states the answer (logs, labels, metadata, metrics)  (- / limit -)  196 log lines, 72 series scanned
+time="2026-11-29T09:29:11+01:00" level=error msg="error waiting for container: unexpected EOF"
+make: *** [e2e-scenarios] Error 125
+rc=2
+Sun Nov 29 09:29:17 CET 2026

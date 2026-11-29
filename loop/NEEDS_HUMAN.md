@@ -1,5 +1,10 @@
 # Needs a person
 
-- A VM for the remote machine: Ubuntu 24.04, 4 vCPU, 8 GB RAM, public IPv4, SSH alias `nucipal-vm` with the key `~/.ssh/nucipal_vm`. Not a Tenderly cloud account. Steps: Part 1, step E of `build-loop.md`.
-- The public page for the hackathon link (due Sunday 15:30): say go, and say replay or live.
-- Before a live demo: do not run tests in the 2 hours before it, or the agent mentions the test runs.
+Updated Sunday 29 Nov, 10:50. Details are in `loop/REPORT.md`.
+
+- A VM: Ubuntu 24.04, 4 vCPU, 8 GB RAM, public IPv4, SSH alias `nucipal-vm` with the key `~/.ssh/nucipal_vm`. Not a Tenderly cloud account. Then: `make deploy HOST=nucipal-vm`, then `make e2e-remote HOST=nucipal-vm` (`docs/deploy.md`).
+- Four real clicks in Slack: Approve, Edit on a runbook draft (does the form open?), "Start a fake incident", and one `@Nucipal` question in an `inc-` channel.
+- Invite the judges to the Slack test workspace.
+- Ask the organizers whether Slack plus a video meets the public-link rule (demo link due 15:30).
+- Before a live demo on the laptop: no tests in the 2 hours before it, or the agent mentions the test runs. The last test ended at about 10:45.
+- Laptop demo only: keep the T7 drive connected and the laptop awake. Docker's disk is on that drive.
