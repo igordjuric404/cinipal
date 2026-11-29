@@ -8,13 +8,23 @@ services:
     environment:
       GF_AUTH_ANONYMOUS_ENABLED: "true"
       GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      # Grafana applies the provisioned contact point at its next config poll (default 60 s).
+      # Until then an alert reaches nobody. 5 s makes a fresh start ready in seconds.
+      GF_UNIFIED_ALERTING_ALERTMANAGER_CONFIG_POLL_INTERVAL: 5s
     ports:
       - "127.0.0.1:3000:3000"
     volumes:
       - ./grafana/alerting:/otel-lgtm/grafana/conf/provisioning/alerting:ro
     healthcheck:
-      # run-all.sh in the image creates /tmp/ready when every part is up.
-      test: ["CMD-SHELL", "test -f /tmp/ready"]
+      # Healthy = every part is up (run-all.sh in the image creates /tmp/ready) AND the
+      # alert routing uses the provisioned webhook contact point (the stand-in), so an
+      # alert right after `up --wait` reaches the stand-in. Local admin API (image default login).
+      test:
+        - CMD-SHELL
+        - >-
+          test -f /tmp/ready &&
+          curl -fsS -m 3 -u "$${GF_SECURITY_ADMIN_USER:-admin}:$${GF_SECURITY_ADMIN_PASSWORD:-admin}"
+          http://localhost:3000/api/alertmanager/grafana/api/v2/status | grep -q '"type":"webhook"'
       interval: 5s
       timeout: 3s
       retries: 60
