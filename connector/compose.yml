@@ -19,6 +19,8 @@ services:
       LOKI_URL: ${LOKI_URL:-http://lgtm:3100}
       PROM_URL: ${PROM_URL:-http://lgtm:9090}
       GRAFANA_URL: ${GRAFANA_URL:-http://lgtm:3000}
+      # The dashboard link in the root cause message (people open it in a browser).
+      GRAFANA_PUBLIC_URL: ${GRAFANA_PUBLIC_URL:-http://localhost:3000}
     ports:
       - "127.0.0.1:8070:8070"
     volumes:

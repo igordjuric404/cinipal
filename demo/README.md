@@ -96,16 +96,37 @@ file. It lives in folder `Acme`, group `orders-sync`, uid `stale-prices`.
 
 ## What the app does
 
-- Load generator: 4 price lookups per second, each logs a request line.
-- Fault (`POST /admin/fault/nightly-price-import`): log lines from the import
-  job and the cache reset, then the cache holds yesterday's snapshot. 90% of
-  lookups log `stale price served ...` at WARN. The ratio goes over 0.5 in
-  about 10 seconds (10-second window, 5-second export).
-- Fix (`POST /admin/fix/rebuild-price-cache`): needs `X-Approved-By` and
-  `X-Proposal-Id`, else 400. The window is cleared, so the ratio is 0 at the
-  next export. Log line: `price-cache: rebuild done ... approved_by=<id>`.
-- False lead: `payment-webhook` logs `TLS handshake error ...` at ERROR every
-  3 to 8 seconds, in the history and live. The fault does not change it.
+The status line at the top is for the first version (one fault). The version
+with 7 fault kinds (feature C) has not run on Docker yet.
+
+- One container simulates two services: `orders-sync` and `payment-webhook`.
+  Each has its own OTLP `service.name` for logs and metrics.
+- Load generator: 4 price lookups and 4 order requests per second, and 2
+  payment callbacks per second.
+- Background noise all day: harmless WARN lines from 5 components, and the
+  `payment-webhook` `TLS handshake error ...` at ERROR every 3 to 8 seconds.
+  No noise line moves an alert metric.
+- Faults: `POST /admin/fault/{kind}` with an optional JSON body of the
+  parameter. A missing parameter gets a random value. Kinds and parameters:
+  `stale-price-import` (`batch`), `supplier-rate-limit` (`supplier`),
+  `supplier-outage` (`supplier`), `db-pool-exhausted` (`pool`),
+  `bad-feature-flag` (`flag`), `queue-consumer-stuck` (`consumer`),
+  `webhook-key-rotated` (`key_id`). `nightly-price-import` is an alias of
+  `stale-price-import`.
+- `POST /admin/fault/random` starts a random kind and answers only
+  `{"started": true}`. With `?dry=1` it answers `{"kind": ...}` and starts nothing.
+- `GET /admin/state` shows the active faults. `POST /admin/reset` clears them
+  and the audit list.
+- Each fault logs lines that name its parameter value, moves its own alert
+  metric, and starts one more warning in another component that is not the cause.
+- Fixes: `POST /admin/fix/{path}` with a JSON body and `X-Approved-By` and
+  `X-Proposal-Id` (else 400). Paths and their parameter: `rebuild-price-cache`
+  (none), `lower-sync-rate` (`supplier`), `restart-worker-pool` (`pool`),
+  `disable-flag` (`flag`), `restart-consumer` (`consumer`),
+  `reload-signing-key` (`key_id`). Every call to a known path with both
+  headers goes into `GET /admin/audit`, also a refused one. Only the right path with the right value heals the fault.
+  The header values are never written to the logs.
+- `supplier-outage` has no fix on the list: it ends only with a reset.
 - Mock history: about 2 hours of older log lines only. No older metric
   points (Prometheus rejects old samples by default).
 - If the app restarts while lgtm keeps its data, Loki can reject the history
@@ -118,3 +139,23 @@ file. It lives in folder `Acme`, group `orders-sync`, uid `stale-prices`.
 (`max(orders_sync_stale_price_ratio) > 0.2`, every 10 s, pending 0), webhook
 contact point to `http://standin:8090/alert` with resolved messages on,
 policy `group_wait` 0s, `group_interval` 10s, `repeat_interval` 5m.
+
+`grafana/alerting/more-alerts.yaml` adds 3 rules in the same style, folder
+`Acme` (the contact point and policy above route them too):
+
+| Rule | Condition |
+|---|---|
+| `OrdersSyncErrors` | `max(orders_sync_request_error_ratio) > 0.2` |
+| `OrderQueueBacklog` | `max(orders_sync_queue_backlog) > 200` |
+| `PaymentWebhookFailures` | `max(payment_webhook_failure_ratio) > 0.2` |
+
+Other metrics: `orders_sync_price_cache_age_seconds`,
+`orders_sync_supplier_sync_lag_seconds`, `orders_sync_db_pool_usage_ratio`.
+
+## Dashboard
+
+`grafana/dashboard-provider.yaml` is mounted as one more provider file in
+`/otel-lgtm/grafana/conf/provisioning/dashboards/`. It loads
+`grafana/dashboards/acme-overview.json` (mounted at `/otel-lgtm/acme-dashboards`):
+uid `acme-overview`, at `http://localhost:3000/d/acme-overview`. It has a panel
+for each metric and a panel of WARN and ERROR lines.

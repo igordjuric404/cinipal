@@ -1,12 +1,15 @@
-The fix you proposed was approved and has run. The input below says which fix, when,
-and who approved it.
+The fix you proposed was approved and has run. The input below says which fix (the
+action and its parameter), when it ran, and who approved it.
 
 Check if the system recovered. You can only read.
 
-1. Query the same metric that showed the problem, with `nucipal-metrics`.
-2. Give its value just before the fix ran and its value now.
-3. If useful, check the logs with `nucipal-logs` for new errors after the fix.
-4. Say `recovered: true` only if the metric is back to normal now.
-5. Write a one or two sentence summary for the incident channel.
+1. Find the metric of the alert that fired in this incident: the one that showed the
+   problem in your investigation. The alert rules and their thresholds are in the service
+   cards in `/kb/services/`.
+2. Query that metric with `nucipal-metrics`. Use a short window, for example `--since 15m`.
+3. Give its value just before the fix ran and its value now.
+4. If useful, check the logs with `nucipal-logs` for new errors after the fix.
+5. Say `recovered: true` only if the metric is back under the alert threshold now.
+6. Write a one or two sentence summary for the incident channel.
 
 Your final answer is the structured output.

@@ -14,7 +14,7 @@ INVITE := $(if $(filter wait,$(CLICK)),1,0)
 
 help:
 	@echo "make up               start the whole system"
-	@echo "make incident         start a fake incident (the fault in orders-sync)"
+	@echo "make incident         start a random fake incident (SCENARIO=<kind> for one kind)"
 	@echo "make reset            put orders-sync back to a clean state"
 	@echo "make preflight        check tokens, Slack, Docker and the Claude token"
 	@echo "make preflight-click  the same, and wait for one real click in Slack"
@@ -43,8 +43,9 @@ ps:
 logs:
 	$(DC) logs --tail=100
 
+# A random fake incident, or one kind: make incident SCENARIO=db-pool-exhausted
 incident:
-	curl -fsS -X POST http://localhost:8080/admin/fault/nightly-price-import && echo
+	curl -fsS -X POST -H 'Content-Type: application/json' -d '{}' http://localhost:8080/admin/fault/$(or $(SCENARIO),random) && echo
 
 reset:
 	curl -fsS -X POST http://localhost:8080/admin/reset && echo

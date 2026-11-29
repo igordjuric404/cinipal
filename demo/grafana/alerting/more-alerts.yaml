@@ -1,0 +1,121 @@
+# More Grafana alert rules for the Acme demo (same style as stale-prices.yaml).
+# Mounted with the folder at /otel-lgtm/grafana/conf/provisioning/alerting/.
+# The contact point and the notification policy are in stale-prices.yaml; they route
+# every rule to the stand-in. This file holds rule groups only.
+apiVersion: 1
+
+groups:
+  - orgId: 1
+    name: orders-sync-health
+    folder: Acme
+    interval: 10s
+    rules:
+      - uid: orders-sync-errors
+        title: OrdersSyncErrors
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: { from: 60, to: 0 }
+            datasourceUid: prometheus
+            model:
+              refId: A
+              expr: max(orders_sync_request_error_ratio)
+              instant: true
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: { type: gt, params: [0.2] }
+        for: 0s
+        noDataState: OK
+        execErrState: OK
+        labels:
+          service: orders-sync
+          severity: critical
+        annotations:
+          summary: orders_sync_request_error_ratio is over 0.2
+
+      - uid: order-queue-backlog
+        title: OrderQueueBacklog
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: { from: 60, to: 0 }
+            datasourceUid: prometheus
+            model:
+              refId: A
+              expr: max(orders_sync_queue_backlog)
+              instant: true
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: { type: gt, params: [200] }
+        for: 0s
+        noDataState: OK
+        execErrState: OK
+        labels:
+          service: orders-sync
+          severity: warning
+        annotations:
+          summary: orders_sync_queue_backlog is over 200 messages
+
+  - orgId: 1
+    name: payment-webhook
+    folder: Acme
+    interval: 10s
+    rules:
+      - uid: payment-webhook-failures
+        title: PaymentWebhookFailures
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: { from: 60, to: 0 }
+            datasourceUid: prometheus
+            model:
+              refId: A
+              expr: max(payment_webhook_failure_ratio)
+              instant: true
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: { type: gt, params: [0.2] }
+        for: 0s
+        noDataState: OK
+        execErrState: OK
+        labels:
+          service: payment-webhook
+          severity: critical
+        annotations:
+          summary: payment_webhook_failure_ratio is over 0.2

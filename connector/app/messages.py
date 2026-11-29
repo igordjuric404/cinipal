@@ -7,8 +7,27 @@ notifications; `blocks` is what people see.
 import os
 import re
 
-ALLOWED_FIXES = {("rebuild_price_cache", "orders-sync")}
 MAX_SECTION = 2900  # Slack limit for a section text is 3000 characters.
+
+# The fixed list of fix actions, in plain code. The agent only picks a name and a
+# parameter value; this table decides what an Approve click runs:
+#   POST <ORDERS_SYNC_URL>/admin/fix/<path> with the JSON body {<param>: <value>} (or {}).
+# `service` is the service the action changes (the demo container serves both).
+# An action that is not in this table (for example `none` or `restart_service`) gets
+# no buttons: a person must decide.
+FIX_ACTIONS = {
+    "rebuild_price_cache": {"path": "rebuild-price-cache", "param": None, "service": "orders-sync"},
+    "lower_sync_rate": {"path": "lower-sync-rate", "param": "supplier", "service": "orders-sync"},
+    "restart_worker_pool": {"path": "restart-worker-pool", "param": "pool", "service": "orders-sync"},
+    "disable_flag": {"path": "disable-flag", "param": "flag", "service": "orders-sync"},
+    "restart_consumer": {"path": "restart-consumer", "param": "consumer", "service": "orders-sync"},
+    "reload_signing_key": {"path": "reload-signing-key", "param": "key_id", "service": "payment-webhook"},
+}
+PARAM_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+
+# The link to the provisioned Grafana dashboard (demo/grafana/dashboards/) in the root cause message.
+GRAFANA_PUBLIC_URL = (os.environ.get("GRAFANA_PUBLIC_URL") or "http://localhost:3000").rstrip("/")
+DASHBOARD_PATH = "/d/acme-overview"
 
 _TOKEN_RE = re.compile(r"(xox[abpre]-[A-Za-z0-9-]+|xapp-[A-Za-z0-9-]+|sk-ant-[A-Za-z0-9_-]+)")
 _SECRET_KEYS = ("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "STANDIN_SLACK_BOT_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN")
@@ -50,8 +69,37 @@ def _section(block_id: str, text: str, verbatim: bool = False) -> dict:
     return {"type": "section", "block_id": block_id, "text": obj}
 
 
-def is_allowed_fix(fix: dict) -> bool:
-    return (fix.get("action"), fix.get("target")) in ALLOWED_FIXES
+def fix_plan(fix: dict) -> dict:
+    """What an Approve click would run, from FIX_ACTIONS only.
+
+    Returns {"runnable", "action", "path", "service", "param", "params", "why_not"}.
+    `params` holds only the action's own parameter (or nothing). Any other parameter
+    the agent gave is dropped. A missing or malformed value makes the plan not runnable."""
+    action = str(fix.get("action") or "none")
+    spec = FIX_ACTIONS.get(action)
+    plan = {"runnable": False, "action": action, "path": None, "service": None, "param": None,
+            "params": {}, "why_not": None}
+    if spec is None:
+        plan["why_not"] = ("No action on the fix list fits." if action == "none"
+                           else f"`{action}` is not on the fix list.")
+        return plan
+    plan.update(path=spec["path"], service=spec["service"], param=spec["param"])
+    if spec["param"]:
+        given = fix.get("params") if isinstance(fix.get("params"), dict) else {}
+        value = given.get(spec["param"])
+        if not isinstance(value, str) or not PARAM_RE.match(value):
+            plan["why_not"] = f"The proposal has no valid `{spec['param']}` value."
+            return plan
+        plan["params"] = {spec["param"]: value}
+    plan["runnable"] = True
+    return plan
+
+
+def _param_text(plan: dict) -> str:
+    """'`pool` = `orders-writer-12`', or '' for an action without a parameter."""
+    if not plan.get("params"):
+        return ""
+    return ", ".join(f"`{k}` = `{v}`" for k, v in plan["params"].items())
 
 
 def ack_message() -> tuple[str, list]:
@@ -92,17 +140,20 @@ def root_cause_message(result: dict, seen: dict | None = None) -> tuple[str, lis
         word = "time" if seen["count"] == 1 else "times"
         head.append(f"*Seen before*: {seen['count']} {word} (`{seen.get('source', '?')}`)")
     head.append(f"*Confidence*: {str(result.get('confidence', '?')).capitalize()}")
+    head.append(f"*Dashboard*: <{GRAFANA_PUBLIC_URL}{DASHBOARD_PATH}|Acme dashboard in Grafana>")
     blocks = [_section("nucipal_root_cause", "\n".join(head))]
 
     ev_lines = ["*Evidence*"]
     for ev in result.get("evidence", []):
         if ev.get("kind") == "log":
-            excerpt = _cut(str(ev.get("excerpt", "")), 300).replace("`", "'")
+            excerpt = _slack_escape(_cut(str(ev.get("excerpt", "")), 300).replace("`", "'"))
             ev_lines.append(f"• {_time(ev.get('ts'))}  `{excerpt}`")
         else:
-            ev_lines.append(f"• {_time(ev.get('ts'))}  metric `{ev.get('query', '')}` = *{_num(ev.get('value'))}*")
+            query = _slack_escape(str(ev.get("query", "")).replace("`", "'"))
+            ev_lines.append(f"• {_time(ev.get('ts'))}  metric `{query}` = *{_num(ev.get('value'))}*")
     if len(ev_lines) > 1:
-        blocks += [DIVIDER, _section("nucipal_root_cause_evidence", "\n".join(ev_lines))]
+        # verbatim: Slack keeps the log lines exact (no auto links), so they still match Loki.
+        blocks += [DIVIDER, _section("nucipal_root_cause_evidence", "\n".join(ev_lines), verbatim=True)]
 
     ruled = result.get("ruled_out", [])
     if ruled:
@@ -113,17 +164,19 @@ def root_cause_message(result: dict, seen: dict | None = None) -> tuple[str, lis
 
 def fix_proposal_message(fix: dict, proposal_id: str, decision: str | None = None) -> tuple[str, list]:
     """The fix proposal. `decision` is None (show buttons), or a line like
-    'Approved by <@U123>' that replaces the buttons."""
-    action, target = fix.get("action", "none"), fix.get("target", "?")
-    lines = [
-        ":wrench: *Proposed fix*",
-        f"*Action*: `{action}`",
-        f"*Target*: `{target}`",
-        f"*Why*: {fix.get('reason', '')}",
-    ]
-    if not is_allowed_fix(fix):
-        lines.append("_This action is not on the allow-list. I will not run it. A person must decide by hand._")
-        return f"Proposed fix: {action} on {target}", [_section("nucipal_fix_proposal", "\n".join(lines))]
+    'Approved by <@U123>' that replaces the buttons. A proposal that is not runnable
+    (see fix_plan) has no buttons and says that a person must decide."""
+    plan = fix_plan(fix)
+    action = plan["action"]
+    target = plan["service"] or fix.get("target") or "?"
+    lines = [":wrench: *Proposed fix*", f"*Action*: `{action}`"]
+    if plan["params"]:
+        lines.append(f"*Parameter*: {_param_text(plan)}")
+    lines += [f"*Target*: `{target}`", f"*Why*: {fix.get('reason', '')}"]
+    if not plan["runnable"]:
+        lines.append(f"_{plan['why_not']} This needs a person: I will not run anything. "
+                     f"A person must decide what to do._")
+        return f"Proposed fix: {action} (needs a person)", [_section("nucipal_fix_proposal", "\n".join(lines))]
     lines.append("*Runs as*: the person who clicks Approve. Nothing runs before that.")
     blocks = [_section("nucipal_fix_proposal_text", "\n".join(lines)), DIVIDER]
     if decision is None:
@@ -145,7 +198,10 @@ def fix_proposal_message(fix: dict, proposal_id: str, decision: str | None = Non
 def fix_result_message(fix: dict, http_status: int, approved_by: str) -> tuple[str, list]:
     ok = 200 <= http_status < 300
     icon = ":gear:" if ok else ":warning:"
-    text = (f"{icon} Ran `{fix.get('action')}` on `{fix.get('target')}` as <@{approved_by}>. "
+    plan = fix_plan(fix)
+    with_params = f" with {_param_text(plan)}" if plan["params"] else ""
+    target = plan["service"] or fix.get("target") or "?"
+    text = (f"{icon} Ran `{plan['action']}`{with_params} on `{target}` as <@{approved_by}>. "
             f"HTTP status {http_status}. " + ("Now I check that it recovered." if ok else "The fix call failed."))
     return text, [_section("nucipal_fix_result", text)]
 

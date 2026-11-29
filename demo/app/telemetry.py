@@ -1,10 +1,10 @@
 """OpenTelemetry setup for the orders-sync demo.
 
-Two log streams go to lgtm over OTLP/HTTP:
-- service_name="orders-sync"     (the real service)
-- service_name="payment-webhook" (the false lead: loud TLS errors)
+Two services go to lgtm over OTLP/HTTP, each with its own logs and metrics:
+- service_name="orders-sync"
+- service_name="payment-webhook" (also the loud, known TLS errors)
 
-Metrics go only from orders-sync. Export interval: 5 seconds.
+Export interval: 5 seconds.
 The OTLP endpoint comes from OTEL_EXPORTER_OTLP_ENDPOINT (http://lgtm:4318).
 """
 
@@ -63,11 +63,12 @@ class ServiceLog:
         self.provider.shutdown()
 
 
-def make_meter_provider() -> MeterProvider:
+def make_meter_provider(service_name: str = "orders-sync") -> MeterProvider:
+    """One meter provider per service, so each service has its own `job` label."""
     reader = PeriodicExportingMetricReader(
         OTLPMetricExporter(), export_interval_millis=EXPORT_INTERVAL_MS
     )
     return MeterProvider(
-        resource=Resource.create({"service.name": "orders-sync"}),
+        resource=Resource.create({"service.name": service_name}),
         metric_readers=[reader],
     )

@@ -4,6 +4,7 @@ Slow work runs in threads. All agent turns of one channel (investigate, verify, 
 runbook) go through one queue per channel, so they run one after the other, never two at once.
 """
 
+import json
 import os
 import re
 import socket
@@ -201,13 +202,15 @@ class Flow:
             fix = body.get("fix") or {"action": "none", "target": "?", "reason": "no fix in the result"}
             proposal_id = "prop-" + uuid.uuid4().hex[:12]
             ts = self.post(cid, M.fix_proposal_message(fix, proposal_id))
-            allowed = M.is_allowed_fix(fix)
-            if allowed:
+            plan = M.fix_plan(fix)
+            if plan["runnable"]:
                 with self.lock:
-                    self.proposals[proposal_id] = {"state": "pending", "channel": cid, "ts": ts, "fix": fix}
+                    self.proposals[proposal_id] = {"state": "pending", "channel": cid, "ts": ts, "fix": fix,
+                                                   "plan": plan}
             self.events.add(cid, "fix_proposed", {
-                "proposal_id": proposal_id, "action": fix.get("action"), "target": fix.get("target"),
-                "allowed": allowed, "message_ts": ts,
+                "proposal_id": proposal_id, "action": fix.get("action"),
+                "target": plan["service"] or fix.get("target"), "params": plan["params"],
+                "allowed": plan["runnable"], "message_ts": ts,
             })
             self.update(cid, status_ts, M.status_message("Investigation done. The root cause and the fix proposal are below."))
         except Exception as e:
@@ -295,10 +298,12 @@ class Flow:
     # ---------- point 6: run the fix, then verify ----------
 
     def execute(self, cid: str, p: dict, proposal_id: str, user_id: str) -> None:
-        fix = p["fix"]
+        """Run the approved fix: the path and the parameter come from the fixed table
+        (messages.FIX_ACTIONS), never from free text of the agent."""
+        fix, plan = p["fix"], p["plan"]
         req = urllib.request.Request(
-            f"{ORDERS_SYNC_URL}/admin/fix/rebuild-price-cache", data=b"", method="POST",
-            headers={"X-Approved-By": user_id, "X-Proposal-Id": proposal_id},
+            f"{ORDERS_SYNC_URL}/admin/fix/{plan['path']}", data=json.dumps(plan["params"]).encode(), method="POST",
+            headers={"Content-Type": "application/json", "X-Approved-By": user_id, "X-Proposal-Id": proposal_id},
         )
         try:
             with urllib.request.urlopen(req, timeout=30) as r:
@@ -310,7 +315,8 @@ class Flow:
             return
         executed_at = now_iso()
         self.events.add(cid, "fix_executed", {
-            "action": fix["action"], "target": fix["target"], "http_status": status, "proposal_id": proposal_id,
+            "action": plan["action"], "target": plan["service"], "params": plan["params"], "http_status": status,
+            "proposal_id": proposal_id,
         })
         self.update_quiet(cid, p["ts"], M.fix_proposal_message(fix, proposal_id, f"*Approved by <@{user_id}>*. Fix ran."))
         try:
@@ -332,7 +338,8 @@ class Flow:
         })
         res = self.agent_turn(cid, "verify", status_ts, {
             "incident_id": cid, "session_id": session_id,
-            "fix": {"action": fix["action"], "executed_at": executed_at, "approved_by": user_id},
+            "fix": {"action": plan["action"], "params": plan["params"], "target": plan["service"],
+                    "executed_at": executed_at, "approved_by": user_id},
         }, name=verify_name)
         if res is None:
             # The turn ended with an error (already logged). Still log the end once.

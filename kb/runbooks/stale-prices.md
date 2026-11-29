@@ -21,6 +21,19 @@ resetting the live cache. PR #482 is not merged yet.
 4. Other loud errors may be present. Check whether they started before the jump and
    whether they changed at the jump. If not, they are not the cause.
 
+## When this runbook does not apply
+
+The same alert can come from a supplier feed instead of the cache:
+
+- There is no import job and no cache reset near the jump. `orders_sync_price_cache_age_seconds`
+  stays normal (the cache refreshes on time).
+- The stale lines name a feed (`feed=<name>`), and `supplier-sync` logs errors or
+  warnings for that feed. `orders_sync_supplier_sync_lag_seconds` grows.
+
+Then a cache rebuild does not help: the cache only gets the old prices again. Read the
+`supplier-sync` lines for that feed and pick the fix from the service card. If the
+supplier's own API is down, no action on the list fixes it.
+
 ## Fix
 
 Action `rebuild_price_cache` on `orders-sync`. It needs an Approve click.

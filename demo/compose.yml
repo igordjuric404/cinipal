@@ -15,6 +15,9 @@ services:
       - "127.0.0.1:3000:3000"
     volumes:
       - ./grafana/alerting:/otel-lgtm/grafana/conf/provisioning/alerting:ro
+      # The Acme dashboard: one more provider file next to the image's own, and its JSON folder.
+      - ./grafana/dashboard-provider.yaml:/otel-lgtm/grafana/conf/provisioning/dashboards/acme.yaml:ro
+      - ./grafana/dashboards:/otel-lgtm/acme-dashboards:ro
     healthcheck:
       # Healthy = every part is up (run-all.sh in the image creates /tmp/ready) AND the
       # alert routing uses the provisioned webhook contact point (the stand-in), so an
