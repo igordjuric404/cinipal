@@ -25,7 +25,7 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock
       - connector-data:/data
       # Feature B: the knowledge base. Read-write here; agent containers mount it read-only.
-      # The connector fills it from the repo's kb/ (the seed) when it is empty.
+      # At each start the connector copies the repo's kb/ files (the seed) that are missing in it.
       - nucipal-kb:/kb
       - ../kb:/opt/nucipal/kb-seed:ro
     restart: unless-stopped

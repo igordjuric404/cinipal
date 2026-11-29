@@ -135,7 +135,7 @@ def main() -> None:
     auth = domain_guard(os.environ.get("SLACK_BOT_TOKEN", ""))
     print(f"connector: Slack guard passed for {auth.get('url')} as {auth.get('user_id')}", flush=True)
     try:
-        print(kb.seed(), flush=True)  # feature B: fill an empty nucipal-kb volume from the repo's kb/
+        print(kb.seed(), flush=True)  # feature B: copy missing kb/ seed files into the nucipal-kb volume
     except Exception as e:
         print(f"KB seed failed: {type(e).__name__}: {e}", flush=True)
     handler, api = build(auth)

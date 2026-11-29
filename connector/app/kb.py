@@ -35,24 +35,35 @@ def _visible(names) -> list[str]:
 
 
 def seed(kb_dir: str | None = None, seed_dir: str | None = None) -> str:
-    """Copy the repo's kb/ (mounted at SEED_DIR) into the KB volume, only when the volume is
-    empty. Returns one line for the log. Dot files (for example .DS_Store) are left out."""
+    """Copy the seed files (the repo's kb/, mounted at SEED_DIR) that are MISSING in the KB
+    volume. Runs at every connector start. An existing file is never overwritten, so approved
+    runbooks stay, and new seed files (for example new service cards) still arrive.
+    Dot files (for example .DS_Store) are left out. Returns one line for the log."""
     base, src = root(kb_dir), seed_dir or SEED_DIR
     if not os.path.isdir(base):
         return f"KB seed: {base} is not mounted; nothing done"
-    if _visible(os.listdir(base)):
-        return f"KB seed: {base} is not empty; nothing done"
     if not os.path.isdir(src) or not _visible(os.listdir(src)):
-        return f"KB seed: no seed files in {src}; the KB stays empty"
-    shutil.copytree(src, base, dirs_exist_ok=True,
-                    ignore=lambda _d, names: [n for n in names if n.startswith(".")])
-    count = 0
-    for d, dirs, files in os.walk(base):
-        os.chmod(d, 0o755)
-        for f in files:
-            os.chmod(os.path.join(d, f), 0o644)
-            count += 1
-    return f"KB seed: copied {count} files from {src} to {base}"
+        return f"KB seed: no seed files in {src}; nothing done"
+    copied, kept = [], 0
+    for d, dirs, files in os.walk(src):
+        dirs[:] = sorted(n for n in dirs if not n.startswith("."))
+        rel_dir = os.path.relpath(d, src)
+        target_dir = base if rel_dir == "." else os.path.join(base, rel_dir)
+        if not os.path.isdir(target_dir):
+            os.makedirs(target_dir, exist_ok=True)
+            os.chmod(target_dir, 0o755)
+        for name in sorted(_visible(files)):
+            target = os.path.join(target_dir, name)
+            if os.path.lexists(target):
+                kept += 1
+                continue
+            tmp = os.path.join(target_dir, f".tmp-seed-{os.getpid()}-{name}")
+            shutil.copyfile(os.path.join(d, name), tmp)
+            os.chmod(tmp, 0o644)
+            os.replace(tmp, target)
+            copied.append(os.path.normpath(os.path.join(rel_dir, name)))
+    shown = ", ".join(copied[:10]) + (" ..." if len(copied) > 10 else "")
+    return f"KB seed: copied {len(copied)} missing files into {base} ({shown or 'none'}); {kept} already there"
 
 
 # ---------- reading ----------
