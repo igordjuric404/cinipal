@@ -85,10 +85,9 @@ fi
 # Real mode: subscription token only. No API key, never --bare.
 unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_USE_FOUNDRY
 export CLAUDE_CONFIG_DIR=/state/claude
-# Claude Code strips credentials (the token too) from the env of the commands it starts, and
-# on Linux runs them in their own PID namespace, so /proc shows no process env with the token.
-# Set here, not in the image or `docker run`, so the container's env keys stay the same.
-export CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1
+# Not set: CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1. Claude Code 2.1.332 then refuses to start
+# without bubblewrap ("bubblewrap is required for subprocess env scrubbing"), and this image
+# has none. The deny rules below and the connector's redaction keep the token out of Slack.
 mkdir -p "$CLAUDE_CONFIG_DIR" || fail "cannot create $CLAUDE_CONFIG_DIR"
 [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] || fail "CLAUDE_CODE_OAUTH_TOKEN is not set"
 
