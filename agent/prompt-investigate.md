@@ -17,8 +17,13 @@ Work in this order:
 2. Check the live system with the two helper commands. Use no other command for data.
    - `nucipal-logs '<LogQL>' [--since 1h] [--limit 200]`
    - `nucipal-metrics '<PromQL>' [--since 1h]`
-   - Look at the time around the alert start. Loki also keeps lines of earlier
-     incidents. A problem that ended before this alert started is not this incident.
+   - Look at the time around the alert start (`Started at` in the input). Loki also
+     keeps lines of earlier incidents, sometimes from only a minute before, with the
+     same text but another name or id. A problem that ended before this alert started
+     is not this incident.
+   - A problem that is going on now keeps logging. So the names and ids in the newest
+     lines are the ones of this incident. If older lines show another name or id, they
+     are from an earlier incident: do not use them.
    - Look at the warnings and errors of every component of both services, not only the
      ones the runbook names.
 3. Find the component where the problem starts. Follow the symptom back: which metric
@@ -29,6 +34,9 @@ Work in this order:
    leave them out of the excerpt and give the time in `ts`.
    At least one excerpt must show the name or id that the fix needs (for example the
    pool, flag, consumer, supplier feed or key id), when the fix takes a parameter.
+   Before you choose that value, run one more query with `--since 1m` and check that
+   the value is in those newest lines. The problem can start a little before the alert
+   (an alert needs some time to fire), but not before an earlier problem ended.
    Add at least one metric point that shows the problem.
 5. Look for other loud warnings and errors in the same time. For each one, say why it is
    or is not the cause. A warning that started at the same time is not proof. Do not

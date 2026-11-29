@@ -291,13 +291,30 @@ def open_incident(alert: dict, items: list) -> None:
         print(f"standin: could not post in #{HUB_NAME}: {type(e).__name__}", flush=True)
 
 
+GONE = ("is_archived", "channel_not_found")  # the channel cannot take messages any more
+
+
+def close_unposted(inc: dict) -> None:
+    """The incident ends without a message: its channel is archived or gone."""
+    inc["resolved_at"] = now_iso()
+    inc["closed"] = "channel archived"
+
+
 def resolve_incident(inc: dict) -> None:
     text = f":white_check_mark: Alert resolved: {inc['alert']}"
-    client.chat_postMessage(
-        channel=inc["channel_id"],
-        text="Alert resolved",
-        blocks=[{"type": "section", "block_id": "incident_resolved", "text": {"type": "mrkdwn", "text": text}}],
-    )
+    try:
+        client.chat_postMessage(
+            channel=inc["channel_id"],
+            text="Alert resolved",
+            blocks=[{"type": "section", "block_id": "incident_resolved", "text": {"type": "mrkdwn", "text": text}}],
+        )
+    except SlackApiError as e:
+        # An archived channel must not keep the incident open: then the next alert with
+        # the same fingerprint would never open a new channel.
+        if e.response.get("error") not in GONE:
+            raise
+        close_unposted(inc)
+        return
     client.conversations_setTopic(channel=inc["channel_id"], topic="Status: resolved")
     inc["resolved_at"] = now_iso()
     outcome = incident_outcome(inc)
@@ -356,7 +373,24 @@ def archive_old():
                 except SlackApiError as e:
                     if e.response.get("error") != "already_archived":
                         raise
-    return {"archived": archived}
+    # Every inc- channel of this bot is archived now, so its open incident is over.
+    # Without this, a late "resolved" fails on the archived channel and the incident
+    # stays open, and the next alert with the same fingerprint opens no channel.
+    closed = []
+    with LOCK:
+        items = load()
+        for inc in items:
+            if inc.get("resolved_at"):
+                continue
+            try:
+                gone = bool(client.conversations_info(channel=inc["channel_id"])["channel"].get("is_archived"))
+            except SlackApiError as e:
+                gone = e.response.get("error") in GONE
+            if gone:
+                close_unposted(inc)
+                closed.append(inc["channel_name"])
+        save(items)
+    return {"archived": archived, "closed": closed}
 
 
 @api.get("/healthz")
