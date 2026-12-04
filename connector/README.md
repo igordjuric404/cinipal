@@ -1,6 +1,6 @@
 # connector: Nucipal Slack connector
 
-Status: written, **not run**. No Slack call, no Docker build and no agent run was made yet.
+Status: runs. Setup and commands: `README.md` and `CLAUDE.md` at the repo root.
 
 Bolt for Python in Socket Mode, plus an HTTP API on port 8070 in the same process (spec 4.3). Tokens: `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN` (app "Nucipal"). At start it calls `auth.test` and stops if the workspace URL is not `<SLACK_TEAM_DOMAIN>.slack.com`.
 
@@ -40,8 +40,11 @@ Event log: `/data/events.jsonl` (named volume), one `{ts, incident_id, type, dat
 | `app/agent.py` | `docker run` for one turn, stdout reader, time limit. |
 | `app/messages.py` | Pure text and block builders. No Slack calls. Easy to test. |
 | `app/eventlog.py` | JSON-lines event log with an index in memory. |
+| `app/kb.py` | Knowledge base: seeding the volume, front matter, "seen before" count, runbook and note writes. |
+| `app/runbook.py` | Feature B: the runbook draft turn, its buttons, the edit modal, saved drafts. |
+| `app/judge.py` | Demo only: the pinned judge button in `#incidents` and its guards. |
 
-Settings besides `.env`: `LOKI_URL`, `PROM_URL`, `GRAFANA_URL` are passed to the agent. If `.env` does not set them, the connector uses `http://lgtm:3100`, `http://lgtm:9090`, `http://lgtm:3000` (a guess; `demo/README.md` has the real values). Also `ORDERS_SYNC_URL` (default `http://orders-sync:8080`), `AGENT_IMAGE`, `AGENT_NETWORK`, `AGENT_TURN_TIMEOUT`.
+Settings besides `.env`: `LOKI_URL`, `PROM_URL`, `GRAFANA_URL` are passed to the agent. If `.env` does not set them, the connector uses `http://lgtm:3100`, `http://lgtm:9090`, `http://lgtm:3000` (the lgtm container in this stack). Also `ORDERS_SYNC_URL` (default `http://orders-sync:8080`), `AGENT_IMAGE`, `AGENT_NETWORK`, `AGENT_TURN_TIMEOUT`.
 
 ## Run
 

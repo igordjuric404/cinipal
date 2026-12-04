@@ -8,3 +8,4 @@ include:
   - connector/compose.yml
   - agent/compose.yml
   - e2e/compose.yml
+  - tests/compose.yml

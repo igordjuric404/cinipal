@@ -3,8 +3,8 @@
 Image `nucipal-agent:latest`. One container runs one incident turn of headless
 Claude Code (`claude -p`). Contract: `docs/build-spec.md`, section 4.4.
 
-Status: **not run**. Written on 28 Nov 2026. Checked only with `bash -n`, JSON parse,
-and `docker compose config`. The image was not built. No container was started.
+Status: runs (the e2e tests start it for every turn). Turns: `investigate`, `verify`, `ask`, `runbook`.
+Setup and commands: `README.md` and `CLAUDE.md` at the repo root. The notes below date from 28 Nov 2026.
 
 ## Files
 

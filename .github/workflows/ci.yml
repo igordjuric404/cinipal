@@ -1,0 +1,54 @@
+# Checks that need no secrets: no Slack, no Claude token, no VM.
+# The Slack and model tests stay manual: only one Socket Mode connection may run at a time,
+# so a CI run would take the live bot offline (see README.md, "Tests").
+name: CI
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: Lint, unit tests, test lock
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Lint (ruff, shellcheck)
+        run: make lint
+      - name: Unit tests
+        run: make test
+      - name: Test lock matches
+        run: shasum -a 256 -c --quiet e2e/LOCK.sha256
+
+  demo:
+    name: Build images, demo test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Placeholder .env (empty tokens; nothing here talks to Slack or Claude)
+        run: cp .env.example .env
+      - name: Compose files are valid
+        run: docker compose config -q
+      - name: Build every image
+        run: make build
+      - name: Demo test (fault, alert, direct fix, alert clears)
+        run: make e2e-demo
+      - name: Service logs
+        if: failure()
+        run: docker compose logs --tail=200 lgtm orders-sync
+      - name: Keep the test evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-runs
+          path: e2e/runs/
+          if-no-files-found: ignore

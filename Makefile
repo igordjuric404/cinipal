@@ -10,29 +10,100 @@ CLICK ?= inject
 HOOKS := $(if $(filter inject,$(CLICK)),1,0)
 INVITE := $(if $(filter wait,$(CLICK)),1,0)
 
-.PHONY: help build up down ps logs incident reset preflight preflight-click e2e e2e-demo e2e-agent
+.PHONY: help build up down ps logs incident reset preflight preflight-click e2e e2e-demo e2e-agent \
+	test lint e2e-scenarios-hermetic demo-ready gate status
 
 help:
-	@echo "make up               start the whole system"
-	@echo "make incident         start a random fake incident (SCENARIO=<kind> for one kind)"
-	@echo "make reset            put orders-sync back to a clean state"
-	@echo "make preflight        check tokens, Slack, Docker and the Claude token"
-	@echo "make preflight-click  the same, and wait for one real click in Slack"
-	@echo "make e2e-demo         rung 1: the demo system alone"
-	@echo "make e2e-agent        rung 2: the agent alone"
-	@echo "make e2e              rungs 3 to 5: AGENT=real|replay CLICK=inject|wait"
-	@echo "make down             stop the whole system"
-	@echo "make deploy HOST=...  deploy to a VM over SSH (docs/deploy.md)"
-	@echo "make bundle           one file with the code for a VM, no .env"
-	@echo "make e2e-remote HOST=...  the strict happy path on the VM"
+	@echo "Run the system"
+	@echo "  make up                      build what changed and start the system (the person is invited to incidents)"
+	@echo "  make down | ps | logs        stop, list, show the last logs"
+	@echo "  make build                   build every image, test images too"
+	@echo "  make incident                start a random fake incident (SCENARIO=<kind> for one kind)"
+	@echo "  make reset                   put orders-sync back to a clean state"
+	@echo "  make demo-ready              after tests: wipe judge state, normal settings, reset, check end state (Slack)"
+	@echo ""
+	@echo "Fast checks (no Slack, no Claude, no cost)"
+	@echo "  make test                    unit tests in tests/ (about 1 s after the first build)"
+	@echo "  make lint                    ruff (Python) and shellcheck (shell scripts)"
+	@echo "  make e2e-demo                fault -> alert -> direct fix -> alert clears (demo system only)"
+	@echo "  make e2e-scenarios-hermetic  demo phase of the 7-kind scenario test, no Slack (~17 min, KINDS=a,b)"
+	@echo ""
+	@echo "Tests that use Slack and/or Claude (real agent runs cost money and post to the test workspace)"
+	@echo "  make preflight[-click]       check tokens, Slack, Docker and the Claude token"
+	@echo "  make e2e-agent               one real investigate turn"
+	@echo "  make e2e AGENT=real|replay CLICK=inject|wait   the happy path"
+	@echo "  make e2e-strict              happy path plus container, session and leak checks"
+	@echo "  make e2e-ask                 feature A (@Nucipal questions); runs must be 7+ min apart"
+	@echo "  make e2e-runbook | e2e-runbook-discard        feature B (runbook drafts)"
+	@echo "  make e2e-scenarios [PHASE=all|demo|agent] [KINDS=a,b]   feature C, all 7 kinds"
+	@echo "  make e2e-scenarios-demo      demo phase only, but starts the whole stack (needs Slack tokens)"
+	@echo "  make e2e-judges | e2e-judges-real             the judge button (wipes the judge state)"
+	@echo "  make gate                    lint, test and every e2e test in order, then demo-ready"
+	@echo ""
+	@echo "VM"
+	@echo "  make deploy HOST=...         deploy to a VM over SSH (docs/deploy.md)"
+	@echo "  make status HOST=...         deployed commit, containers and connector health on the VM"
+	@echo "  make e2e-remote HOST=...     the strict happy path on the VM"
+	@echo "  make e2e-deploy              deploy to two simulated VMs and test them (~17 min)"
+	@echo "  make bundle                  one file with the code for a VM, no .env"
+	@echo ""
+	@echo "Every e2e* target leaves test settings on. Run make up (or make demo-ready) after it."
 
 build:
 	$(DC) --profile build build agent-image
 	$(DC) --profile test build
 
 # Plain start for a demo: the person gets invited to each incident channel.
-up: build
-	STANDIN_INVITE_HUMAN=1 $(DC) up -d --wait
+# Builds the agent image and the running services (cached layers make this quick), not the test images.
+up:
+	$(DC) --profile build build agent-image
+	STANDIN_INVITE_HUMAN=1 $(DC) up -d --wait --build
+
+# ---------------------------------------------------------------- fast checks
+# tests/compose.yml: unit tests and ruff in Docker, with no network, no .env and the code read-only.
+SHELLCHECK := docker run --rm -v "$(CURDIR)":/mnt:ro -w /mnt koalaman/shellcheck:v0.10.0 -S warning
+SHELL_SCRIPTS := agent/bin/nucipal-agent agent/bin/nucipal-logs agent/bin/nucipal-metrics \
+	deploy/bootstrap.sh deploy/deploy.sh deploy/setup-vm.sh deploy/sim/entrypoint.sh e2e/lock.sh
+
+test:
+	$(DC) run --rm --build unit
+
+lint:
+	$(DC) run --rm --build unit ruff check --no-cache .
+	$(SHELLCHECK) $(SHELL_SCRIPTS)
+	@# Baseline: one old warning (SC2034, an unused variable) in the locked e2e/deploy_check.sh.
+	$(SHELLCHECK) -e SC2034 e2e/deploy_check.sh
+
+# The demo phase of the scenario test with only lgtm and orders-sync running: no Slack, no Claude.
+# (make e2e-scenarios-demo starts the whole stack, and the connector exits without Slack tokens.)
+e2e-scenarios-hermetic:
+	$(DC) up -d --build --wait lgtm orders-sync
+	$(DC) run --rm e2e scenarios_check.py --phase demo $(if $(KINDS),--kinds $(KINDS))
+
+# Back to the normal demo state after tests. The judge state is wiped with the connector stopped,
+# so the connector does not write it back. Then normal settings (hooks off, the person invited),
+# no faults, and a read-only check of the pinned button and the faults.
+demo-ready:
+	-$(DC) stop connector
+	-$(DC) run --rm --no-deps -T --entrypoint sh connector -c 'rm -f /data/judge-state.json /data/judge-state.json.corrupt*'
+	$(MAKE) up
+	$(MAKE) reset
+	$(DC) run --rm -v "$(CURDIR)/scripts:/checks:ro" e2e /checks/end_state.py
+
+# The full check before a deploy or a demo. Uses Slack and Claude (real agent runs cost money).
+# Stops at the first failure. e2e-ask runs once, so its 7-minute spacing rule holds.
+gate:
+	$(MAKE) lint
+	$(MAKE) test
+	$(MAKE) e2e-demo
+	$(MAKE) e2e-strict
+	$(MAKE) e2e-ask
+	$(MAKE) e2e-runbook
+	$(MAKE) e2e-runbook-discard
+	$(MAKE) e2e-judges
+	$(MAKE) e2e-judges-real
+	$(MAKE) e2e-scenarios-demo
+	$(MAKE) demo-ready
 
 down:
 	$(DC) down
@@ -90,6 +161,10 @@ SSH_FRESH = -o ControlMaster=no -o ControlPath=none
 
 .PHONY: deploy bundle e2e-remote
 
+status:
+	@test -n "$(HOST)" || { echo "usage: make status HOST=<ssh host> [SSH_CONFIG=<file>]"; exit 2; }
+	ssh $(SSH_F) $(SSH_FRESH) "$(HOST)" 'cd ~/nucipal || exit 1; echo "commit: $$(cat DEPLOYED_COMMIT 2>/dev/null || echo unknown)"; docker compose ps --format "table {{.Service}}\t{{.State}}\t{{.Health}}"; echo; curl -fsS http://127.0.0.1:8070/healthz; echo'
+
 deploy:
 	@bash deploy/deploy.sh "$(HOST)" "$(SSH_CONFIG)"
 
@@ -107,5 +182,5 @@ e2e-remote:
 	@docker compose stop >/dev/null 2>&1 || true
 	ssh $(SSH_F) $(SSH_FRESH) "$(HOST)" 'cd ~/nucipal || exit 1; make e2e-strict AGENT=real CLICK=inject; rc=$$?; make up >/dev/null 2>&1 || echo "make up failed on the VM"; exit $$rc'
 
-# Night build tests (docs/night-plan.md). Each test file group has its own make file.
+# Night build tests (docs/history/night-plan.md). Each test file group has its own make file.
 -include e2e/mk/*.mk

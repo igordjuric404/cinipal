@@ -2,30 +2,37 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-The parent file `../CLAUDE.md` covers the hackathon, the Tenderly rule and the data rules. Its `nucipal/` sections were written before the night build of 29 Nov. Where it disagrees with this file, this file wins. Live status is in `loop/STATE.md`; the night summary is in `loop/REPORT.md`. Folder READMEs are stale.
+Setup from zero is in `README.md`. The hackathon build history (night plan, build-loop log, report, test disputes) is in `docs/history/`; it is not current. Changes to the development setup are logged in `docs/DEV-CHANGES.md`.
 
 ## Commands
 
-Everything runs in Docker through the `Makefile` and `e2e/mk/*.mk`. Nothing is installed on the host. There are no unit tests and no lint, format or typecheck config.
+Everything runs in Docker through the `Makefile` and `e2e/mk/*.mk`. Nothing is installed on the host. `make help` lists every target.
+
+Fast checks first: `make test` (unit tests in `tests/`, about 1 s) and `make lint` (ruff, shellcheck). They need no `.env`, no Slack and no model, and CI runs them on every push (`.github/workflows/ci.yml`). There is no formatter or type checker.
 
 | Command | What it does | Talks to |
 |---|---|---|
-| `make up` | Build, start 4 services, wait for health. Keeps the pinned judge button in `#incidents`. | Slack |
+| `make test` / `make lint` | Unit tests / ruff and shellcheck, in Docker (`tests/compose.yml`). | — |
+| `make up` | Build the agent image and changed services, start 4 services, wait for health. Keeps the pinned judge button in `#incidents`. | Slack |
 | `make down` / `ps` / `logs` | Plain compose. `down` loses Loki and Prometheus data (lgtm has no volume). | — |
 | `make build` | Build the agent image and the test-profile images. | — |
 | `make incident [SCENARIO=<kind>]` | Start a random fault, or one kind. The full loop then runs. | Slack, model |
 | `make reset` | Clear every fault and the fix audit list on `orders-sync`. | — |
+| `make demo-ready` | After tests: wipe the judge state, `make up`, `make reset`, run `scripts/end_state.py`. | Slack |
 | `make preflight[-click]` | Stop the connector, check tokens and scopes, restart it. | Slack, small model call |
 | `make e2e-demo` | Fault → alert → direct fix → alert clears. No agent. | — (see Gotchas) |
 | `make e2e-agent` | One real investigate turn. | Model |
 | `make e2e AGENT=real\|replay CLICK=inject\|wait` | `e2e/happy_path.py`. | Slack, model if real |
 | `make e2e-strict` | Happy path plus container, session and leak checks. | Slack, model |
 | `make e2e-ask`, `e2e-runbook`, `e2e-runbook-discard` | Feature A and B tests. Space `e2e-ask` runs 7+ min apart. | Slack, model (discard: replay) |
-| `make e2e-scenarios [PHASE=all\|demo\|agent] [KINDS=a,b]` | Feature C, all 7 kinds. `e2e-scenarios-demo` has no Slack or model (~17 min). | Slack, model |
+| `make e2e-scenarios [PHASE=all\|demo\|agent] [KINDS=a,b]` | Feature C, all 7 kinds. `e2e-scenarios-demo` makes no Slack posts or model calls, but it starts the whole stack, and the connector exits without valid Slack tokens. | Slack, model |
+| `make e2e-scenarios-hermetic [KINDS=a,b]` | The demo phase with only `lgtm` and `orders-sync` running (~17 min). | — |
+| `make gate` | `lint`, `test` and every e2e test in order, then `demo-ready`. Stops at the first failure. | Slack, model |
 | `make e2e-judges`, `e2e-judges-real` | Judge-button guards. Wipes `/data/judge-state.json`. | Slack (real: model) |
 | `make deploy HOST=<ssh host>` | Stop the laptop connector, copy `git archive HEAD` and `.env` to the VM, set it up. See `docs/deploy.md`. | VM |
 | `make e2e-remote HOST=...` | Stop the laptop stack, run `e2e-strict` on the VM, then `make up` there. | VM, Slack, model |
 | `make e2e-deploy` | Deploy to two simulated Ubuntu VMs (`deploy/sim/`, SSH ports 2222/2223) and test them (~17 min). | Slack, model |
+| `make status HOST=...` | Deployed commit, container states and connector health on the VM. | VM |
 | `make bundle` | `dist/nucipal-bundle.tar.gz`, no `.env` inside. | — |
 
 Do not run `make lock`. It rewrites the test lock.
@@ -42,11 +49,16 @@ Test conventions (`docs/test-contract.md`):
 - Per-run settings go to both `up` and `run`: `AGENT_MODE=real|replay` (replay plays `agent/fixtures/replay-<turn>.jsonl`), `E2E_TEST_HOOKS=1` (opens `POST /test/slack-action` to fake a click), `STANDIN_INVITE_HUMAN`, `JUDGE_COOLDOWN_S` / `JUDGE_HANG_S` / `JUDGE_DAILY_CAP`.
 - Exit codes: 0 pass, 1 fail, 2 environment not ready, 3 lock mismatch. A test also exits 3 if `PYTHONPATH`, `PYTHONSTARTUP` or `PYTHONHOME` is set, or a `__pycache__` folder is under `e2e/`.
 - Evidence goes to `e2e/runs/<UTC>-<name>/` (git-ignored).
-- `loop/checks/*.py` are not locked. Run them with `docker compose run --rm -v "$PWD/loop/checks:/checks:ro" e2e /checks/<x>.py`.
+- `scripts/*.py` (`end_state.py`, `live_check.py`) are not locked. Run them with `docker compose run --rm -v "$PWD/scripts:/checks:ro" e2e /checks/<x>.py`.
 
 ## Locked tests
 
-`e2e/`, `agent/fixtures/` and `deploy/sim/` are locked by `e2e/LOCK.sha256` (44 files). Builders never edit them. Check with `shasum -a 256 -c e2e/LOCK.sha256`. Put disputes in `loop/TEST_DISPUTES.md`. `e2e/lib/scenarios.py` is the test oracle for the 7 kinds; a code scan fails if a kind id appears in `connector/` or `agent/prompt-*.md`.
+`e2e/`, `agent/fixtures/` and `deploy/sim/` are locked by `e2e/LOCK.sha256` (44 files). Do not edit them. Check with `shasum -a 256 -c e2e/LOCK.sha256` (CI runs it). What the lock really covers:
+- `strict_check`, `ask_check`, `runbook_check`, `scenarios_check`, `judge_check` and `deploy_check.sh` check the lock at start and exit 3. `demo_check`, `agent_check`, `happy_path` and `preflight` do not.
+- In `agent/fixtures/` only `replay-investigate.jsonl` and `replay-verify.jsonl` are listed. `replay-ask.jsonl` and `replay-runbook.jsonl` came later and are not locked.
+- One dispute is open: `docs/history/loop/TEST_DISPUTES.md` (A3 Loki window, hence the 7-minute spacing of `e2e-ask`).
+
+`e2e/lib/scenarios.py` is the test oracle for the 7 kinds. No kind id may appear in `connector/` or `agent/prompt-*.md`; `tests/test_consistency.py` checks this, and that the fix lists in demo, connector, schema, prompt and oracle agree.
 
 ## Architecture
 
@@ -75,7 +87,8 @@ Change all of these:
 - `connector/app/messages.py`: `FIX_ACTIONS`.
 - `agent/schema-investigate.json`: the `fix.action` enum and the component enums. `agent/prompt-investigate.md`: the action list.
 - `kb/`: service card, runbook, incident notes (front matter `runbook: <id>`).
-- The test oracle `e2e/lib/scenarios.py` is locked, so a new kind also needs a test change through the night-plan process.
+- The test oracle `e2e/lib/scenarios.py` is locked, so a new kind also needs a change there and a new lock.
+- Run `make test`: `tests/test_consistency.py` names the list that is out of step.
 
 ## State
 
@@ -99,5 +112,4 @@ Change all of these:
 - Do not set `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB` in the agent. It needs bubblewrap, and `claude` does not start.
 - Any non-bot user in the workspace can click Approve.
 - Other projects' containers run on this Docker (`otel-*`, `*__env-main-1`). Do not touch them.
-- `.claude/worktrees/` holds old builder worktrees on detached HEADs.
 - In Claude Code's Bash tool, `grep` skips git-ignored files. Use `command grep`.

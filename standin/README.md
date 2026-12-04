@@ -1,8 +1,8 @@
 # standin: stand-in incident tool
 
-Status: written, **not run**. No Slack call and no container start was made yet.
+Status: runs. Setup and commands: `README.md` and `CLAUDE.md` at the repo root.
 
-It plays the incident tool. Grafana sends its webhook here. For each firing alert it opens a new public Slack channel `inc-<mmdd>-<hhmmss>-<alert>` (for the demo: `inc-1128-213000-stale-prices`), posts the alert (block_id `incident_alert`) and sets the topic `Status: investigating`. When Grafana sends "resolved", it posts `Alert resolved` (block_id `incident_resolved`) and sets the topic `Status: resolved`.
+It plays the incident tool. Grafana sends its webhook here. For each firing alert it opens a new public Slack channel `{INCIDENT_CHANNEL_PREFIX}{NNNN}-{alertname in lower case, letters and digits}` (for example `inc-0042-staleprices`), posts the alert (block_id `incident_alert`) and sets the topic `Status: investigating`. When Grafana sends "resolved", it posts `Alert resolved` (block_id `incident_resolved`) and sets the topic `Status: resolved`.
 
 Slack token: `STANDIN_SLACK_BOT_TOKEN` (app "Incident Tool (stand-in)"). At start it calls `auth.test` and stops if the workspace URL is not `<SLACK_TEAM_DOMAIN>.slack.com`.
 

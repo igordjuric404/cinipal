@@ -1,0 +1,80 @@
+"""The same incident kinds and fixes are written down in several places. These tests fail
+when one of them drifts, so adding a kind or a fix cannot silently miss a file.
+
+  demo/app/faults.py            KINDS, FIXES, HEALS       (what the demo can break and heal)
+  connector/app/messages.py     FIX_ACTIONS               (what an Approve click may call)
+  agent/schema-investigate.json fix.action + components   (what the model may answer)
+  agent/prompt-investigate.md   the action list           (what the model is told)
+  e2e/lib/scenarios.py          the test oracle           (what the e2e tests expect)
+"""
+import json
+
+import faults
+from app import messages as M
+from conftest import ROOT, load_oracle
+
+ORACLE = load_oracle()
+SCHEMA = json.loads((ROOT / "agent" / "schema-investigate.json").read_text())
+PROMPT = (ROOT / "agent" / "prompt-investigate.md").read_text()
+# Actions the model may pick that on purpose never get Approve buttons (a person decides).
+NO_BUTTON_ACTIONS = {"none", "restart_service"}
+
+
+def schema_enum(*path):
+    node = SCHEMA
+    for key in path:
+        node = node[key]
+    return node["enum"]
+
+
+def test_connector_fix_table_matches_demo_fix_endpoints():
+    assert {spec["path"] for spec in M.FIX_ACTIONS.values()} == set(faults.FIXES)
+    for action, spec in M.FIX_ACTIONS.items():
+        assert spec["path"] == action.replace("_", "-")
+        assert spec["param"] == faults.FIXES[spec["path"]], action
+
+
+def test_param_rule_is_the_same_in_connector_and_demo():
+    assert M.PARAM_RE.pattern == faults.PARAM_RE.pattern
+
+
+def test_schema_actions_match_fix_table():
+    actions = set(schema_enum("properties", "fix", "properties", "action"))
+    assert actions - NO_BUTTON_ACTIONS == set(M.FIX_ACTIONS)
+
+
+def test_prompt_lists_every_schema_action():
+    for action in schema_enum("properties", "fix", "properties", "action"):
+        assert f"`{action}`" in PROMPT, action
+
+
+def test_schema_component_lists_are_identical():
+    a = schema_enum("properties", "root_cause", "properties", "component")
+    b = schema_enum("properties", "root_cause", "properties", "trigger_component")
+    c = schema_enum("properties", "ruled_out", "items", "properties", "component")
+    assert a == b == c
+
+
+def test_oracle_matches_demo_kinds_and_fixes():
+    assert set(ORACLE.KINDS) == set(faults.KINDS)
+    for kind, k in ORACLE.KINDS.items():
+        assert k.param == faults.KINDS[kind], kind
+    assert ORACLE.ACTIONS == {a: s["path"] for a, s in M.FIX_ACTIONS.items()}
+    assert ORACLE.ACTION_PARAM == {a: s["param"] for a, s in M.FIX_ACTIONS.items()}
+    assert set(faults.HEALS.values()) == {k.kind for k in ORACLE.KINDS.values() if k.fix_action}
+
+
+def test_oracle_components_are_allowed_by_the_schema():
+    allowed = set(schema_enum("properties", "root_cause", "properties", "component"))
+    assert set(ORACLE.COMPONENTS) <= allowed
+
+
+def test_no_kind_id_in_connector_or_agent_prompts():
+    """The rule from e2e/lib/scenarios.py: the connector and the prompts must not know the
+    incident kinds, or the agent could be steered to the expected answer."""
+    kind_ids = set(ORACLE.KINDS) | set(faults.ALIASES)
+    files = [p for p in (ROOT / "connector").rglob("*") if p.is_file() and "__pycache__" not in p.parts]
+    files += sorted((ROOT / "agent").glob("prompt-*.md"))
+    hits = [f"{p.relative_to(ROOT)}: {kind}" for p in files
+            for kind in kind_ids if kind in p.read_text(errors="replace")]
+    assert hits == []
