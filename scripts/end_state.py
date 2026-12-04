@@ -1,6 +1,6 @@
 """Read-only end-state check (not a locked test): the pinned start message in #incidents and the demo faults.
 
-  docker compose run --rm -v "$PWD/loop/checks:/checks:ro" e2e /checks/end_state.py
+  docker compose run --rm -v "$PWD/scripts:/checks:ro" e2e /checks/end_state.py
 
 Slack is read with the stand-in's token, after the domain guard (locked helpers in /app/e2e/lib).
 """

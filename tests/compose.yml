@@ -1,0 +1,24 @@
+# Included by the root docker-compose.yml. Used by `make test` and `make lint`.
+# Needs no .env, no Slack and no Claude token. Only the code folders are mounted (read-only), never .env.
+services:
+  unit:
+    build:
+      context: ..
+      dockerfile: tests/Dockerfile
+    image: nucipal-unit:latest
+    profiles: ["test"]
+    network_mode: none
+    working_dir: /repo
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+    volumes:
+      - ../pyproject.toml:/repo/pyproject.toml:ro
+      - ../tests:/repo/tests:ro
+      - ../connector:/repo/connector:ro
+      - ../demo:/repo/demo:ro
+      - ../standin:/repo/standin:ro
+      - ../agent:/repo/agent:ro
+      - ../e2e:/repo/e2e:ro
+      - ../deploy:/repo/deploy:ro
+      - ../scripts:/repo/scripts:ro
+    command: ["python", "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests"]

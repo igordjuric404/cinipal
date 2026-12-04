@@ -1,0 +1,45 @@
+# Knowledge base (`kb/`)
+
+`kb/` is what the agent reads (read-only) and what a saved runbook draft writes. It is the
+seed: at each start the connector copies missing files into the Docker volume `nucipal-kb`
+and refreshes files nobody edited (`.seed-hashes.json` in the volume). A file someone edited
+in the volume is never overwritten. Edits in `kb/` reach the volume at the next connector
+restart; no image rebuild is needed.
+
+## Folders
+
+| Folder | One file per | Name |
+|---|---|---|
+| `services/` | service: what it does, its components, its fix actions and their parameter | `<service>.md` |
+| `runbooks/` | known problem: alert, known pattern, steps, the fix action | `<runbook id>.md` |
+| `runbooks/history/` | old version of a runbook (created at runtime when a draft is saved) | `<id>-<UTC time>.md` |
+| `incidents/` | past incident | `<YYYY-MM-DD>-<runbook id>[-<channel>].md` |
+
+A runbook id is lower case letters, digits and hyphens, at most 48 characters
+(`connector/app/kb.py`, `clean_id`).
+
+## Front matter
+
+Only incident notes need front matter. It links the note to its runbook:
+
+```markdown
+---
+runbook: db-pool
+---
+# Incident note: ...
+```
+
+"Seen before" in Slack is counted by code, not by the model: the number of files in
+`incidents/` whose front matter says `runbook: <id>` (`kb.count_notes`). A note without
+this line is not counted.
+Runbooks and service cards have no front matter.
+
+## Rules
+
+- The connector and the agent prompts must not name the 7 test incident kinds
+  (`tests/test_consistency.py`). The KB may describe the problems in its own words.
+- A fix action named in a service card must exist in `connector/app/messages.py` `FIX_ACTIONS`,
+  or the proposal gets no Approve button.
+
+This page lives in `docs/`, not in `kb/`: the connector copies every file of `kb/` into the
+volume, so a README there would become part of what the agent reads.

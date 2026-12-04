@@ -3,7 +3,7 @@
 Run in the e2e image, with the stack up and the test hook on:
   AGENT_MODE=real E2E_TEST_HOOKS=1 STANDIN_INVITE_HUMAN=0 JUDGE_COOLDOWN_S=20 docker compose up -d --wait
   AGENT_MODE=real E2E_TEST_HOOKS=1 STANDIN_INVITE_HUMAN=0 JUDGE_COOLDOWN_S=20 \
-    docker compose run --rm -v "$PWD/loop/checks:/checks:ro" e2e /checks/live_check.py [--part a|b|ab]
+    docker compose run --rm -v "$PWD/scripts:/checks:ro" e2e /checks/live_check.py [--part a|b|ab]
 
 Part A: for each kind with a parameter fix, start the fault with an EMPTY body (the demo
 picks its own value), read the value from GET /admin/state, wait for the bot's root cause

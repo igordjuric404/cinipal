@@ -1,0 +1,20 @@
+# Tool settings only. This is not a Python package; each service has its own requirements.txt.
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 120
+extend-exclude = ["e2e/runs", ".deploy-sim", "dist"]
+
+[tool.ruff.lint]
+# Ruff's default rules: syntax errors, undefined names, unused imports and variables.
+select = ["E4", "E7", "E9", "F"]
+
+[tool.ruff.lint.per-file-ignores]
+# Baseline of 4 old findings, in app code and locked tests that this setup does not change.
+# Remove a line when its file is fixed; any new finding fails `make lint`.
+"connector/app/agent.py" = ["E741"]
+"e2e/scenarios_check.py" = ["F841"]
+"standin/app.py" = ["F541"]
