@@ -44,8 +44,11 @@ logs:
 	$(DC) logs --tail=100
 
 # A random fake incident, or one kind: make incident SCENARIO=db-pool-exhausted
+# The random pick skips supplier-outage: it has no fix, so it shows no Approve button.
+# Use SCENARIO=supplier-outage (or SCENARIO=random for all 7 kinds) to show it.
+FIXABLE_KINDS := stale-price-import supplier-rate-limit db-pool-exhausted bad-feature-flag queue-consumer-stuck webhook-key-rotated
 incident:
-	curl -fsS -X POST -H 'Content-Type: application/json' -d '{}' http://localhost:8080/admin/fault/$(or $(SCENARIO),random) && echo
+	curl -fsS -X POST -H 'Content-Type: application/json' -d '{}' http://localhost:8080/admin/fault/$(or $(SCENARIO),$(shell printf '%s\n' $(FIXABLE_KINDS) | awk 'BEGIN{srand()} {a[NR]=$$0} END{print a[int(rand()*NR)+1]}')) && echo
 
 reset:
 	curl -fsS -X POST http://localhost:8080/admin/reset && echo
