@@ -22,4 +22,5 @@ services:
       - ../deploy:/repo/deploy:ro
       - ../scripts:/repo/scripts:ro
       - ../docs/plan:/repo/docs/plan:ro
+      - ../.claude:/repo/.claude:ro
     command: ["python", "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests"]

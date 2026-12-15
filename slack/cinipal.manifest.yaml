@@ -1,60 +1,60 @@
-display_information:
-  name: Cinipal
-  description: AI on-call engineer. It investigates read-only and asks before it writes.
-  background_color: "#1d1c1d"
-features:
-  app_home:
-    home_tab_enabled: false
-    messages_tab_enabled: true
-    messages_tab_read_only_enabled: false
-  bot_user:
-    display_name: cinipal
-    always_online: true
-  slash_commands:
-    - command: /cinipal
-      description: Ask Cinipal, start an investigation, or change how it behaves in this channel
-      usage_hint: "rca | ask <question> | quiet | proactive | status | help"
-      should_escape: false
-oauth_config:
-  scopes:
-    bot:
-      - app_mentions:read
-      - channels:read
-      - channels:join
-      - channels:history
-      - channels:write.topic
-      - groups:read
-      - groups:history
-      - im:read
-      - im:history
-      - im:write
-      - mpim:read
-      - mpim:history
-      - chat:write
-      - chat:write.public
-      - commands
-      - reactions:write
-      - reactions:read
-      - pins:write
-      - pins:read
-      - files:write
-      - files:read
-      - links:read
-      - links:write
-      - users:read
-      - users:read.email
-settings:
-  event_subscriptions:
-    bot_events:
-      - app_mention
-      - channel_created
-      - member_joined_channel
-      - message.channels
-      - message.groups
-      - message.im
-      - reaction_added
-  interactivity:
-    is_enabled: true
-  org_deploy_enabled: false
-  socket_mode_enabled: true
-  token_rotation_enabled: false
+  display_information:
+    name: Cinipal
+    description: AI on-call engineer. It investigates read-only and asks before it writes.
+    background_color: "#1d1c1d"
+  features:
+    app_home:
+      home_tab_enabled: false
+      messages_tab_enabled: true
+      messages_tab_read_only_enabled: false
+    bot_user:
+      display_name: cinipal
+      always_online: true
+    slash_commands:
+      - command: /cinipal
+        description: Ask Cinipal, start an investigation, or change how it behaves in this channel
+        usage_hint: "rca | ask <question> | quiet | proactive | status | help"
+        should_escape: false
+  oauth_config:
+    scopes:
+      bot:
+        - app_mentions:read
+        - channels:read
+        - channels:join
+        - channels:history
+        - channels:write.topic
+        - groups:read
+        - groups:history
+        - im:read
+        - im:history
+        - im:write
+        - mpim:read
+        - mpim:history
+        - chat:write
+        - chat:write.public
+        - commands
+        - reactions:write
+        - reactions:read
+        - pins:write
+        - pins:read
+        - files:write
+        - files:read
+        - links:read
+        - links:write
+        - users:read
+        - users:read.email
+  settings:
+    event_subscriptions:
+      bot_events:
+        - app_mention
+        - channel_created
+        - member_joined_channel
+        - message.channels
+        - message.groups
+        - message.im
+        - reaction_added
+    interactivity:
+      is_enabled: true
+    org_deploy_enabled: false
+    socket_mode_enabled: true
+    token_rotation_enabled: false

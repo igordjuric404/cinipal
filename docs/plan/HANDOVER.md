@@ -22,16 +22,16 @@ Resolve AI and Traversal, **without enterprise features** (decision D0). The res
 | Git identity | Set in the repo: `igordjuric404 <23137889+igordjuric404@users.noreply.github.com>`. `gh` active account: `igordjuric404`. |
 | Docker | Docker Desktop. Start it with `open -a Docker` when needed. About 115 GB free disk. |
 | Other projects on this Docker | `nucipal-core-dev-*`, `ophanix-*` containers and their volumes belong to other projects. Do not touch them. Old `nucipal_*` volumes from before the rename may exist; leave them. |
-| Host tools | `python3` (no pytest on the host: run tests with `make test`), `ruff`, `gh`, `cursor-agent` (Cursor CLI, not logged in; use `CURSOR_API_KEY`). |
-| Secrets | `.env` in the repo root (git-ignored, mode 600). Set: `SLACK_TEAM_DOMAIN=cinipal`, `AGENT_BACKEND=cursor`, `CINIPAL_KEK_FILE`. The owner adds `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN`, `STANDIN_SLACK_BOT_TOKEN`, `CURSOR_API_KEY`. Check `.env` at the start of every ticket: tokens may arrive during the night. Never print, log or commit a secret value; only check whether a key is set. |
+| Host tools | `python3` (no pytest on the host: run tests with `make test`), `ruff`, `gh`, `codex` 0.177.4 (logged in with ChatGPT; PATH needs `/Users/igodju/.local/opt/node-v24.16.0-darwin-arm64/bin`), `cursor-agent` (not logged in; use `CURSOR_API_KEY` once it exists). |
+| Secrets | `.env` in the repo root (git-ignored, mode 600). Set and checked on 2026-12-15 (auth.test ok, all manifest scopes granted, Socket Mode ok): `SLACK_TEAM_DOMAIN=cinipal`, `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN`, `STANDIN_SLACK_BOT_TOKEN`, `CINIPAL_KEK_FILE`, `AGENT_BACKEND=codex`. Missing: `CURSOR_API_KEY` (owner's billing issue); switch `AGENT_BACKEND` to `cursor` when it appears. Check `.env` at the start of every ticket: tokens may arrive during the night. Never print, log or commit a secret value; only check whether a key is set. |
 | Key-encryption key | `~/.config/cinipal/kek` (32 random bytes, base64, mode 600). `.env` holds only its path. Mount it into the control-plane service as a Docker secret (`secrets:` in compose, file from `${CINIPAL_KEK_FILE}`), read it from `/run/secrets/...`. Never copy it into the repo or an image. |
 | Slack | Workspace `cinipal.slack.com`. Apps are created by the owner from `slack/cinipal.manifest.yaml` (full scope set for all P0/P1 tickets, `/cinipal` slash command, DMs) and `slack/incident-tool-standin.manifest.yaml`. Do not change the manifest scopes without writing it in the tracker's "Needs your attention" (a scope change needs the owner to reinstall). |
-| Model runtime | Cursor subscription. Until M13-07 is done, agent turns cannot run live; use `AGENT_MODE=replay` for anything that needs a turn. |
+| Model runtime | Benchmarks: Cursor subscription only (M13-07, waits for the key). Verification now: Codex (M13-08). Until M13-08 is done, agent turns cannot run live; use `AGENT_MODE=replay` for anything that needs a turn. |
 
 ## 3. The loop, per ticket
 
 Pick the next ticket: run `python3 -I scripts/plan.py --write` and take the first entry of "Ready to start" in
-`TRACKER.md` (P0 before P1, then build order). Suggested start: **M13-07** (Cursor backend), then M01-01 and the rest
+`TRACKER.md` (P0 before P1, then build order). Suggested start: **M13-08** (backend layer + Codex for verification), then M13-07 (Cursor, built against recorded streams until the key exists), then M01-01 and the rest
 of Phase 1, and **M09-15** (vendor mocks) before any M09 or M08 integration ticket.
 
 1. Set `status: in-progress` in the ticket file.
@@ -75,6 +75,11 @@ git worktrees, review each, and merge one at a time. Never two tickets that touc
 - No enterprise features. If a ticket drifts into teams, SSO, service accounts, BYOC, gateways or billing, cut it.
 - Third-party services: test against the mocks from M09-15 (built from official API specs) and local stand-ins
   (kind, OpenSearch, LocalStack, Tempo, Mimir). No real vendor accounts exist.
+- **Codex is verification-only.** Never run a benchmark, eval suite, `make gate` or a multi-scenario agent run on
+  Codex. Allowed: `make preflight`, `make e2e-agent`, one single-incident run. The repo hook
+  `.claude/hooks/no_codex_benchmark.py` blocks the rest, and M13-08 adds the same refusal in Cinipal's code.
+  Do not disable, edit around or bypass either guard. If a benchmark is needed and only Codex exists, skip it
+  and write it in the morning report.
 - Benchmarks (eval runs with real model calls) run on the Cursor subscription with composer and grok models.
   Run them rarely (after an M07 or M13 change, at most once an hour) and only on the hard subset of 20–30
   scenarios, never the whole suite.

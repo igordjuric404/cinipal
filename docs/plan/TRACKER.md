@@ -33,6 +33,7 @@ then run `make plan`. Tickets that wait on an open decision are not listed as re
 | D20 | **Repeat alerts**: skip, verify or re-run **As recommended:** Skip a repeat within 30 min when the runbook fix still applies; a second `/rca` returns the running investigation (owner delegated all decisions to the build agent) | 2026-12-15 |
 | D21 | **Legacy demo state at cut-over** (`events.jsonl`, drafts) **As recommended:** Import once with redaction, verify counts, move the raw file out of the app's data folder (owner delegated all decisions to the build agent) | 2026-12-15 |
 | D22 | **Demo and test seed data** without touching locked `e2e/` **As recommended:** Seed from env and an unlocked config; demo writes only in the demo or test profile (owner delegated all decisions to the build agent) | 2026-12-15 |
+| D23 | **Codex is verification-only**: `AGENT_BACKEND=codex` (ChatGPT subscription) may run `make preflight`, `make e2e-agent` and one single-incident run, never a benchmark or eval suite. Enforced by the repo hook `.claude/hooks/no_codex_benchmark.py` and by M13-08 in code. | 2026-12-15 |
 | D2 | **Model access**: agent turns run on the **Cursor CLI** (`AGENT_BACKEND=cursor`, `CURSOR_API_KEY`), models composer and grok; Claude Code stays as a second backend for later. Cost shown as tokens and turns. Benchmarks: hard subset of 20–30 scenarios, run rarely. | 2026-12-15 |
 | D5 | **Locked tests**: may change when a ticket needs it; `make lock` and a log line. First renewal: the Nucipal→Cinipal rename. | 2026-12-15 |
 | D6 | **Commits**: the build agent commits one ticket per commit on `main` of the `cinipal` repo after tests pass. | 2026-12-15 |
@@ -44,7 +45,7 @@ then run `make plan`. Tickets that wait on an open decision are not listed as re
 
 ## Board
 
-**164 live tickets in 18 epics** (10 dropped). Requirements done: 0 of 632. todo: 164 · in-progress: 0 · review: 0 · blocked: 0 · needs-attention: 0 · done: 0 · dropped: 10
+**165 live tickets in 18 epics** (10 dropped). Requirements done: 0 of 632. todo: 165 · in-progress: 0 · review: 0 · blocked: 0 · needs-attention: 0 · done: 0 · dropped: 10
 
 | Epic | Title | Phase | Status | Tickets | todo | in progress | review | blocked | attention | done |
 |---|---|---|---|---|---|---|---|---|---|---|
@@ -60,7 +61,7 @@ then run `make plan`. Tickets that wait on an open decision are not listed as re
 | [M10](tickets/M10-knowledge/EPIC.md) | Knowledge v2 | 2 | todo | 17 | 17 | 0 | 0 | 0 | 0 | 0 |
 | [M11](tickets/M11-surfaces/EPIC.md) | Surfaces: REST, SSE, MCP, Slack v2 | 2 | todo | 14 | 14 | 0 | 0 | 0 | 0 | 0 |
 | [M12](tickets/M12-metering-analytics/EPIC.md) | Metering, limits and analytics v1 | 2 | todo | 14 | 14 | 0 | 0 | 0 | 0 | 0 |
-| [M13](tickets/M13-evals-models/EPIC.md) | Evals and models | 2 | todo | 7 | 6 | 0 | 0 | 0 | 0 | 0 |
+| [M13](tickets/M13-evals-models/EPIC.md) | Evals and models | 2 | todo | 8 | 7 | 0 | 0 | 0 | 0 | 0 |
 | [M14](tickets/M14-world-model/EPIC.md) | World model | 3 | todo | 2 | 2 | 0 | 0 | 0 | 0 | 0 |
 | [M15](tickets/M15-workers-tasks/EPIC.md) | Workers, tasks, issues | 3 | todo | 5 | 4 | 0 | 0 | 0 | 0 | 0 |
 | [M17](tickets/M17-gateway-hardening/EPIC.md) | Deployment hardening | 3 | todo | 12 | 9 | 0 | 0 | 0 | 0 | 0 |
@@ -81,7 +82,7 @@ See "Needs your attention" above and [DECISIONS.md](DECISIONS.md).
 
 - [M01-01](tickets/M01-state-store/M01-01-postgres-state-store.md) P0 Postgres state store with org-scoped schema and step ledger
 - [M06-01](tickets/M06-audit-redaction/M06-01-audit-event-model.md) P0 Audit event model and append-only store
-- [M13-07](tickets/M13-evals-models/M13-07-cursor-agent-backend.md) P0 Cursor CLI agent backend (composer and grok models)
+- [M13-08](tickets/M13-evals-models/M13-08-codex-verify-backend.md) P0 Agent backend layer and Codex backend for verification only (enforced)
 - [M11-01](tickets/M11-surfaces/M11-01-rest-base-envelope.md) P1 REST base path, error envelope and Retry-After
 - [M15-02](tickets/M15-workers-tasks/M15-02-owner-and-admin-checks.md) P1 Session owner and admin checks
 - [M15-03](tickets/M15-workers-tasks/M15-03-posting-controls.md) P1 Incident posting controls - proactive switch, pinned summary, mentions always answered
@@ -303,7 +304,8 @@ See "Needs your attention" above and [DECISIONS.md](DECISIONS.md).
 | [M13-04](tickets/M13-evals-models/M13-04-change-gate.md) | Change gate on quality, cost and latency | P1 | M | todo | M13-03, M12-03 | 5 |
 | [M13-05](tickets/M13-evals-models/M13-05-self-assessment-repeat-link.md) | Post-incident self-assessment and repeat-work link | P1 | M | todo | M13-02 | 3 |
 | [M13-06](tickets/M13-evals-models/M13-06-postmortem-template-skill.md) | Postmortem template skill with suggested alerts and tests | P1 | S | todo | M10-06 | 2 |
-| [M13-07](tickets/M13-evals-models/M13-07-cursor-agent-backend.md) | Cursor CLI agent backend (composer and grok models) | P0 | M | todo | — | 0 |
+| [M13-07](tickets/M13-evals-models/M13-07-cursor-agent-backend.md) | Cursor CLI agent backend (composer and grok models) | P0 | M | todo | M13-08 | 0 |
+| [M13-08](tickets/M13-evals-models/M13-08-codex-verify-backend.md) | Agent backend layer and Codex backend for verification only (enforced) | P0 | M | todo | — | 0 |
 
 ### M14 World model
 
@@ -370,3 +372,4 @@ Newest last. One line per change: date, who, what. Never delete lines.
 | 2026-12-15 | Claude | Review page generator added (`scripts/plan_review.py`); built to `.artifact-drafts/plan-review.html` (git-ignored). Publishing as a Wonderful artifact failed: the Artifacts service returned HTTP 404 for every call. |
 | 2026-12-15 | Claude | Repo moved to `cinipal` and the product renamed Nucipal → Cinipal everywhere (1 135 mentions, 4 files); e2e lock renewed (46 files). D2, D5, D6, D8, D17 decided by the owner. |
 | 2026-12-15 | Claude | All remaining decisions accepted as recommended (owner delegated them). GitHub repo `igordjuric404/cinipal` (private) created; KEK file generated. |
+| 2026-12-15 | Claude | Slack tokens checked (both bots ok in cinipal.slack.com, all scopes granted, Socket Mode ok). Codex CLI reinstalled (0.177.4, ChatGPT login); one smoke call ok. D23 Codex verification-only, hook + tests added; ticket M13-08 added. `.env` backend set to codex until the Cursor key exists. |

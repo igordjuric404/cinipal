@@ -126,3 +126,6 @@ TRACKER.md, tickets).
 - Use only synthetic data and the test Slack workspace. Do not touch other projects' containers on this Docker.
 - Agent turns and benchmarks run on the Cursor subscription (`AGENT_BACKEND=cursor`). Run benchmarks rarely and
   only on the hard subset (20 to 30 scenarios), never the whole suite.
+- **Codex (`AGENT_BACKEND=codex`, the ChatGPT subscription) is verification-only: never run a benchmark, an eval
+  suite, `make gate` or a multi-scenario agent run on it.** Allowed: `make preflight`, `make e2e-agent`, one
+  single-incident run. The repo hook `.claude/hooks/no_codex_benchmark.py` blocks the rest; do not disable it.

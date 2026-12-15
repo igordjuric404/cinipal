@@ -5,7 +5,7 @@ epic: M13
 priority: P0
 status: todo
 size: M
-depends_on: []
+depends_on: [M13-08]
 reqs: []
 ---
 
@@ -31,8 +31,7 @@ backend. Owner decision D2 (2026-12-15).
 
 - `agent/Dockerfile`: install the Cursor CLI next to Claude Code (official install script, version pinned by an
   `ARG CURSOR_CLI_VERSION`); both binaries on `PATH`. Image stays non-root.
-- `agent/bin/cinipal-agent`: split into `run_claude` (today's code) and `run_cursor`, picked by `AGENT_BACKEND`
-  (default `cursor` when `CURSOR_API_KEY` is set, else `claude`). `run_cursor` calls
+- Add `run_cursor` to the backend layer from M13-08 (`AGENT_BACKEND=cursor`). `run_cursor` calls
   `cursor-agent -p --output-format stream-json --model "$AGENT_MODEL" --workspace /kb [--resume <session>]`
   with the turn prompt and input on stdin or as the prompt argument.
 - Read-only, defence in depth (the CLI's own rules are not trusted alone):
@@ -85,6 +84,8 @@ backend. Owner decision D2 (2026-12-15).
 | — | Owner decision D2: agent turns run on the Cursor subscription; Claude Code kept as a backend. | — |
 
 ## Notes
+
+- Waits for the owner's Cursor key (billing issue on 2026-12-15). Build it against recorded streams; verify live once the key is in `.env`.
 
 - Claude Code cannot use a Cursor token; the two backends need their own credentials.
 - Benchmarks (M13-02 to M13-04) run the hard subset of 20–30 scenarios with `composer` and `grok` models, rarely.
