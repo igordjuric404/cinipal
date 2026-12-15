@@ -1,5 +1,5 @@
 """The repo hook .claude/hooks/no_codex_benchmark.py blocks benchmarks and eval runs on the Codex backend
-(owner rule, 2026-12-15) and lets single verification runs through."""
+(owner rule, 2026-12-15), forces the Luna model on every Codex run, and lets single verification runs through."""
 import importlib.util
 import json
 import subprocess
@@ -19,7 +19,12 @@ SPEC.loader.exec_module(hook)
     "AGENT_BACKEND=codex make e2e-scenarios PHASE=agent",
     "AGENT_BACKEND=codex make gate",
     "codex exec 'run the benchmark'",
-    "for i in $(seq 1 20); do codex exec --json 'x'; done",
+    "for i in $(seq 1 20); do codex exec -m gpt-6-luna --json 'x'; done",
+    "codex exec 'Return ok'",
+    "codex exec -m gpt-6.2-sol 'Return ok'",
+    "codex exec --model gpt-6.1-terra 'x'",
+    "codex exec -m gpt-6-luna -c model=gpt-6.2-sol 'x'",
+    "AGENT_BACKEND=codex AGENT_MODEL=gpt-6.2-sol make e2e-agent",
     "AGENT_BACKEND=codex python scripts/run_eval.py --subset hard",
 ])
 def test_blocks_codex_benchmarks(cmd, tmp_path):
@@ -28,7 +33,9 @@ def test_blocks_codex_benchmarks(cmd, tmp_path):
 
 @pytest.mark.parametrize("cmd", [
     "AGENT_BACKEND=codex make e2e-agent",
-    "codex exec --ephemeral -s read-only 'Return ok'",
+    "codex exec --ephemeral -s read-only -m gpt-6-luna 'Return ok'",
+    "codex login status",
+    "codex --version",
     "AGENT_BACKEND=cursor make eval SUBSET=hard",
     "make test",
     "make e2e-scenarios-hermetic",

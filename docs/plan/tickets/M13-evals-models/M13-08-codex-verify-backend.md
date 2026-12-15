@@ -13,13 +13,15 @@ reqs: []
 
 Split the agent entry script into pluggable backends (`claude`, `codex`, `cursor`) and add the **Codex CLI**
 backend (ChatGPT subscription) so model calls can be verified tonight, while the Cursor key is not available.
-Codex is for **verification only**: it must be impossible to run a benchmark or an eval suite on it. Owner rule,
-2026-12-15.
+Codex is for **verification only**: it must be impossible to run a benchmark or an eval suite on it. Codex always
+runs the model **`gpt-6-luna`** (Luna). Owner rules, 2026-12-15.
 
 ## Current state
 
 - `agent/bin/cinipal-agent` runs only `claude -p` (stream-json, deny rules, `cinipal_result` line).
-- Host: `codex-cli 0.177.4`, logged in with ChatGPT (`codex login status`), auth in `~/.codex/auth.json`.
+- Host: `codex-cli 0.177.4`, logged in with ChatGPT; the account's models include `gpt-6-luna` (checked: a smoke
+  call with `-m gpt-6-luna` returned valid JSON, about 15k tokens). The host's global default is `gpt-6.2-sol`, so
+  always pass `-m` (`codex login status`), auth in `~/.codex/auth.json`.
   `codex exec` supports `--json` (JSONL events), `--output-schema <file>` (validated final JSON),
   `-o/--output-last-message <file>`, `-s/--sandbox read-only`, `-m/--model`, `--ephemeral`,
   `--skip-git-repo-check`, `-C/--cd`. A smoke call with a schema returned valid JSON (about 16.7k tokens even for
@@ -32,8 +34,10 @@ Codex is for **verification only**: it must be impossible to run a benchmark or 
 - **Backend layer** in `agent/bin/cinipal-agent`: `AGENT_BACKEND=claude|codex|cursor`, one function per backend,
   one shared `finish()` that prints the same `cinipal_result` line (add `backend`, `model`). `flow.py` and the
   replay mode do not change.
-- **Codex backend**: install `@openai/codex` (pinned) in `agent/Dockerfile`. Run
-  `codex exec --json --ephemeral --skip-git-repo-check -s read-only -C /kb --output-schema /opt/cinipal/schema-<turn>.json -o /tmp/out.json`
+- **Codex backend**: install `@openai/codex` (pinned) in `agent/Dockerfile`. The model is fixed in code to
+  `gpt-6-luna` (constant `CODEX_MODEL` in the entry script); `AGENT_MODEL` is ignored for Codex and a different
+  value is logged as ignored. Run
+  `codex exec -m gpt-6-luna --json --ephemeral --skip-git-repo-check -s read-only -C /kb --output-schema /opt/cinipal/schema-<turn>.json -o /tmp/out.json`
   with the prompt and input. The helpers `cinipal-logs` / `cinipal-metrics` must be callable in the read-only
   sandbox; check it, and if the sandbox blocks network, expose them through an MCP server config for Codex
   instead. Session resume for verify/ask/runbook: `codex exec resume <session id>` if the CLI supports it,
@@ -58,7 +62,8 @@ Codex is for **verification only**: it must be impossible to run a benchmark or 
 
 ## Acceptance criteria
 
-- [ ] `AGENT_BACKEND=codex make e2e-agent` produces a schema-valid investigate result.
+- [ ] `AGENT_BACKEND=codex make e2e-agent` produces a schema-valid investigate result, and the result line says `model: gpt-6-luna`.
+- [ ] Every Codex run uses `gpt-6-luna` whatever `AGENT_MODEL` or `~/.codex/config.toml` say (unit test of the built command line).
 - [ ] `verify` and `ask` work on Codex (resume, or input carry-over, documented).
 - [ ] The agent stays read-only on Codex: a write attempt fails (live check in `scripts/agent_readonly_check.py`).
 - [ ] `assert_eval_allowed("codex")` exits 3; a unit test proves there is no override path (env, flag, config).

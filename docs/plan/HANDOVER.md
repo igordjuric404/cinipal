@@ -75,6 +75,8 @@ git worktrees, review each, and merge one at a time. Never two tickets that touc
 - No enterprise features. If a ticket drifts into teams, SSO, service accounts, BYOC, gateways or billing, cut it.
 - Third-party services: test against the mocks from M09-15 (built from official API specs) and local stand-ins
   (kind, OpenSearch, LocalStack, Tempo, Mimir). No real vendor accounts exist.
+- **Codex always runs `gpt-6-luna`.** Pass `-m gpt-6-luna` on every `codex exec` or `codex resume`; the global
+  default model is different. The repo hook blocks any other model.
 - **Codex is verification-only.** Never run a benchmark, eval suite, `make gate` or a multi-scenario agent run on
   Codex. Allowed: `make preflight`, `make e2e-agent`, one single-incident run. The repo hook
   `.claude/hooks/no_codex_benchmark.py` blocks the rest, and M13-08 adds the same refusal in Cinipal's code.
