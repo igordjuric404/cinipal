@@ -11,20 +11,6 @@ then run `make plan`. Tickets that wait on an open decision are not listed as re
 
 | # | Decision | Recommended | Waits |
 |---|---|---|---|
-| D3 | **Front end and control-plane home**: one `control/` FastAPI service serving the React + Vite app on 127.0.0.1:3100? | Yes, one service | M04-01, M05-01 |
-| D4 | **Job execution**: Postgres queue or Temporal? | Postgres queue; parallel tests get their own lane | M01-02/03/04, M07-02 |
-| D7 | **Service layout**: one new `control/` service; credentials injected in-process (no separate gateway, D0); MCP client owned by M02/M09? | As stated | M02-04, M09-08, M11-01, M11-11, M17 |
-| D9 | **Who may act**: approve, stop, follow up, share; what unlinked Slack users may do | Spec as written: requester may approve if rules pass; unknown Slack users refused; unconfirmed may ask, not approve | M03-11/12, M04-06, M07-09, M10-03, M11-06/07, M12-02, M15-02 |
-| D11 | **Retention and audit content** | Raw evidence 24 h after close; audit and action history 30 days; audit stores references and hashes; history Admin-only | M01-05, M03-13/14, M04-09/11/13, M06-04/05/07, M14-01, M17-08 |
-| D12 | **API conventions**: base paths, errors, pagination, owner of the Knowledge Files API | `/api/v1`; 400/404/409 rules; cursor pages of 1–1000; M11 owns the Knowledge Files routes | M06-08, M10-06, M11-01/04/09/13/14 |
-| D13 | **Naming**: product names from the spec in UI, API, files | UI says Cinipal, `@Cinipal /rca`, `CINIPAL.md`; API keeps spec field names for parity | M05-03, M10, M11-03 |
-| D15 | **Incident close signal and feedback capture** | Closed on Resolve click, judge resolve or archive; feedback by buttons first, one vote per person | M04-11, M07-10, M10-11/13, M14-01 |
-| D16 | **Caps and budgets**: owner and behaviour at a cap | M02 owns the counter, M12 adds cost and member limits; running work never stopped; judge cap unchanged | M02-11, M10-12, M12-04…08, M12-14 |
-| D18 | **Fail-safe defaults**: empty allow lists; retry after an unknown write outcome | Empty list = deny (explicit allow-all flag); unknown write is never retried | M03-08, M09-07, M12-01, M17-07 |
-| D19 | **Credentials**: secret store, key-encryption key source, GitHub auth model | M02 encrypted store, KEK from a file with a KMS adapter later; tokens stay in `.env`; GitHub fine-grained token per connection, write token 8 h. **Security choice: needs your sign-off.** | M02-02, M03-15, M09-01/04, M14-02, M17-01 |
-| D20 | **Repeat alerts**: skip, verify or re-run | Skip a repeat within 30 min when the runbook fix still applies; a second `/rca` returns the running investigation | M08-07, M11-07, M13-05 |
-| D21 | **Legacy demo state at cut-over** (`events.jsonl`, drafts) | Import once with redaction, verify counts, move the raw file out of the app's data folder | M01-01, M06-02, M10-01 |
-| D22 | **Demo and test seed data** without touching locked `e2e/` | Seed from env and an unlocked config; demo writes only in the demo or test profile | M02-06, M02-09, M12-02 |
 
 ## Decided
 
@@ -33,6 +19,20 @@ then run `make plan`. Tickets that wait on an open decision are not listed as re
 | D0 | **No enterprise features.** Self-hosted, one company. 53 P1 requirements excluded, 10 tickets dropped, M19 not built; see PLAN.md §1 and scope.csv. | 2026-12-15 |
 | D1 | **Tenancy**: self-hosted single tenant; no SaaS multi-tenancy (follows D0). `org_id` stays on rows, it costs nothing. | 2026-12-15 |
 | D10 | **Roles**: two roles, Admin and Member (follows D0: no Read-only or Setup-only roles). Role read at call time. | 2026-12-15 |
+| D3 | **Front end and control-plane home**: one `control/` FastAPI service serving the React + Vite app on 127.0.0.1:3100? **As recommended:** Yes, one service (owner delegated all decisions to the build agent) | 2026-12-15 |
+| D4 | **Job execution**: Postgres queue or Temporal? **As recommended:** Postgres queue; parallel tests get their own lane (owner delegated all decisions to the build agent) | 2026-12-15 |
+| D7 | **Service layout**: one new `control/` service; credentials injected in-process (no separate gateway, D0); MCP client owned by M02/M09? **As recommended:** As stated (owner delegated all decisions to the build agent) | 2026-12-15 |
+| D9 | **Who may act**: approve, stop, follow up, share; what unlinked Slack users may do **As recommended:** Spec as written: requester may approve if rules pass; unknown Slack users refused; unconfirmed may ask, not approve (owner delegated all decisions to the build agent) | 2026-12-15 |
+| D11 | **Retention and audit content** **As recommended:** Raw evidence 24 h after close; audit and action history 30 days; audit stores references and hashes; history Admin-only (owner delegated all decisions to the build agent) | 2026-12-15 |
+| D12 | **API conventions**: base paths, errors, pagination, owner of the Knowledge Files API **As recommended:** `/api/v1`; 400/404/409 rules; cursor pages of 1–1000; M11 owns the Knowledge Files routes (owner delegated all decisions to the build agent) | 2026-12-15 |
+| D13 | **Naming**: product names from the spec in UI, API, files **As recommended:** UI says Cinipal, `@Cinipal /rca`, `CINIPAL.md`; API keeps spec field names for parity (owner delegated all decisions to the build agent) | 2026-12-15 |
+| D15 | **Incident close signal and feedback capture** **As recommended:** Closed on Resolve click, judge resolve or archive; feedback by buttons first, one vote per person (owner delegated all decisions to the build agent) | 2026-12-15 |
+| D16 | **Caps and budgets**: owner and behaviour at a cap **As recommended:** M02 owns the counter, M12 adds cost and member limits; running work never stopped; judge cap unchanged (owner delegated all decisions to the build agent) | 2026-12-15 |
+| D18 | **Fail-safe defaults**: empty allow lists; retry after an unknown write outcome **As recommended:** Empty list = deny (explicit allow-all flag); unknown write is never retried (owner delegated all decisions to the build agent) | 2026-12-15 |
+| D19 | **Credentials**: secret store, key-encryption key source, GitHub auth model **As recommended:** M02 encrypted store, KEK from a file with a KMS adapter later; tokens stay in `.env`; GitHub fine-grained token per connection, write token 8 h. **Security choice: needs your sign-off.** Key file generated at `~/.config/cinipal/kek` (mode 600), path in `.env` as `CINIPAL_KEK_FILE`. (owner delegated all decisions to the build agent) | 2026-12-15 |
+| D20 | **Repeat alerts**: skip, verify or re-run **As recommended:** Skip a repeat within 30 min when the runbook fix still applies; a second `/rca` returns the running investigation (owner delegated all decisions to the build agent) | 2026-12-15 |
+| D21 | **Legacy demo state at cut-over** (`events.jsonl`, drafts) **As recommended:** Import once with redaction, verify counts, move the raw file out of the app's data folder (owner delegated all decisions to the build agent) | 2026-12-15 |
+| D22 | **Demo and test seed data** without touching locked `e2e/` **As recommended:** Seed from env and an unlocked config; demo writes only in the demo or test profile (owner delegated all decisions to the build agent) | 2026-12-15 |
 | D2 | **Model access**: agent turns run on the **Cursor CLI** (`AGENT_BACKEND=cursor`, `CURSOR_API_KEY`), models composer and grok; Claude Code stays as a second backend for later. Cost shown as tokens and turns. Benchmarks: hard subset of 20–30 scenarios, run rarely. | 2026-12-15 |
 | D5 | **Locked tests**: may change when a ticket needs it; `make lock` and a log line. First renewal: the Nucipal→Cinipal rename. | 2026-12-15 |
 | D6 | **Commits**: the build agent commits one ticket per commit on `main` of the `cinipal` repo after tests pass. | 2026-12-15 |
@@ -71,31 +71,21 @@ then run `make plan`. Tickets that wait on an open decision are not listed as re
 
 - none
 
-### Open decisions and the tickets waiting on them (14 decisions)
+### Open decisions and the tickets waiting on them (0 decisions)
 
 See "Needs your attention" above and [DECISIONS.md](DECISIONS.md).
 
-- **D3**: M04-01, M05-01
-- **D4**: M01-02, M07-02
-- **D7**: M02-04, M09-08, M11-01, M11-11, M17-04
-- **D9**: M03-11, M03-12, M04-06, M07-09, M10-03, M11-06, M11-07, M12-02, M15-02
-- **D11**: M01-05, M03-13, M03-14, M04-09, M04-11, M04-13, M06-04, M06-05, M06-07, M14-01
-- **D12**: M06-08, M10-06, M11-01, M11-04, M11-09, M11-13, M11-14
-- **D13**: M05-03, M11-03
-- **D15**: M04-11, M07-10, M10-11, M10-13, M14-01
-- **D16**: M02-11, M10-12, M12-04, M12-05, M12-06, M12-07, M12-08
-- **D18**: M03-08, M09-07, M12-01
-- **D19**: M02-02, M03-15, M09-01, M09-04, M14-02, M17-01
-- **D20**: M08-07, M11-07, M13-05
-- **D21**: M06-02, M10-01
-- **D22**: M02-06, M02-09, M12-02
+- none
 
-### Ready to start (5: todo, every dependency done)
+### Ready to start (8: todo, every dependency done)
 
 - [M01-01](tickets/M01-state-store/M01-01-postgres-state-store.md) P0 Postgres state store with org-scoped schema and step ledger
 - [M06-01](tickets/M06-audit-redaction/M06-01-audit-event-model.md) P0 Audit event model and append-only store
 - [M13-07](tickets/M13-evals-models/M13-07-cursor-agent-backend.md) P0 Cursor CLI agent backend (composer and grok models)
+- [M11-01](tickets/M11-surfaces/M11-01-rest-base-envelope.md) P1 REST base path, error envelope and Retry-After
+- [M15-02](tickets/M15-workers-tasks/M15-02-owner-and-admin-checks.md) P1 Session owner and admin checks
 - [M15-03](tickets/M15-workers-tasks/M15-03-posting-controls.md) P1 Incident posting controls - proactive switch, pinned summary, mentions always answered
+- [M17-04](tickets/M17-gateway-hardening/M17-04-container-hardening.md) P1 Container hardening - non-root, no escalation, dropped capabilities
 - [M17-07](tickets/M17-gateway-hardening/M17-07-egress-allowlist.md) P1 Egress allow list for Cinipal services
 
 ### M01 State store and durable runs
@@ -379,3 +369,4 @@ Newest last. One line per change: date, who, what. Never delete lines.
 | 2026-12-15 | Claude | Owner: no enterprise features (D0). 322 open requirements classed enterprise (`scope.csv`); 53 P1 removed from tickets, 10 tickets dropped; D1, D10, D14 decided as a result. |
 | 2026-12-15 | Claude | Review page generator added (`scripts/plan_review.py`); built to `.artifact-drafts/plan-review.html` (git-ignored). Publishing as a Wonderful artifact failed: the Artifacts service returned HTTP 404 for every call. |
 | 2026-12-15 | Claude | Repo moved to `cinipal` and the product renamed Nucipal → Cinipal everywhere (1 135 mentions, 4 files); e2e lock renewed (46 files). D2, D5, D6, D8, D17 decided by the owner. |
+| 2026-12-15 | Claude | All remaining decisions accepted as recommended (owner delegated them). GitHub repo `igordjuric404/cinipal` (private) created; KEK file generated. |

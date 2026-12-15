@@ -55,7 +55,8 @@ Nothing else is installed on the host. All Python runs in containers.
 2. **Install both apps** to the workspace (*Install App*). Copy each **Bot User OAuth Token** (`xoxb-…`).
 3. **Create Cinipal's app-level token.** In the Cinipal app: *Basic Information → App-Level Tokens →
    Generate*, with the scope `connections:write`. Copy it (`xapp-…`). Socket Mode needs it.
-4. **Create the Claude token** on the host: `claude setup-token`. Copy the token it prints.
+4. **Create the Cursor API key** in the Cursor dashboard (Integrations → User API keys). Agent turns run on the
+   Cursor CLI (`AGENT_BACKEND=cursor`). Claude Code is the optional second backend (`claude setup-token`).
 5. **Fill in `.env`:** `cp .env.example .env`, then set:
 
    | Key | Value |
@@ -63,7 +64,8 @@ Nothing else is installed on the host. All Python runs in containers.
    | `SLACK_TEAM_DOMAIN` | the workspace name in its URL (`<this>.slack.com`) |
    | `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN` | Cinipal's bot token and app-level token |
    | `STANDIN_SLACK_BOT_TOKEN` | the stand-in's bot token |
-   | `CLAUDE_CODE_OAUTH_TOKEN` | from step 4 |
+   | `CURSOR_API_KEY` | from step 4 |
+   | `CINIPAL_KEK_FILE` | path to a 32-byte key file outside the repo, mode 600 (`openssl rand -base64 32`) |
 
    The other keys have working defaults (commented out in `.env.example`).
 6. **Check the setup:** `make preflight`. It checks the tokens, scopes, Socket Mode and the Claude token.
