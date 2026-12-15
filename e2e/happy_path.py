@@ -94,11 +94,11 @@ class HappyPath:
 
         # Hard rule 2: auth.test and the domain guard before any other Slack call.
         try:
-            self.nucipal = guard(env("SLACK_BOT_TOKEN"), env("SLACK_TEAM_DOMAIN"))
+            self.cinipal = guard(env("SLACK_BOT_TOKEN"), env("SLACK_TEAM_DOMAIN"))
             self.standin = guard(env("STANDIN_SLACK_BOT_TOKEN"), env("SLACK_TEAM_DOMAIN"))
         except GuardError as e:
             raise EnvNotReady(f"Slack guard: {e}") from None
-        if health.get("bot_user_id") and health["bot_user_id"] != self.nucipal["user_id"]:
+        if health.get("bot_user_id") and health["bot_user_id"] != self.cinipal["user_id"]:
             raise EnvNotReady("connector bot_user_id differs from the SLACK_BOT_TOKEN bot user")
         self.reader = SlackReader(env("STANDIN_SLACK_BOT_TOKEN"))
         print(f"  Slack guard ok: {self.standin['url']}", flush=True)
@@ -168,8 +168,8 @@ class HappyPath:
         self.ok(2, name, since(self.t[1], done), limit, f"#{self.channel_name} ({self.channel})")
 
     def check3(self):
-        name, limit = "Nucipal bot is a member of the channel", 15
-        done = poll(self.t[2] + limit, lambda: self.nucipal["user_id"] in self.reader.members(self.channel) and time.time(), every=1)
+        name, limit = "Cinipal bot is a member of the channel", 15
+        done = poll(self.t[2] + limit, lambda: self.cinipal["user_id"] in self.reader.members(self.channel) and time.time(), every=1)
         if not done:
             self.fail(3, name, since(self.t[2], time.time()), limit, "bot not in conversations.members")
         self.t[3] = done
@@ -197,10 +197,10 @@ class HappyPath:
 
     def check5(self):
         name, limit = "Bot posted the root cause in Slack", 240
-        found = poll(self.t[2] + limit, lambda: [m for m in find_by_block_id(self.read_history(), "nucipal_root_cause")
-                                                 if self.from_bot(m, self.nucipal)])
+        found = poll(self.t[2] + limit, lambda: [m for m in find_by_block_id(self.read_history(), "cinipal_root_cause")
+                                                 if self.from_bot(m, self.cinipal)])
         if not found:
-            self.fail(5, name, since(self.t[2], time.time()), limit, "no nucipal_root_cause message from the bot")
+            self.fail(5, name, since(self.t[2], time.time()), limit, "no cinipal_root_cause message from the bot")
         self.root_msg = found[0]
         self.t[5] = float(self.root_msg["ts"])
         measured = since(self.t[2], self.t[5])
@@ -239,11 +239,11 @@ class HappyPath:
 
     def check8(self):
         name, limit = "Fix proposal with Approve and Deny, rebuild_price_cache on orders-sync", 60
-        state = {"note": "no nucipal_fix_proposal message from the bot"}
+        state = {"note": "no cinipal_fix_proposal message from the bot"}
 
         def look():
-            msgs = [m for m in find_by_block_id(self.read_history(), "nucipal_fix_proposal")
-                    if self.from_bot(m, self.nucipal) and float(m["ts"]) > self.t[5]]
+            msgs = [m for m in find_by_block_id(self.read_history(), "cinipal_fix_proposal")
+                    if self.from_bot(m, self.cinipal) and float(m["ts"]) > self.t[5]]
             if not msgs:
                 return None
             msg = msgs[0]
@@ -404,9 +404,9 @@ class HappyPath:
             if "Status: resolved" not in topic:
                 state["note"] = f"topic is {topic!r}"
                 return None
-            rec = [m for m in find_by_block_id(msgs, "nucipal_recovery") if self.from_bot(m, self.nucipal)]
+            rec = [m for m in find_by_block_id(msgs, "cinipal_recovery") if self.from_bot(m, self.cinipal)]
             if not rec:
-                state["note"] = "no nucipal_recovery message from the bot"
+                state["note"] = "no cinipal_recovery message from the bot"
                 return None
             numbers = re.findall(r"\d+(?:\.\d+)?", message_text(rec[0]))
             if len(numbers) < 2:
@@ -489,7 +489,7 @@ class HappyPath:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Nucipal happy-path test (spec section 6)")
+    parser = argparse.ArgumentParser(description="Cinipal happy-path test (spec section 6)")
     parser.add_argument("--agent", choices=["real", "replay"], required=True)
     parser.add_argument("--click", choices=["inject", "wait"], required=True)
     args = parser.parse_args()

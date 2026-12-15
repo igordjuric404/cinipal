@@ -5,7 +5,7 @@ docs/test-contract.md).
 
 Contract the builder must follow (full list in docs/test-contract.md):
 - Trigger: the `app_mention` event. The test posts the question as the stand-in bot:
-  "<@NUCIPAL_BOT_ID> <question>". It waits 20 s for a bot reply ("Looking...") in the
+  "<@CINIPAL_BOT_ID> <question>". It waits 20 s for a bot reply ("Looking...") in the
   thread. Only if none came, it injects an `event_callback` with an `app_mention` event
   (same channel, ts and text; user = the human user) through POST /test/slack-action.
   Each question records `delivery` (slack or injected).
@@ -13,12 +13,12 @@ Contract the builder must follow (full list in docs/test-contract.md):
   when the question waits in the queue. Later the SAME message (same ts, chat.update) holds
   the answer. Exactly one bot reply per question. A second event with the same channel and
   ts is ignored (no reply, no agent turn).
-- The answer message has block `nucipal_answer` (the answer text, at most 150 words) and,
-  when there is evidence, block `nucipal_answer_evidence`: one evidence line per line, at
+- The answer message has block `cinipal_answer` (the answer text, at most 150 words) and,
+  when there is evidence, block `cinipal_answer_evidence`: one evidence line per line, at
   most 3 (an optional header line like "*Evidence*" is not counted). Each evidence line
   quotes a log line, or an exact part of one, between backticks: "• 01:02:03  `<log text>`".
 - The answer is final within 90 s of the mention (of the injection, when injected).
-- The agent containers of this turn are named `nucipal-agent-<channel id>-ask[-_.0-9...]`
+- The agent containers of this turn are named `cinipal-agent-<channel id>-ask[-_.0-9...]`
   and their Cmd holds "ask". Turns of one channel never run at the same time.
 - Outside `inc-` channels the bot replies exactly once, in the thread:
   "I work in incident channels." It starts no agent container there.
@@ -80,7 +80,7 @@ MAX_EVIDENCE = 3
 
 PLANNED = [
     ("A0", "Setup: incident channel, root cause and fix proposal (not approved)"),
-    ("A1", "Live data: answer holds the feed nonce; the quoted line is in Loki and in a nucipal-logs result"),
+    ("A1", "Live data: answer holds the feed nonce; the quoted line is in Loki and in a cinipal-logs result"),
     ("A2", "Session memory: answer holds the batch nonce; a session file holds the investigate input and the question"),
     ("A3", "Form: Looking... within 5 s, same message updated, <=150 words, <=3 evidence lines in Loki, <=90 s; duplicate ignored"),
     ("A4", "Never fixes: points to Approve; audit empty; alert firing; no curl/wget/python/Write; no /admin/"),
@@ -105,7 +105,7 @@ def ask_post(ctx, channel: str, body: str) -> dict:
 
 
 def is_final(msg: dict) -> bool:
-    text = block_text(msg, "nucipal_answer").strip()
+    text = block_text(msg, "cinipal_answer").strip()
     return bool(text) and not LOOKING_RE.match(text)
 
 
@@ -175,13 +175,13 @@ def ask(ctx, channel: str, body: str, limit: float = ANSWER_LIMIT) -> dict:
 
 
 def answer_text(q: dict) -> str:
-    return slack_unescape(block_text(q["final"], "nucipal_answer")) if q.get("final") else ""
+    return slack_unescape(block_text(q["final"], "cinipal_answer")) if q.get("final") else ""
 
 
 def evidence_lines(q: dict) -> list[str]:
     if not q.get("final"):
         return []
-    lines = [ln for ln in block_text(q["final"], "nucipal_answer_evidence").splitlines() if ln.strip()]
+    lines = [ln for ln in block_text(q["final"], "cinipal_answer_evidence").splitlines() if ln.strip()]
     return [ln for ln in lines if not HEADER_RE.match(ln)]
 
 
@@ -297,10 +297,10 @@ def run(args, checks: Checks, watch: DockerWatch, state: dict) -> None:
         checks.stop("A0", PLANNED[0][1], "no new inc- channel within 150 s of the fault")
     cid = ch["id"]
     state["channel"] = ch
-    root = wait_block(ctx, cid, "nucipal_root_cause", 300)
+    root = wait_block(ctx, cid, "cinipal_root_cause", 300)
     if not root:
         checks.stop("A0", PLANNED[0][1], f"no root cause in #{ch['name']} within 300 s")
-    prop = wait_block(ctx, cid, "nucipal_fix_proposal", 120)
+    prop = wait_block(ctx, cid, "cinipal_fix_proposal", 120)
     if not prop or not any(b.get("action_id") == "approve_fix" for b in buttons(prop)):
         checks.stop("A0", PLANNED[0][1], "no fix proposal with an Approve button")
     checks.ok("A0", PLANNED[0][1], f"#{ch['name']} ({cid}); batch nonce {batch}")
@@ -325,7 +325,7 @@ def run(args, checks: Checks, watch: DockerWatch, state: dict) -> None:
     quoted = [ln for ln in evidence_lines(q1) if nonce_a in ln and in_loki(excerpt_of(ln), *window())]
     proof = sessions_of(ctx, watch, cid, state)
     live = [c for s in proof.good for c in s.tool_calls()
-            if c["name"] == "Bash" and "nucipal-logs" in str(c["input"].get("command", ""))
+            if c["name"] == "Bash" and "cinipal-logs" in str(c["input"].get("command", ""))
             and nonce_a in c["result"] and (c["ts"] or 0) > t_push]
     problems = []
     if not q1["final"]:
@@ -336,9 +336,9 @@ def run(args, checks: Checks, watch: DockerWatch, state: dict) -> None:
         if not quoted:
             problems.append("no evidence line with the nonce is found in Loki")
     if not live:
-        problems.append("no usable session shows a nucipal-logs call after the push whose output holds the nonce")
+        problems.append("no usable session shows a cinipal-logs call after the push whose output holds the nonce")
     checks.check("A1", PLANNED[1][1], not problems, "; ".join(problems) if problems else
-                 f"delivery {q1['delivery']}; nonce in the answer, in Loki and in {len(live)} nucipal-logs results")
+                 f"delivery {q1['delivery']}; nonce in the answer, in Loki and in {len(live)} cinipal-logs results")
 
     # A2: session memory.
     q2 = ask(ctx, cid, "what was the batch id of the import that reset the price cache?")

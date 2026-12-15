@@ -27,7 +27,7 @@ From the repo root (the root compose file includes this one):
 
 Alone, from this folder:
 
-    docker compose -f compose.yml -p nucipal up -d --build
+    docker compose -f compose.yml -p cinipal up -d --build
 
 Try it with a fake alert:
 

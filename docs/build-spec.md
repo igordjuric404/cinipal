@@ -1,4 +1,4 @@
-# Nucipal MVP: build spec and happy-path test
+# Cinipal MVP: build spec and happy-path test
 
 Frozen on 28 Nov 2026, about 21:15. A change to an interface or to a check needs one line in `loop/CHANGES.md` with the reason.
 
@@ -9,7 +9,7 @@ Scope: one happy path. Nothing else.
 1. A person runs `make incident`. The fault starts in the demo system.
 2. The alert fires in Grafana.
 3. The incident tool opens an incident channel in Slack.
-4. The Nucipal bot joins the channel. It starts a headless Claude Code session by itself.
+4. The Cinipal bot joins the channel. It starts a headless Claude Code session by itself.
 5. The agent reads logs and metrics. It cannot write.
 6. The bot posts the root cause with its evidence.
 7. The bot posts a proposed fix with Approve and Deny buttons.
@@ -47,15 +47,15 @@ Each folder has one owner during a build wave. An owner writes only inside its f
 
 ## 4. Services
 
-Compose project name: `nucipal`. Network: `nucipal_default`. Each folder gives a `compose.yml`; the root file uses `include:`. Containers use Python 3.12 unless noted. Each service has a health check.
+Compose project name: `cinipal`. Network: `cinipal_default`. Each folder gives a `compose.yml`; the root file uses `include:`. Containers use Python 3.12 unless noted. Each service has a health check.
 
 | Service | Port | What it does |
 |---|---|---|
 | `lgtm` | 3000 (Grafana), 4317 and 4318 (OTLP) | Image `grafana/otel-lgtm`. Loki, Prometheus, Grafana in one container. Anonymous access with the Viewer role. Alert rules come from files in `demo/grafana/`. |
 | `orders-sync` | 8080 | The demo app. It also runs the load generator and writes the mock history at start. |
 | `standin` | 8090 | The stand-in incident tool. It gets the Grafana webhook and opens the Slack channel. |
-| `connector` | 8070 | The Nucipal Slack connector. Socket Mode. It starts the agent with `docker run` (Docker socket mounted). |
-| `agent` | none | Image `nucipal-agent:latest`. Not a running service. The connector starts one container per agent turn. |
+| `connector` | 8070 | The Cinipal Slack connector. Socket Mode. It starts the agent with `docker run` (Docker socket mounted). |
+| `agent` | none | Image `cinipal-agent:latest`. Not a running service. The connector starts one container per agent turn. |
 | `e2e` | none | The test runner. Started with `docker compose run --rm e2e`. Docker socket mounted. |
 
 ### 4.1 `orders-sync` (folder `demo/`)
@@ -98,15 +98,15 @@ The alert message must not hold the answer. It holds only what Grafana sends: ru
 
 ### 4.3 `connector` (folder `connector/`)
 
-Bolt for Python, Socket Mode. Tokens: `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN` (app "Nucipal").
+Bolt for Python, Socket Mode. Tokens: `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN` (app "Cinipal").
 
 Behaviour:
-1. On `channel_created` with a name that starts with `INCIDENT_CHANNEL_PREFIX` (default `inc-`): join the channel. Post "I am on it" (block_id `nucipal_ack`).
+1. On `channel_created` with a name that starts with `INCIDENT_CHANNEL_PREFIX` (default `inc-`): join the channel. Post "I am on it" (block_id `cinipal_ack`).
 2. Wait up to 20 seconds for the first message of the incident tool. Its text is the alert context.
 3. Start the agent, turn `investigate` (see 4.4). Show progress by updating one status message.
-4. Post the root cause (block_id `nucipal_root_cause`): summary, evidence with quoted log lines, what was ruled out, confidence.
-5. Post the fix proposal (block_id `nucipal_fix_proposal`): action, target, reason, and two buttons. Action ids: `approve_fix` and `deny_fix`. Button value: the proposal id.
-6. On `approve_fix`: `ack()` within 3 seconds. Use `chat.update` (never `respond()`): remove the buttons, write `Approved by <@USER>`. Run the fix: `POST http://orders-sync:8080/admin/fix/rebuild-price-cache` with `X-Approved-By: <slack user id>` and `X-Proposal-Id`. Then start the agent, turn `verify`. Post the recovery message (block_id `nucipal_recovery`).
+4. Post the root cause (block_id `cinipal_root_cause`): summary, evidence with quoted log lines, what was ruled out, confidence.
+5. Post the fix proposal (block_id `cinipal_fix_proposal`): action, target, reason, and two buttons. Action ids: `approve_fix` and `deny_fix`. Button value: the proposal id.
+6. On `approve_fix`: `ack()` within 3 seconds. Use `chat.update` (never `respond()`): remove the buttons, write `Approved by <@USER>`. Run the fix: `POST http://orders-sync:8080/admin/fix/rebuild-price-cache` with `X-Approved-By: <slack user id>` and `X-Proposal-Id`. Then start the agent, turn `verify`. Post the recovery message (block_id `cinipal_recovery`).
 7. On `deny_fix`: remove the buttons, write `Denied by <@USER>`. No fix.
 8. A proposal works once: `pending -> approved -> executed`. A click on a proposal that is not `pending` does nothing.
 9. Fix allow-list: `rebuild_price_cache` on `orders-sync`. Any other proposal is posted as text without an Approve button.
@@ -140,23 +140,23 @@ These points were open in the first text. They do not change a check.
 
 ### 4.4 `agent` (folders `agent/` and `kb/`)
 
-Image `nucipal-agent:latest`: Claude Code CLI, a non-root user, the mock knowledge base copied to `/kb`, and two read-only helper commands: `nucipal-logs '<LogQL>' [--since 2h]` and `nucipal-metrics '<PromQL>' [--since 2h]`. The helpers send GET requests only.
+Image `cinipal-agent:latest`: Claude Code CLI, a non-root user, the mock knowledge base copied to `/kb`, and two read-only helper commands: `cinipal-logs '<LogQL>' [--since 2h]` and `cinipal-metrics '<PromQL>' [--since 2h]`. The helpers send GET requests only.
 
 The connector starts a turn like this:
 
 ```
-docker run --rm -i --name nucipal-agent-<incident_id>-<turn> --network nucipal_default \
+docker run --rm -i --name cinipal-agent-<incident_id>-<turn> --network cinipal_default \
   -e CLAUDE_CODE_OAUTH_TOKEN -e AGENT_MODEL -e AGENT_MODE -e LOKI_URL -e PROM_URL -e GRAFANA_URL \
-  -v nucipal-agent-state-<incident_id>:/state \
-  nucipal-agent:latest <turn>
+  -v cinipal-agent-state-<incident_id>:/state \
+  cinipal-agent:latest <turn>
 ```
 
 - `<turn>` is `investigate` or `verify`. The input is one JSON object on stdin.
 - `investigate` input: `{incident_id, channel_name, alert_text, started_at}`.
 - `verify` input: `{incident_id, session_id, fix: {action, executed_at, approved_by}}`. It resumes the same session.
 - Output on stdout: the stream-json lines of `claude -p`, passed through. Then ONE last line from the entry script:
-  `{"type": "nucipal_result", "ok": true, "turn": "...", "session_id": "...", "auth": "subscription", "result": {...}}`
-  or `{"type": "nucipal_result", "ok": false, "error": "..."}`.
+  `{"type": "cinipal_result", "ok": true, "turn": "...", "session_id": "...", "auth": "subscription", "result": {...}}`
+  or `{"type": "cinipal_result", "ok": false, "error": "..."}`.
 - Claude Code flags: `-p`, `--output-format stream-json --verbose`, `--permission-mode dontAsk`, tools `Bash,Read,Grep,Glob` with an allow-list for the two helpers, `--json-schema`, no `--bare`, `CLAUDE_CONFIG_DIR=/state/claude`. `ANTHROPIC_API_KEY` is unset.
 - `AGENT_MODE=replay`: the entry script prints the lines of `agent/fixtures/replay-<turn>.jsonl` with short pauses and never calls `claude`. Same output contract.
 
@@ -185,8 +185,8 @@ Mock knowledge base (`kb/`, hand-written, fictional): one service card for `orde
 | Key | Meaning |
 |---|---|
 | `SLACK_TEAM_DOMAIN` | The test workspace name in its URL (`<this>.slack.com`). The guard of hard rule 2. |
-| `SLACK_BOT_TOKEN` | App "Nucipal", `xoxb-`. |
-| `SLACK_APP_TOKEN` | App "Nucipal", `xapp-`, scope `connections:write`. |
+| `SLACK_BOT_TOKEN` | App "Cinipal", `xoxb-`. |
+| `SLACK_APP_TOKEN` | App "Cinipal", `xapp-`, scope `connections:write`. |
 | `STANDIN_SLACK_BOT_TOKEN` | App "Incident Tool (stand-in)", `xoxb-`. The test also reads Slack with it. |
 | `SLACK_HUMAN_USER_ID` | Optional. If empty, the code takes the workspace owner from `users.list`. |
 | `CLAUDE_CODE_OAUTH_TOKEN` | From `claude setup-token`. |
@@ -215,8 +215,8 @@ All services healthy. `POST /admin/reset`. Alert `StalePrices` is normal. The co
 | # | Check | Limit |
 |---|---|---|
 | 1 | The alert `StalePrices` is firing in Grafana. | 90 s after the fault |
-| 2 | A new public channel with the prefix `inc-` exists. The incident tool made it, not the Nucipal bot. It holds the alert message. | 30 s after check 1 |
-| 3 | The Nucipal bot is a member of the channel. | 15 s after check 2 |
+| 2 | A new public channel with the prefix `inc-` exists. The incident tool made it, not the Cinipal bot. It holds the alert message. | 30 s after check 1 |
+| 3 | The Cinipal bot is a member of the channel. | 15 s after check 2 |
 | 4 | A session started by itself: event `agent_started` with a session id, a container name and `auth: subscription`. | 30 s after check 3 |
 | 5 | The bot posted the root cause message in Slack. | 240 s after check 2 |
 | 6 | The root cause is right: component `price-cache`, trigger `price-import`. It does not blame `payment-webhook`. | with check 5 |
@@ -253,11 +253,11 @@ Done: rung 4 is green 3 times in a row on the remote machine, and rung 5 passed 
 
 1. `.env` holds each key and each token has the right prefix.
 2. Both Slack tokens pass `auth.test`. The workspace URL holds `SLACK_TEAM_DOMAIN`. Each token has the scopes of its manifest (header `x-oauth-scopes`).
-3. Slack round trip: the stand-in app makes the channel `inc-preflight-<time>`. The Nucipal app gets `channel_created` over Socket Mode within 15 seconds, joins, and posts a message with one button. The stand-in token reads that message. 20 history reads in 60 seconds give no `ratelimited`.
+3. Slack round trip: the stand-in app makes the channel `inc-preflight-<time>`. The Cinipal app gets `channel_created` over Socket Mode within 15 seconds, joins, and posts a message with one button. The stand-in token reads that message. 20 history reads in 60 seconds give no `ratelimited`.
 4. With `CLICK=1`: a person clicks the button. The click arrives over Socket Mode. The payload is saved without tokens to `e2e/fixtures/real-block-actions.json`.
 5. Docker works. The images are pulled or built.
 6. The Claude token works: the agent image answers one short prompt, and the run shows no API key.
-7. If the SSH alias `nucipal-vm` exists: `ssh -o BatchMode=yes nucipal-vm true` works, and the VM has Docker, 4 CPUs and 6 GB of free memory.
+7. If the SSH alias `cinipal-vm` exists: `ssh -o BatchMode=yes cinipal-vm true` works, and the VM has Docker, 4 CPUs and 6 GB of free memory.
 8. The preflight channel is archived.
 
 ## 7. Not in scope

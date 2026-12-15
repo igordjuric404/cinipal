@@ -23,12 +23,12 @@ TURN_TIMEOUT = 240  # the limit of check 5
 
 def run_turn(incident_id: str, stdin: dict) -> tuple[int, list[str]]:
     cmd = [
-        "docker", "run", "--rm", "-i", "--name", f"nucipal-agent-{incident_id}-investigate",
-        "--network", "nucipal_default",
+        "docker", "run", "--rm", "-i", "--name", f"cinipal-agent-{incident_id}-investigate",
+        "--network", "cinipal_default",
         "-e", "CLAUDE_CODE_OAUTH_TOKEN", "-e", "AGENT_MODEL", "-e", "AGENT_MODE",
         "-e", "LOKI_URL", "-e", "PROM_URL", "-e", "GRAFANA_URL",
-        "-v", f"nucipal-agent-state-{incident_id}:/state",
-        "nucipal-agent:latest", "investigate",
+        "-v", f"cinipal-agent-state-{incident_id}:/state",
+        "cinipal-agent:latest", "investigate",
     ]
     child_env = {**os.environ, "AGENT_MODE": "real", "AGENT_MODEL": env("AGENT_MODEL", "sonnet")}
     child_env.pop("ANTHROPIC_API_KEY", None)
@@ -57,8 +57,8 @@ def main() -> int:
         if not env(key):
             return not_ready(f"{key} is empty")
     os.environ.setdefault("GRAFANA_URL", urls["grafana"])
-    if subprocess.run(["docker", "image", "inspect", "nucipal-agent:latest"], capture_output=True).returncode != 0:
-        return not_ready("image nucipal-agent:latest not found")
+    if subprocess.run(["docker", "image", "inspect", "cinipal-agent:latest"], capture_output=True).returncode != 0:
+        return not_ready("image cinipal-agent:latest not found")
     for name, path in (("orders_sync", "/healthz"), ("grafana", "/api/health")):
         good, why = healthy(urls[name] + path)
         if not good:
@@ -88,11 +88,11 @@ def main() -> int:
     try:
         code, lines = run_turn(incident_id, stdin)
     except subprocess.TimeoutExpired:
-        subprocess.run(["docker", "rm", "-f", f"nucipal-agent-{incident_id}-investigate"], capture_output=True)
+        subprocess.run(["docker", "rm", "-f", f"cinipal-agent-{incident_id}-investigate"], capture_output=True)
         report.record(5, "Agent turn finished", FAIL, time.time() - t0, TURN_TIMEOUT, "timeout")
         return finish("fail", 1)
     finally:
-        subprocess.run(["docker", "volume", "rm", "-f", f"nucipal-agent-state-{incident_id}"], capture_output=True)
+        subprocess.run(["docker", "volume", "rm", "-f", f"cinipal-agent-state-{incident_id}"], capture_output=True)
     seconds = time.time() - t0
     extra["agent-stream.json"] = [redact(line) for line in lines]
 
@@ -102,12 +102,12 @@ def main() -> int:
             obj = json.loads(line)
         except ValueError:
             continue
-        if obj.get("type") == "nucipal_result":
+        if obj.get("type") == "cinipal_result":
             last = obj
             break
     extra["agent-result.json"] = last
     if not last or not last.get("ok"):
-        why = "no nucipal_result line" if not last else f"ok=false: {last.get('error')}"
+        why = "no cinipal_result line" if not last else f"ok=false: {last.get('error')}"
         report.record(5, "Agent turn finished", FAIL, seconds, TURN_TIMEOUT, f"exit {code}; {why}")
         return finish("fail", 1)
     if last.get("auth") != "subscription":

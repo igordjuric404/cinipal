@@ -11,7 +11,7 @@ The cooldown is 120 s: Slack reads are 3 s apart, and check 5 plus the connector
 restart of check 8 must both fit inside cooldown 1 (about 60 s together).
 
 Contract the tests rely on:
-- In #incidents the Nucipal bot keeps exactly one pinned message with block
+- In #incidents the Cinipal bot keeps exactly one pinned message with block
   `fake_incident_start` and one button `start_fake_incident` (text holds "fake incident").
 - While an incident runs, that message shows "Running" and the channel link
   (<#C...>) and has no `start_fake_incident` button.
@@ -43,7 +43,7 @@ Leak mode checks: 1, the press, and
  9 kind and parameters of the active fault come from GET /admin/state (empty
    parameters fail); the verified investigate session's first user text holds neither;
    the agent containers pass lib/containers (and /kb is read-only); the results of
-   nucipal-logs/nucipal-metrics calls, Loki (line, labels, metadata) and Prometheus
+   cinipal-logs/cinipal-metrics calls, Loki (line, labels, metadata) and Prometheus
    (names, label values) in the run window state no answer.
 
 Exit codes: 0 all passed, 1 a check failed, 2 the environment was not ready, 3 lock mismatch.
@@ -501,7 +501,7 @@ class Judge:
     def check9(self, inc, watch):
         cid = inc["cid"]
         rc = H.wait_for(lambda: next(iter(find_by_block_id(
-            H.from_user(self.reader.history(cid), self.ctx.bot_user_id), "nucipal_root_cause")), None), LIMIT_ROOT_CAUSE, 4)
+            H.from_user(self.reader.history(cid), self.ctx.bot_user_id), "cinipal_root_cause")), None), LIMIT_ROOT_CAUSE, 4)
         t_scan = time.time()
         problems = [] if rc else [f"no root cause message in {LIMIT_ROOT_CAUSE} s"]
         # The answer comes from the demo app's own state, read when the press started the fault.
@@ -531,7 +531,7 @@ class Judge:
                 for c in H.logs_metrics_calls(s):
                     hits = banned_hits(str(c.get("result") or ""))
                     if hits:
-                        problems.append(f"a nucipal-logs/nucipal-metrics result states the answer: {hits}")
+                        problems.append(f"a cinipal-logs/cinipal-metrics result states the answer: {hits}")
                         break
             for s in proof.all:
                 for c in s.tool_calls():

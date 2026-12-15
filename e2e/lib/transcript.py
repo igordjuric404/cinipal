@@ -2,7 +2,7 @@
 
 The agent runs with CLAUDE_CONFIG_DIR=/state/claude and cwd /kb, so Claude Code
 writes `/state/claude/projects/-kb/<session id>.jsonl` in the volume
-`nucipal-agent-state-<channel id>`. A helper container prints every `*.jsonl`
+`cinipal-agent-state-<channel id>`. A helper container prints every `*.jsonl`
 under a `projects/` folder of that volume, each after a separator line.
 
 Session format (tolerant): one JSON object per line. Entries of `type` user or
@@ -24,8 +24,8 @@ from pathlib import PurePosixPath
 
 from .dockerwatch import HELPER_LABEL_ARGS
 
-SEP = "@@NUCIPAL-SESSION-FILE@@"
-HELPER_IMAGE = "nucipal-e2e:latest"
+SEP = "@@CINIPAL-SESSION-FILE@@"
+HELPER_IMAGE = "cinipal-e2e:latest"
 WINDOW_SLACK = 5.0
 
 
@@ -212,7 +212,7 @@ def volume_exists(name: str) -> bool:
 
 
 def read_sessions(channel_id: str) -> list[Session]:
-    vol = f"nucipal-agent-state-{channel_id}"
+    vol = f"cinipal-agent-state-{channel_id}"
     if not volume_exists(vol):  # `docker run -v` would create it; do not.
         return []
     script = (f"find /s -type f -name '*.jsonl' -path '*/projects/*' | sort | "

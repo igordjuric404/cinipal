@@ -9,6 +9,21 @@ Section B (git and branches) and item 20 (nightly CI) were left out on request.
 
 ---
 
+## 2026-12-15: product research and implementation plan
+
+### Done
+
+- `docs/product/`: research on Resolve AI and Traversal, the deep spec per area (1 915 requirements) and gap
+  maps against this repo. Start at `docs/product/README.md`.
+- `docs/plan/`: the implementation plan (`PLAN.md`), the tracker and audit log (`TRACKER.md`), one ticket file
+  per buildable unit under `tickets/`, open decisions (`DECISIONS.md`), and `requirements.csv` (every P0/P1 requirement and its epic).
+- `scripts/plan.py` and `make plan`: rebuild the board in `TRACKER.md` and check the plan (every P0/P1
+  requirement in exactly one ticket, valid statuses and dependencies).
+- `tests/test_plan.py`: `make test` fails when the plan and the board disagree. `tests/compose.yml` mounts
+  `docs/plan` read-only for it.
+
+---
+
 ## 2026-12-04: branch `dev-setup`
 
 ### Done

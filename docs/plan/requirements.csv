@@ -1,0 +1,686 @@
+id,priority,master_epic,status_today,vendor,requirement,gap_file,scope
+REQ-ENG-128,P0,M01,missing,T,Each investigation loop a durable workflow another worker can replay,docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-129,P0,M01,partial,T,"Each model call and each tool call retryable on its own, with its own timeout",docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-130,P0,M01,missing,T,Clear a partial step's written rows before a retry rebuilds the step,docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-131,P0,M01,partial,T,"Durable ledger of messages, evidence, analysis, sandbox for any worker to resume",docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-136,P0,M01,partial,R,"Background task durable across restarts, with sandbox and memory; resume",docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-066,P1,M01,partial,R,"Shared evidence layer outliving a session, readable by agents and engineers",docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-138,P1,M01,partial,T,"Persist session status: running, idle, follow_up_running, failed, cancelled",docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-VIS-045,P1,M01,partial,R,Audit events carry the same identifier as the Proposal ID,docs/product/gaps/08-visibility-commercial-gaps.md,core
+REQ-VIS-048,P1,M01,missing,R,Audit events carry an event identifier for de-duplication,docs/product/gaps/08-visibility-commercial-gaps.md,core
+REQ-VIS-050,P1,M01,partial,R,Audit logs never contain auth secrets or header tokens,docs/product/gaps/08-visibility-commercial-gaps.md,core
+REQ-VIS-051,P1,M01,missing,R,"Audit logs exclude tool content, tool results and reasons",docs/product/gaps/08-visibility-commercial-gaps.md,core
+REQ-DEP-089,P0,M02,missing,R,Sidecar injects secret into header placeholder; process never sees raw value,docs/product/gaps/02-deployment-data-security-gaps.md,core
+REQ-DEP-090,P0,M02,missing,R,Secret key must match its placeholder name exactly,docs/product/gaps/02-deployment-data-security-gaps.md,core
+REQ-DEP-093,P0,M02,missing,R,Integration API keys stored encrypted,docs/product/gaps/02-deployment-data-security-gaps.md,core
+REQ-DEP-094,P0,M02,partial,R,"Write credentials encrypted, used only by engine after approval",docs/product/gaps/02-deployment-data-security-gaps.md,core
+REQ-INT-001,P0,M02,missing,R,"Connection takes name, optional environments and credentials; saved before health check",docs/product/gaps/01-integrations-gaps.md,core
+REQ-INT-006,P0,M02,partial,R,Credentials never reach agent or model; agent gets only tool results,docs/product/gaps/01-integrations-gaps.md,core
+REQ-INT-041,P0,M02,partial,R,Each tool classified read or write; read tools start as Always allow,docs/product/gaps/01-integrations-gaps.md,core
+REQ-INT-042,P0,M02,missing,R,"Each tool has one permission: Blocked, Needs approval or Always allow",docs/product/gaps/01-integrations-gaps.md,core
+REQ-INT-046,P0,M02,missing,R,Newly classified write tool starts at Needs approval,docs/product/gaps/01-integrations-gaps.md,core
+REQ-INT-047,P0,M02,missing,R,Never request an action on a tool whose permission is Blocked,docs/product/gaps/01-integrations-gaps.md,core
+REQ-INT-048,P0,M02,partial,R,Approval covers one action; permission checked again at approval and before execution,docs/product/gaps/01-integrations-gaps.md,core
+REQ-DEP-073,P1,M02,missing,T,Destination allowed only when an admin has configured it,docs/product/gaps/02-deployment-data-security-gaps.md,core
+REQ-DEP-083,P1,M02,partial,R,"Production ingest tokens in a secret store, not inline values",docs/product/gaps/02-deployment-data-security-gaps.md,core
+REQ-DEP-098,P1,M02,missing,T,Service-account API keys shown in full only once at creation,docs/product/gaps/02-deployment-data-security-gaps.md,enterprise
+REQ-DEP-099,P1,M02,missing,T,Revoked service-account key stops permanently; account disable reversible,docs/product/gaps/02-deployment-data-security-gaps.md,enterprise
+REQ-DEP-100,P1,M02,partial,"R,T",Customers can revoke every integration credential at any time,docs/product/gaps/02-deployment-data-security-gaps.md,core
+REQ-DEP-218,P1,M02,missing,R,Integrations read-only until write access granted on integration page,docs/product/gaps/02-deployment-data-security-gaps.md,core
+REQ-DEP-219,P1,M02,partial,T,Integrations read-only by default; writes need write token or change tool,docs/product/gaps/02-deployment-data-security-gaps.md,core
+REQ-DEP-221,P1,M02,missing,T,Integration page lists exact scope or role for each integration,docs/product/gaps/02-deployment-data-security-gaps.md,core
+REQ-DEP-228,P1,M02,partial,T,Slack app has no write or data access beyond posting results,docs/product/gaps/02-deployment-data-security-gaps.md,core
+REQ-DEP-230,P1,M02,missing,T,"Integration access restricted per connection to users, groups, service accounts",docs/product/gaps/02-deployment-data-security-gaps.md,enterprise
+REQ-GOV-273,P1,M02,partial,T,"Telemetry queries read-only, with duration checks and a cap on indices searched",docs/product/gaps/07-governance-identity-gaps.md,core
+REQ-GOV-276,P1,M02,partial,T,Refuse to forward a response a redaction rule covers when it cannot be redacted safely,docs/product/gaps/07-governance-identity-gaps.md,core
+REQ-INT-002,P1,M02,missing,R,Health result after save; Integrations page shows every connection status,docs/product/gaps/01-integrations-gaps.md,core
+REQ-INT-004,P1,M02,missing,T,Credentials verified on save; failed credentials rolled back,docs/product/gaps/01-integrations-gaps.md,core
+REQ-INT-005,P1,M02,missing,T,Test query runnable against a connected integration from settings,docs/product/gaps/01-integrations-gaps.md,core
+REQ-INT-043,P1,M02,missing,R,"Most specific permission wins: task override, team override, org default",docs/product/gaps/01-integrations-gaps.md,core
+REQ-INT-044,P1,M02,missing,R,Non-admin task override can only make a tool less permissive,docs/product/gaps/01-integrations-gaps.md,core
+REQ-INT-045,P1,M02,missing,R,MCP tool treated as write unless it can confirm it only reads,docs/product/gaps/01-integrations-gaps.md,core
+REQ-INT-053,P1,M02,missing,R,"Action runs only when connection credentials allow it (role, scope, disableWrites)",docs/product/gaps/01-integrations-gaps.md,core
+REQ-INT-284,P1,M02,missing,R,Team override disables an integration for one team; its tools unusable there,docs/product/gaps/01-integrations-gaps.md,enterprise
+REQ-INT-291,P1,M02,missing,R,Triage investigations have separate hourly and daily budgets from deep investigations,docs/product/gaps/01-integrations-gaps.md,core
+REQ-INT-292,P1,M02,missing,T,Traversal usage limits set by org admins under Settings > Usage,docs/product/gaps/01-integrations-gaps.md,core
+REQ-INT-294,P1,M02,missing,T,"Traversal MCP tool call timeout 30,000 ms by default",docs/product/gaps/01-integrations-gaps.md,core
+REQ-MCP-021,P1,M02,missing,R,MCP client: Streamable HTTP or SSE; tools/list on connect and periodically; tools/call,docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-MCP-022,P1,M02,missing,R,Mark MCP integration unhealthy when tools/list fails or returns nothing,docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-MCP-023,P1,M02,missing,R,Classify each tool read or write from hints; treat as write when unsure,docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-MCP-024,P1,M02,missing,R,Newly seen MCP write tool is set to Needs approval,docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-MCP-025,P1,M02,missing,R,"Tool-call timeout 30000 ms default, 300000 ms maximum",docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-MCP-026,P1,M02,missing,R,"MCP auth methods: token, OAuth, OIDC client credentials, custom header, none",docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-MCP-027,P1,M02,missing,R,Accept provider-hosted MCP servers only from a trusted allowlist,docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-MCP-029,P1,M02,missing,T,"MCP auth: Bearer, client credentials, OAuth 2.0 with PKCE and dynamic registration",docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-WEB-040,P1,M02,partial,T,Connection-health badge per integration; test query from settings,docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-ADM-009,P0,M03,partial,R,"Tool permission Blocked, Needs approval, Always allow at org, team or task level",docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-ADM-010,P0,M03,partial,R,Read tools default Always allow; new write tools default Needs approval,docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-ADM-015,P0,M03,missing,R,"Check tool permission at request, at approval and again before the action runs",docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-ADM-019,P0,M03,partial,T,"Actions policy per action across org: Blocked, Ask first, or Always allow",docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-DEP-150,P0,M03,partial,R,"Record each requested action with request, decision, approver, result",docs/product/gaps/02-deployment-data-security-gaps.md,core
+REQ-DEP-182,P0,M03,partial,R,"Each action classified Blocked, Needs approval or Always allow",docs/product/gaps/02-deployment-data-security-gaps.md,core
+REQ-DEP-183,P0,M03,missing,R,Tool permission re-checked at approval and again before the run,docs/product/gaps/02-deployment-data-security-gaps.md,core
+REQ-DEP-187,P0,M03,partial,R,Record requester and approver for each approved write,docs/product/gaps/02-deployment-data-security-gaps.md,core
+REQ-DEP-202,P0,M03,missing,T,"Policies define which actions each Worker may take, platform enforces",docs/product/gaps/02-deployment-data-security-gaps.md,core
+REQ-DEP-203,P0,M03,partial,T,Human approval required for actions teams configure,docs/product/gaps/02-deployment-data-security-gaps.md,core
+REQ-ENG-089,P0,M03,partial,T,Recommendations labelled as suggestions; run only with write access and policy,docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-199,P0,M03,partial,T,"Set each action to run, ask first or never run, for the whole organisation",docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-GEN-004,P0,M03,partial,R/T,"Approval for write actions unless Always allow; approval request shown in web, Slack, Teams",docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-GOV-001,P0,M03,partial,"R, T",Classify every integration tool as read or write,docs/product/gaps/07-governance-identity-gaps.md,core
+REQ-GOV-003,P0,M03,partial,R,"Each write tool has Blocked, Needs approval or Always allow",docs/product/gaps/07-governance-identity-gaps.md,core
+REQ-GOV-004,P0,M03,partial,T,"Traversal action policy: Blocked, Ask first or Always allow",docs/product/gaps/07-governance-identity-gaps.md,core
+REQ-GOV-005,P0,M03,partial,R,"Blocked tool not requested, not shown to agent, no events",docs/product/gaps/07-governance-identity-gaps.md,core
+REQ-GOV-011,P0,M03,missing,R,Organization-wide default permission per integration tool,docs/product/gaps/07-governance-identity-gaps.md,core
+REQ-GOV-015,P0,M03,missing,R,"Effective permission: Task, else team, else organization default",docs/product/gaps/07-governance-identity-gaps.md,core
+REQ-GOV-039,P0,M03,partial,"R, T",Each approval-needing action creates a pending request with exact change and reason,docs/product/gaps/07-governance-identity-gaps.md,core
+REQ-GOV-043,P0,M03,missing,R,"On approval, re-check the tool permission",docs/product/gaps/07-governance-identity-gaps.md,core
+REQ-GOV-044,P0,M03,missing,R,"Immediately before running an approved action, re-check the permission",docs/product/gaps/07-governance-identity-gaps.md,core
+REQ-GOV-048,P0,M03,missing,T,Pending approval expires one hour after it is requested,docs/product/gaps/07-governance-identity-gaps.md,core
+REQ-GOV-049,P0,M03,missing,"R, T",Expired action does not run and is recorded as expired,docs/product/gaps/07-governance-identity-gaps.md,core
+REQ-GOV-061,P0,M03,partial,R,"Write credentials stored encrypted, used only after approval, never given to agent",docs/product/gaps/07-governance-identity-gaps.md,core
+REQ-GOV-062,P0,M03,partial,R,Record one outcome value after an approved action finishes,docs/product/gaps/07-governance-identity-gaps.md,core
+REQ-GOV-064,P0,M03,partial,R,"After partial or unknown outcome, ask a person to check and do not repeat",docs/product/gaps/07-governance-identity-gaps.md,core
+REQ-GOV-257,P0,M03,partial,R,"Tool permissions enforced in code before every execution, not by prompt",docs/product/gaps/07-governance-identity-gaps.md,core
+REQ-GOV-263,P0,M03,partial,R,External change recorded with its outcome even when it fails,docs/product/gaps/07-governance-identity-gaps.md,core
+REQ-GOV-278,P0,M03,partial,T,"Remediation runs only when policy is Ask first or Always allow, never Blocked",docs/product/gaps/07-governance-identity-gaps.md,core
+REQ-INT-062,P0,M03,missing,T,"Traversal action policy Blocked, Ask first or Always allow; org-wide incl. Workers",docs/product/gaps/01-integrations-gaps.md,core
+REQ-SLK-017,P0,M03,partial,R,"Use only write tools that are switched on, with admin-set permissions, in Slack",docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-WEB-052,P0,M03,partial,R,"Tool permission Blocked, Needs approval, Always allow; org, team and task override",docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-WF-068,P0,M03,partial,R,Write mitigation proposed in an incident waits for approval; only enabled write tools,docs/product/gaps/04-workflows-gaps.md,core
+REQ-WF-079,P0,M03,partial,"R,T","Each write action has one organization-level policy: Blocked, Needs approval, Always allow",docs/product/gaps/04-workflows-gaps.md,core
+REQ-WF-082,P0,M03,partial,R,New Resolve tool starts at Needs approval; unrecognised tool is blocked,docs/product/gaps/04-workflows-gaps.md,core
+REQ-WF-084,P0,M03,partial,"R,T","Approval request shows the exact tool and arguments fixed at filing, reason and evidence",docs/product/gaps/04-workflows-gaps.md,core
+REQ-WF-085,P0,M03,partial,"R,T",Approved action runs exactly as proposed; permission re-checked at approval and before run,docs/product/gaps/04-workflows-gaps.md,core
+REQ-WF-097,P0,M03,missing,T,Traversal runs a write only through a connection with write access and an enabled policy,docs/product/gaps/04-workflows-gaps.md,core
+REQ-ADM-014,P1,M03,missing,R,Expire a pending approval with no answer; record action_expired; do not run,docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-ADM-017,P1,M03,missing,R,GitHub actions set to approval run as approver only if connected; never shared credentials,docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-ADM-020,P1,M03,missing,T,Extra confirmation when an admin sets an action to Always allow,docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-ADM-021,P1,M03,missing,T,Approval requests expire after one hour; an expired action is proposed again before it runs,docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-ADM-022,P1,M03,partial,T,Service accounts cannot approve actions,docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-ADM-024,P1,M03,missing,T,PagerDuty actions need a person behind them; always approval even under Always allow,docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-DEP-200,P1,M03,missing,R,Action History visible only to administrators,docs/product/gaps/02-deployment-data-security-gaps.md,core
+REQ-DEP-204,P1,M03,missing,T,Remediation ordered rollback first; fixes tested in staging before prod,docs/product/gaps/02-deployment-data-security-gaps.md,core
+REQ-ENG-118,P1,M03,missing,T,Action approval expires after one hour; proposal must be made again,docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-120,P1,M03,partial,T,Prevent service accounts from approving action requests,docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-121,P1,M03,partial,T,PagerDuty action from a Worker or service account needs approval even on Always allow,docs/product/gaps/03-investigation-engine-gaps.md,enterprise
+REQ-ENG-123,P1,M03,partial,R,"Proposed fix shows action, reason, risk level, duration, revertibility",docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-124,P1,M03,partial,"R,T",Confirm recovery on live signals and that the incident's alerts stopped,docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-127,P1,M03,partial,"R,T","Audit trail of every action with reasoning, evidence and requester",docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-201,P1,M03,missing,T,Approved action only when the approver can run investigations and use the connection,docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-GOV-020,P1,M03,partial,R,Built-in read tools default Always allow; admin can block any one,docs/product/gaps/07-governance-identity-gaps.md,core
+REQ-GOV-028,P1,M03,missing,T,Integration access level: Read only or Read and write,docs/product/gaps/07-governance-identity-gaps.md,core
+REQ-GOV-045,P1,M03,partial,"R, T","Approve or reject in web app, Slack and Microsoft Teams",docs/product/gaps/07-governance-identity-gaps.md,core
+REQ-GOV-047,P1,M03,partial,T,Traversal Slack approval runs only after the chat account is confirmed as the user's,docs/product/gaps/07-governance-identity-gaps.md,core
+REQ-GOV-051,P1,M03,missing,R,Failed approval by a person without rights is recorded as denied; request stays pending,docs/product/gaps/07-governance-identity-gaps.md,core
+REQ-GOV-063,P1,M03,missing,R,Retry an action only when its previous outcome was not applied,docs/product/gaps/07-governance-identity-gaps.md,core
+REQ-GOV-075,P1,M03,partial,R,Approved Resolve action records approver and proposing agent together,docs/product/gaps/07-governance-identity-gaps.md,core
+REQ-GOV-076,P1,M03,partial,R,"Each action records reason, source, and expected outcome",docs/product/gaps/07-governance-identity-gaps.md,core
+REQ-GOV-289,P1,M03,partial,T,"Person dismisses an action, status recorded as Dismissed",docs/product/gaps/07-governance-identity-gaps.md,core
+REQ-INT-049,P1,M03,missing,R,Always-allow action runs under shared integration credentials,docs/product/gaps/01-integrations-gaps.md,core
+REQ-INT-052,P1,M03,partial,R,"Action history records requester, approver, permission, identity and outcome",docs/product/gaps/01-integrations-gaps.md,core
+REQ-INT-063,P1,M03,partial,T,Ask-first action proposed for approval; unapproved request expires after one hour,docs/product/gaps/01-integrations-gaps.md,core
+REQ-INT-065,P1,M03,partial,T,Service account cannot approve an action,docs/product/gaps/01-integrations-gaps.md,enterprise
+REQ-INT-066,P1,M03,missing,T,Only people who can run the investigation and use the connection may approve,docs/product/gaps/01-integrations-gaps.md,core
+REQ-INT-069,P1,M03,missing,T,Connection exposes writes only with Read and write access or write-scoped credential,docs/product/gaps/01-integrations-gaps.md,core
+REQ-INT-285,P1,M03,missing,R,Audit Logs API records kept for 30 days,docs/product/gaps/01-integrations-gaps.md,core
+REQ-INT-286,P1,M03,partial,R,Action History proposal ID equals action_id of the matching audit event,docs/product/gaps/01-integrations-gaps.md,core
+REQ-INT-287,P1,M03,missing,T,"Integration create, update and delete events record id, name, type and creator",docs/product/gaps/01-integrations-gaps.md,core
+REQ-INT-297,P1,M03,missing,T,Chat investigation uses identity of the person who sent the message,docs/product/gaps/01-integrations-gaps.md,core
+REQ-INT-298,P1,M03,partial,T,Auto-triggered channel investigation uses Chat service account by default,docs/product/gaps/01-integrations-gaps.md,enterprise
+REQ-INT-299,P1,M03,missing,T,Investigation via API or MCP uses identity of the API key owner,docs/product/gaps/01-integrations-gaps.md,core
+REQ-INT-300,P1,M03,partial,R,Slack or Teams approval card shows exact change and reason; one click runs it,docs/product/gaps/01-integrations-gaps.md,core
+REQ-INT-301,P1,M03,missing,T,Approval from Slack needs a confirmed chat account; unconfirmed gets web link,docs/product/gaps/01-integrations-gaps.md,core
+REQ-INT-302,P1,M03,missing,"R,T",Approval requests visible to requester and approver in Activity or Action History,docs/product/gaps/01-integrations-gaps.md,core
+REQ-SLK-014,P1,M03,partial,R,"Approval card: exact change, Approve and Reject; GitHub sign-in on Slack approval",docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-SLK-038,P1,M03,partial,T,Approver must be linked to a Traversal account; else send a web approval link,docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-VIS-041,P1,M03,partial,R,"Action record: what, why, who approved or rejected, result, source investigation",docs/product/gaps/08-visibility-commercial-gaps.md,core
+REQ-VIS-043,P1,M03,partial,T,"Action status values: Needs approval, Running, Executed, Failed, Blocked, Dismissed, Expired",docs/product/gaps/08-visibility-commercial-gaps.md,core
+REQ-VIS-044,P1,M03,missing,T,"Actions view: filter status and requester, search, 90-day range, CSV export",docs/product/gaps/08-visibility-commercial-gaps.md,core
+REQ-VIS-046,P1,M03,missing,R,"Audit query newest first, 1,000 per page, end cursor, reject windows over 7 days",docs/product/gaps/08-visibility-commercial-gaps.md,enterprise
+REQ-VIS-047,P1,M03,missing,R,"Clients page until no end cursor, even on short pages",docs/product/gaps/08-visibility-commercial-gaps.md,core
+REQ-VIS-164,P1,M03,partial,R,Each action starts at Needs approval; Always allow only after review,docs/product/gaps/08-visibility-commercial-gaps.md,core
+REQ-VIS-183,P1,M03,partial,"R,T",Write-action list with default policy and approval accompanies read-only claim,docs/product/gaps/08-visibility-commercial-gaps.md,core
+REQ-WF-080,P1,M03,missing,R,Team or task policy overrides organization policy; most specific applies,docs/product/gaps/04-workflows-gaps.md,core
+REQ-WF-083,P1,M03,missing,R,MCP tool treated as a write tool unless it can be confirmed read-only,docs/product/gaps/04-workflows-gaps.md,core
+REQ-WF-086,P1,M03,missing,T,Approval request expires after one hour; expired action must be proposed again,docs/product/gaps/04-workflows-gaps.md,core
+REQ-WF-090,P1,M03,missing,R,GitHub action runs as the approver's own identity; no fallback to shared credentials,docs/product/gaps/04-workflows-gaps.md,core
+REQ-WF-091,P1,M03,missing,R,"Approver's GitHub user token stored encrypted for at most 8 hours, not refreshed",docs/product/gaps/04-workflows-gaps.md,core
+REQ-WF-133,P1,M03,missing,R,"App for GitHub write tools requires Read and write on Contents, Pull requests, Actions",docs/product/gaps/04-workflows-gaps.md,core
+REQ-API-071,P0,M04,missing,R/T,Both products authenticate REST calls with a Bearer token over HTTPS,docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-DEP-167,P0,M04,missing,T,"Browser sessions use PKCE, secure strict-same-site cookies, CSRF protection",docs/product/gaps/02-deployment-data-security-gaps.md,core
+REQ-GOV-124,P0,M04,missing,T,"Browser sign-in uses OIDC with PKCE, short-lived tokens, HTTPS-only cookies, CSRF protection",docs/product/gaps/07-governance-identity-gaps.md,core
+REQ-INT-277,P0,M04,missing,T,"Browser sign-in uses OIDC with PKCE, short-lived tokens and HTTPS-only cookies",docs/product/gaps/01-integrations-gaps.md,core
+REQ-API-004,P1,M04,missing,T,401 includes WWW-Authenticate: Bearer; 405 includes Allow,docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-API-005,P1,M04,missing,T,"Accept personal, service-account and MCP keys as Bearer; role rule per endpoint",docs/product/gaps/06-interfaces-apis-gaps.md,enterprise
+REQ-API-006,P1,M04,missing,T,Key revocation takes effect at once; later requests get 401,docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-API-011,P1,M04,missing,T,"GET sessions returns only V1 API sessions, scoped by role and key type",docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-API-033,P1,M04,missing,R,Rate-limit each token to 120 requests per minute; 429 with Retry-After,docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-DEP-214,P1,M04,partial,T,Slack and Teams apps verify inbound requests,docs/product/gaps/02-deployment-data-security-gaps.md,core
+REQ-GOV-052,P1,M04,missing,T,Only a person who can run investigations and use the connection may approve,docs/product/gaps/07-governance-identity-gaps.md,core
+REQ-GOV-053,P1,M04,partial,T,Service accounts never approve an action,docs/product/gaps/07-governance-identity-gaps.md,enterprise
+REQ-GOV-054,P1,M04,missing,R,Approver needs the rights the action itself requires,docs/product/gaps/07-governance-identity-gaps.md,core
+REQ-GOV-146,P1,M04,missing,R,"Two organization roles, Member and Admin; Admin includes every Member permission",docs/product/gaps/07-governance-identity-gaps.md,core
+REQ-GOV-204,P1,M04,missing,T,Revoked or missing key returns 401; insufficient role returns 403,docs/product/gaps/07-governance-identity-gaps.md,core
+REQ-GOV-211,P1,M04,missing,T,Member role or higher for Sessions and Knowledge APIs; Admin for event logs,docs/product/gaps/07-governance-identity-gaps.md,core
+REQ-GOV-212,P1,M04,missing,T,Follow-up requires the requester to own the session,docs/product/gaps/07-governance-identity-gaps.md,core
+REQ-INT-278,P1,M04,missing,T,"Restricted connection usable only by selected users, groups, service accounts; at least one",docs/product/gaps/01-integrations-gaps.md,enterprise
+REQ-INT-279,P1,M04,missing,T,New connection defaults to Open access,docs/product/gaps/01-integrations-gaps.md,enterprise
+REQ-INT-280,P1,M04,missing,T,Only org admins change which users and service accounts may use a connection,docs/product/gaps/01-integrations-gaps.md,enterprise
+REQ-INT-282,P1,M04,missing,T,Investigation leaves out any connection the initiating user cannot use,docs/product/gaps/01-integrations-gaps.md,enterprise
+REQ-KNW-002,P1,M04,missing,R,Team admins manage team knowledge; team members read only,docs/product/gaps/05-knowledge-learning-gaps.md,enterprise
+REQ-KNW-017,P1,M04,partial,T,Org member or higher can browse and edit team-written knowledge,docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-018,P1,M04,missing,T,Exclude read-only members and setup-only users from knowledge bank,docs/product/gaps/05-knowledge-learning-gaps.md,enterprise
+REQ-KNW-034,P1,M04,missing,R,"Configure external sources per team, not for the whole organisation",docs/product/gaps/05-knowledge-learning-gaps.md,enterprise
+REQ-KNW-082,P1,M04,missing,T,"Require member role or higher on every knowledge-file endpoint, per org",docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-094,P1,M04,partial,T,Let any Org member or higher review memory proposals,docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-173,P1,M04,partial,R,Keep raw telemetry out of storage beyond investigations; keep summaries and metadata,docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-187,P1,M04,missing,R,Restrict knowledge admin to team admins for their teams and org admins for all,docs/product/gaps/05-knowledge-learning-gaps.md,enterprise
+REQ-KNW-188,P1,M04,missing,T,Restrict the knowledge bank to users with the Org member role or higher,docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-189,P1,M04,missing,T,Restrict every knowledge-file endpoint to member role or higher,docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-200,P1,M04,missing,"R,T",Show a limit or retention statement for learned knowledge in the product or contract,docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-MCP-002,P1,M04,missing,R,Accept OAuth sign-in or bearer token (personal or org) in Authorization header,docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-MCP-010,P1,M04,missing,T,Connection with no Authorization header starts browser OAuth sign-in,docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-MCP-011,P1,M04,missing,T,Return 403 after sign-in when sign-in is not enabled for the organization,docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-MCP-012,P1,M04,missing,T,"MCP keys created in Settings, shown once, rejected by REST API",docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-MCP-018,P1,M04,missing,T,list_investigations lists all org investigations only for an OAuth org admin,docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-SLK-046,P1,M04,missing,T,Read-only member cannot start an investigation from Slack,docs/product/gaps/06-interfaces-apis-gaps.md,enterprise
+REQ-VIS-037,P1,M04,missing,T,"Users see investigations they started or opened, and Worker ones",docs/product/gaps/08-visibility-commercial-gaps.md,core
+REQ-VIS-038,P1,M04,missing,T,Org admin signed in via OAuth lists every investigation in the org,docs/product/gaps/08-visibility-commercial-gaps.md,core
+REQ-VIS-042,P1,M04,missing,R,Action history visible to administrators only,docs/product/gaps/08-visibility-commercial-gaps.md,core
+REQ-VIS-101,P1,M04,missing,T,Non-admin members see only their own usage,docs/product/gaps/08-visibility-commercial-gaps.md,core
+REQ-WEB-001,P1,M04,missing,R,Investigations and Alerts tabs; manual start from Alerts tab,docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-WEB-002,P1,M04,partial,R,"Investigation view: theories, evidence trail, report with citations",docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-WEB-003,P1,M04,partial,R,"Steer, @-mention, reinvestigate, thumbs controls on investigation",docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-WEB-006,P1,M04,missing,R,Deep Investigation button in chat; /rca escalates a standalone chat,docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-WEB-007,P1,M04,missing,T,Composer takes free text or pasted incident; extracts entities and time window,docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-WEB-018,P1,M04,missing,T,"Settings: personalization, channels, actions, usage, keys, MCP, connectors",docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-WEB-019,P1,M04,missing,T,"Actions page with Policies and Activity tabs, admin-only",docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-INT-120,P0,M05,missing,R,Generic alert webhook accepts ingest token as Bearer header or token query,docs/product/gaps/01-integrations-gaps.md,core
+REQ-INT-121,P0,M05,partial,R,"Webhook template produces JSON with id, time (ISO 8601) and action fire, warn, resolve",docs/product/gaps/01-integrations-gaps.md,core
+REQ-API-067,P1,M05,partial,R,"Alert webhook: bearer header or token query; template renders id, time, action (fire, warn, resolve)",docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-API-068,P1,M05,missing,R,"Reject a template output that lacks id, time or action",docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-INT-122,P1,M05,missing,R,Webhook health check reports a missing required field or invalid JSON,docs/product/gaps/01-integrations-gaps.md,core
+REQ-INT-125,P1,M05,missing,R,Sentry alert rule sends through internal integration with Alert Rule Action,docs/product/gaps/01-integrations-gaps.md,core
+REQ-INT-126,P1,M05,partial,R,Auto-join webhook takes channelId and channelType with bearer token shown once,docs/product/gaps/01-integrations-gaps.md,core
+REQ-INT-129,P1,M05,missing,T,Traversal reads alerts through connected API; no inbound alert webhook,docs/product/gaps/01-integrations-gaps.md,core
+REQ-INT-130,P1,M05,missing,R,CloudWatch alarm state transitions ingested when AWS connected,docs/product/gaps/01-integrations-gaps.md,core
+REQ-INT-131,P1,M05,missing,R,Alert filter decides auto-investigation; Slack alert channel decides where to respond,docs/product/gaps/01-integrations-gaps.md,core
+REQ-INT-132,P1,M05,partial,R,Alert matching no filter investigable on demand with @Resolve /rca,docs/product/gaps/01-integrations-gaps.md,core
+REQ-SLK-007,P1,M05,partial,R,"Channel match by wildcard pattern, or by auto-join webhook",docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-SLK-034,P1,M05,missing,T,"Reply to every alert in a watched channel with a verdict, impact and fixes",docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-SLK-035,P1,M05,partial,T,Reuse an earlier finding and say so when root cause matches,docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-WEB-004,P1,M05,missing,R,Triage thread with Continue Investigation escalation button,docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-WEB-054,P1,M05,missing,R,Incident Channels: Create webhook action; token shown once,docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-DEP-205,P0,M06,partial,T,Record every Worker action with reasoning and evidence in audit log,docs/product/gaps/02-deployment-data-security-gaps.md,core
+REQ-GOV-077,P0,M06,partial,R,"Record request, approval, rejection, expiry, start, result and failure as events",docs/product/gaps/07-governance-identity-gaps.md,core
+REQ-GOV-078,P0,M06,partial,R,"Action event carries action_id, tool, integration, permission, source, team, Task, credential, outcome",docs/product/gaps/07-governance-identity-gaps.md,core
+REQ-GOV-098,P0,M06,partial,R,Audit records never include authentication secrets or tokens,docs/product/gaps/07-governance-identity-gaps.md,core
+REQ-DEP-065,P1,M06,partial,R,"Audit each external HTTP call: method, URL, body, status, outcome",docs/product/gaps/02-deployment-data-security-gaps.md,core
+REQ-DEP-066,P1,M06,partial,R,Audit records never contain auth tokens from headers,docs/product/gaps/02-deployment-data-security-gaps.md,core
+REQ-DEP-124,P1,M06,missing,R,"Keep audit events, including tool-permission events, 30 days",docs/product/gaps/02-deployment-data-security-gaps.md,core
+REQ-DEP-125,P1,M06,partial,R,"Audit query range max 7 days, default 24 h, page 1 to 1000",docs/product/gaps/02-deployment-data-security-gaps.md,core
+REQ-DEP-126,P1,M06,missing,R,Audit consumers page by end_before and dedupe by event_id,docs/product/gaps/02-deployment-data-security-gaps.md,enterprise
+REQ-DEP-138,P1,M06,missing,T,Usage telemetry never contains customer data,docs/product/gaps/02-deployment-data-security-gaps.md,core
+REQ-GOV-079,P1,M06,missing,R,Action History visible to admins only,docs/product/gaps/07-governance-identity-gaps.md,core
+REQ-GOV-080,P1,M06,partial,R,Action History searchable by Proposal ID; Proposal ID equals action_id,docs/product/gaps/07-governance-identity-gaps.md,core
+REQ-GOV-085,P1,M06,missing,R,Each save of tool permissions recorded as an event with from and to values,docs/product/gaps/07-governance-identity-gaps.md,core
+REQ-GOV-089,P1,M06,missing,R,"Audit log records sign-in, logout, authorization, role, API and team configuration changes",docs/product/gaps/07-governance-identity-gaps.md,core
+REQ-GOV-090,P1,M06,partial,R,"Audit API accepts start, end, limit, category, activity_type, action_id, team_id",docs/product/gaps/07-governance-identity-gaps.md,enterprise
+REQ-GOV-091,P1,M06,missing,R,"With neither start nor end, audit API returns the last 24 hours",docs/product/gaps/07-governance-identity-gaps.md,core
+REQ-GOV-092,P1,M06,missing,R,Audit API rejects a time range over 7 days with HTTP 400,docs/product/gaps/07-governance-identity-gaps.md,core
+REQ-GOV-093,P1,M06,missing,R,Audit API paginates newest to oldest with end_before cursor,docs/product/gaps/07-governance-identity-gaps.md,enterprise
+REQ-GOV-094,P1,M06,missing,R,Audit consumers de-duplicate records by event_id,docs/product/gaps/07-governance-identity-gaps.md,core
+REQ-GOV-097,P1,M06,missing,R,"Audit records exclude what was sent to the tool, what it returned, and the reason",docs/product/gaps/07-governance-identity-gaps.md,core
+REQ-GOV-099,P1,M06,missing,R,API-activity records replace sensitive header values with REDACTED,docs/product/gaps/07-governance-identity-gaps.md,core
+REQ-GOV-102,P1,M06,missing,T,"Event log endpoint Admin only, 100 requests per minute",docs/product/gaps/07-governance-identity-gaps.md,enterprise
+REQ-GOV-103,P1,M06,partial,T,"Event log newest first with type, time range, page and limit (max 100)",docs/product/gaps/07-governance-identity-gaps.md,core
+REQ-GOV-107,P1,M06,partial,R,Each action followable by filtering on action_id,docs/product/gaps/07-governance-identity-gaps.md,core
+REQ-GOV-108,P1,M06,partial,T,"Investigation keeps reasoning chain: hypotheses, evidence, final diagnosis",docs/product/gaps/07-governance-identity-gaps.md,core
+REQ-ENG-050,P1,M07,partial,"R,T",Generate multiple candidate root-cause hypotheses per investigation,docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-051,P1,M07,missing,"R,T","Test each hypothesis in parallel on metrics, logs, traces, deploys, code",docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-052,P1,M07,partial,R,"Mark each hypothesis confirmed, ruled out or traced downstream",docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-053,P1,M07,partial,"R,T",List each ruled-out hypothesis with the evidence that eliminated it,docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-058,P1,M07,partial,R,"Investigator, verifier and communicator roles",docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-059,P1,M07,partial,R,Verifier checks each hypothesis against production evidence before report,docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-060,P1,M07,missing,R,Discard conclusions that fail verification instead of reporting them,docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-061,P1,M07,partial,R,Verifier re-runs queries to reproduce a conclusion before standing by it,docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-065,P1,M07,partial,"R,T",Distinguish originating failure from downstream symptoms,docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-067,P1,M07,partial,T,One causally consistent root cause with evidence chain and remediation path,docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-068,P1,M07,missing,R,"Causal chain from root cause to trigger, each link cites evidence",docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-070,P1,M07,partial,T,"State scope, impact, evidence chain, remediation, missing or contradictory evidence",docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-071,P1,M07,partial,"R,T","Citation for each finding: metric, log, deploy, diff, PR, topology",docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-074,P1,M07,partial,R,Evidence trail of every query and data point used,docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-079,P1,M07,partial,T,"Report: summary, confidence, evidence, anomalies, timeline, impact, next steps",docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-084,P1,M07,missing,T,Flag Low-confidence results as needing human confirmation,docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-085,P1,M07,partial,T,"Present hypotheses, including ruled-out ones, in the report",docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-099,P1,M07,missing,T,Feedback control on every chat-platform report,docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-101,P1,M07,partial,"R,T",Continue investigation on a follow-up in its thread or web session,docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-109,P1,M07,partial,T,"On stop: cancel in-flight work, propagate, release sandbox, finalise with findings",docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-113,P1,M07,missing,"R,T",Thumbs-up and thumbs-down feedback per investigation,docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-114,P1,M07,missing,R,Record the user's description when feedback is thumbs-down,docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-155,P1,M07,partial,"R,T","Per investigation, store hypotheses, evidence considered and reasoning chain as a record",docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-213,P1,M07,partial,T,Slack or Teams report with citations linked to sources and a web app link,docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-VIS-035,P1,M07,partial,R,Investigation keeps report revision history; milestones derived from it,docs/product/gaps/08-visibility-commercial-gaps.md,core
+REQ-VIS-036,P1,M07,partial,R,"List investigations by team, time window and alert labels, cursor paging",docs/product/gaps/08-visibility-commercial-gaps.md,core
+REQ-VIS-039,P1,M07,partial,R,"Escalation decision records reason, cited evidence and firing-to-decision time",docs/product/gaps/08-visibility-commercial-gaps.md,core
+REQ-VIS-058,P1,M07,partial,T,"Root-cause confidence High, Medium or Low, with completeness explanation",docs/product/gaps/08-visibility-commercial-gaps.md,core
+REQ-VIS-059,P1,M07,partial,"R,T","Each claim cites evidence, with clickable citations opening the data",docs/product/gaps/08-visibility-commercial-gaps.md,core
+REQ-VIS-060,P1,M07,partial,R,Investigation API returns three milestones with timestamp and elapsed seconds,docs/product/gaps/08-visibility-commercial-gaps.md,core
+REQ-VIS-061,P1,M07,missing,R,Milestone elapsed seconds exclude time waiting for human response,docs/product/gaps/08-visibility-commercial-gaps.md,core
+REQ-VIS-062,P1,M07,missing,R,"Milestone record has measured flag, true only from revision history",docs/product/gaps/08-visibility-commercial-gaps.md,core
+REQ-VIS-063,P1,M07,missing,R,Measured false: API still returns investigation end time,docs/product/gaps/08-visibility-commercial-gaps.md,core
+REQ-VIS-064,P1,M07,missing,R,Measured true: API returns a converged root cause milestone,docs/product/gaps/08-visibility-commercial-gaps.md,core
+REQ-ENG-001,P1,M08,missing,R,"Alert filter per alert: Off, Investigate or Handle pages",docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-002,P1,M08,missing,R,Investigate-level filter defaults to Adaptive mode,docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-003,P1,M08,missing,R,"Triage, Adaptive and Always deep modes selectable per filter",docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-004,P1,M08,missing,R,"Deep investigation for every Handle-pages match, no mode choice",docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-005,P1,M08,missing,R,Filter change into or out of Handle pages needs Review and apply,docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-006,P1,M08,missing,R,Reply in thread of each matching alert in alert channels,docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-007,P1,M08,missing,R,Continue Investigation control on Triage results that escalate,docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-009,P1,M08,missing,R,Close-or-escalate decision per paged alert before deep run ends,docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-010,P1,M08,missing,R,Escalate a paged alert whenever a close lacks cited evidence,docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-012,P1,M08,missing,R,Keep paging-tool escalation timeout as fallback,docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-013,P1,M08,missing,R,Record Would close and Would escalate without changing routing,docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-014,P1,M08,partial,R,"Auto-join webhook with channel ID, type and bearer token",docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-015,P1,M08,partial,R,Wildcard channel name pattern with * and ?,docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-016,P1,M08,partial,R,Start investigation when agent is invited to a matching channel,docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-018,P1,M08,partial,T,Auto-deploy rule joins and investigates new matching channels,docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-033,P1,M08,partial,T,Answer a repeated alert once in full and link each duplicate,docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-035,P1,M08,partial,R,"Triage uses attached runbook, or builds impact estimate if none",docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-036,P1,M08,missing,R,"Triage outcomes: silence, group, route to team, go deeper",docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-096,P1,M08,partial,"R,T",Investigation summary posted in the same thread as the triggering message,docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-218,P1,M08,missing,R,"Send each Primary On-call decision to the alert thread with outcome, page, reason, buttons",docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-GOV-260,P1,M08,partial,R,Deterministic guardrails an admin can use to block auto-execution of any action,docs/product/gaps/07-governance-identity-gaps.md,core
+REQ-GOV-262,P1,M08,partial,R,Investigation or action interrogable after the fact: what the agent saw and why,docs/product/gaps/07-governance-identity-gaps.md,core
+REQ-GOV-264,P1,M08,partial,T,"Confidence High, Medium or Low on each root cause; Low described as needing human confirmation",docs/product/gaps/07-governance-identity-gaps.md,core
+REQ-GOV-266,P1,M08,partial,T,"Worker shows the evidence behind a proposed action, including when it would make things worse",docs/product/gaps/07-governance-identity-gaps.md,core
+REQ-GOV-280,P1,M08,partial,T,Self-healing limited to fixes the team chose; out-of-scope changes go to normal review,docs/product/gaps/07-governance-identity-gaps.md,core
+REQ-GOV-281,P1,M08,partial,T,Organization starts read-only; remediation added later behind approval policies,docs/product/gaps/07-governance-identity-gaps.md,core
+REQ-GOV-282,P1,M08,partial,R,Access starts read-only and does only what the team allows,docs/product/gaps/07-governance-identity-gaps.md,enterprise
+REQ-VIS-011,P1,M08,missing,R,Investigations list with escalation decision column and filter per decision,docs/product/gaps/08-visibility-commercial-gaps.md,core
+REQ-VIS-027,P1,M08,missing,T,"Alert verdict: Address Now, Address Soon or Alert Needs Update",docs/product/gaps/08-visibility-commercial-gaps.md,core
+REQ-VIS-028,P1,M08,missing,T,Alert Worker reacts to each alert with its verdict,docs/product/gaps/08-visibility-commercial-gaps.md,core
+REQ-VIS-029,P1,M08,partial,T,Duplicate fires get one full response; duplicates link to it,docs/product/gaps/08-visibility-commercial-gaps.md,core
+REQ-VIS-099,P1,M08,missing,R,"Adaptive mode: alert starts as triage, metered as investigation only if it escalates",docs/product/gaps/08-visibility-commercial-gaps.md,core
+REQ-VIS-160,P1,M08,missing,R,Primary on-call setup starts with paging-tool test and Investigate-only filter,docs/product/gaps/08-visibility-commercial-gaps.md,core
+REQ-VIS-163,P1,M08,partial,R,Shadow mode records a decision for every alert while rotation runs unchanged,docs/product/gaps/08-visibility-commercial-gaps.md,core
+REQ-WF-001,P1,M08,missing,R,Alert filter from condition set with live 24-hour match count,docs/product/gaps/04-workflows-gaps.md,core
+REQ-WF-002,P1,M08,missing,R,"Three filter levels: Off, Investigate, Handle pages",docs/product/gaps/04-workflows-gaps.md,core
+REQ-WF-003,P1,M08,missing,R,Filter change to or from Handle pages pending until admin Review and apply,docs/product/gaps/04-workflows-gaps.md,core
+REQ-WF-004,P1,M08,missing,R,Review and apply shows paging-tool changes or manual steps,docs/product/gaps/04-workflows-gaps.md,core
+REQ-WF-005,P1,M08,partial,R,"Handle-pages filter always runs deep investigation, no mode choice",docs/product/gaps/04-workflows-gaps.md,core
+REQ-WF-006,P1,M08,missing,R,"Investigate filter offers Adaptive, Triage, Always deep",docs/product/gaps/04-workflows-gaps.md,core
+REQ-WF-007,P1,M08,missing,R,Pages route to Resolve first; engineer paged only on escalation or timeout,docs/product/gaps/04-workflows-gaps.md,core
+REQ-WF-008,P1,M08,missing,R,Each paging alert records exactly one decision state,docs/product/gaps/04-workflows-gaps.md,core
+REQ-WF-009,P1,M08,partial,R,"Decision shows plain reason, cited evidence, time-to-decision",docs/product/gaps/04-workflows-gaps.md,core
+REQ-WF-010,P1,M08,missing,R,Close allowed only with cited evidence; unconfirmed close escalates,docs/product/gaps/04-workflows-gaps.md,core
+REQ-WF-012,P1,M08,missing,R,"Page acknowledged, resolved or reassigned by a person is left unchanged",docs/product/gaps/04-workflows-gaps.md,core
+REQ-WF-013,P1,M08,missing,R,Investigate mode records Would close and Would escalate without changing paging,docs/product/gaps/04-workflows-gaps.md,core
+REQ-WF-015,P1,M08,missing,R,"Escalation criteria as free text up to 40,000 characters, with revisions and Restore",docs/product/gaps/04-workflows-gaps.md,core
+REQ-WF-016,P1,M08,missing,R,"Criteria change applies to next page only, not to earlier investigations",docs/product/gaps/04-workflows-gaps.md,core
+REQ-WF-020,P1,M08,missing,R,"Daily digest at 09:00 Pacific to primary on-call, covering 24 hours",docs/product/gaps/04-workflows-gaps.md,core
+REQ-WF-021,P1,M08,missing,R,Digest can also post to up to 10 extra channels,docs/product/gaps/04-workflows-gaps.md,core
+REQ-WF-024,P1,M08,missing,R,"If Resolve cannot close a page in the paging tool, it escalates instead",docs/product/gaps/04-workflows-gaps.md,core
+REQ-WF-025,P1,M08,partial,T,Alert Workers reply in the alert thread with one verdict label,docs/product/gaps/04-workflows-gaps.md,core
+REQ-WF-026,P1,M08,partial,T,"Verdict derived from telemetry, prior investigations, tickets and discussion",docs/product/gaps/04-workflows-gaps.md,core
+REQ-WF-027,P1,M08,partial,T,Duplicate fire of an investigated alert gets one response; duplicates link to it,docs/product/gaps/04-workflows-gaps.md,core
+REQ-WF-028,P1,M08,missing,T,User corrects a verdict by @mention; Worker re-investigates when context changes,docs/product/gaps/04-workflows-gaps.md,core
+REQ-WF-033,P1,M08,partial,T,Alert sharing a root cause with an investigated alert reuses its finding,docs/product/gaps/04-workflows-gaps.md,core
+REQ-WF-034,P1,M08,partial,R,"Alert channels typed Alert, Change event or General; only Alert auto-investigates",docs/product/gaps/04-workflows-gaps.md,core
+REQ-WF-035,P1,M08,partial,R,Investigation reads every knowledge item tied to the alert and its teams,docs/product/gaps/04-workflows-gaps.md,core
+REQ-WF-036,P1,M08,partial,R,Runbook linked to an alert rule is used in full whenever it fires,docs/product/gaps/04-workflows-gaps.md,core
+REQ-WF-037,P1,M08,partial,R,Resolve replies in the alert thread for every investigated alert,docs/product/gaps/04-workflows-gaps.md,core
+REQ-WF-039,P1,M08,missing,R,Continue Investigation escalates a Triage to deep investigation at any time,docs/product/gaps/04-workflows-gaps.md,core
+REQ-WF-041,P1,M08,partial,T,No paging or routing change without write access and an enabled policy,docs/product/gaps/04-workflows-gaps.md,core
+REQ-WF-042,P1,M08,partial,T,Worker without write access gives verdict and recommendation only,docs/product/gaps/04-workflows-gaps.md,core
+REQ-WF-043,P1,M08,partial,R,Joins incident channel from authenticated webhook with channelId; token shown once,docs/product/gaps/04-workflows-gaps.md,core
+REQ-WF-044,P1,M08,partial,R,Invited to a channel matching a wildcard pattern starts investigation,docs/product/gaps/04-workflows-gaps.md,core
+REQ-KNW-186,P0,M09,partial,R,Store integration tokens in a secret manager so they can rotate without chart changes,docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-DEP-081,P1,M09,missing,T,Kubernetes API certificate validated with upstream trust config,docs/product/gaps/02-deployment-data-security-gaps.md,core
+REQ-DEP-130,P1,M09,missing,R,"Source code streamed from GitHub, never mirrored, except small snippets",docs/product/gaps/02-deployment-data-security-gaps.md,core
+REQ-DEP-140,P1,M09,missing,T,"In BYOC, alerts from in-environment telemetry still egress to PagerDuty",docs/product/gaps/02-deployment-data-security-gaps.md,enterprise
+REQ-DEP-210,P1,M09,missing,T,Repository checkouts in ephemeral sandbox limited to allowed repos,docs/product/gaps/02-deployment-data-security-gaps.md,core
+REQ-DEP-211,P1,M09,missing,T,Reject customer repository writes unless explicitly granted,docs/product/gaps/02-deployment-data-security-gaps.md,core
+REQ-DEP-212,P1,M09,missing,T,Repository access uses read-only Git operations,docs/product/gaps/02-deployment-data-security-gaps.md,core
+REQ-DEP-213,P1,M09,missing,"R,T","Kubernetes access without secrets, pods/exec, port-forward, writes or wildcards",docs/product/gaps/02-deployment-data-security-gaps.md,core
+REQ-DEP-220,P1,M09,missing,R,GitHub App read-only on code and PRs keeps investigate-only,docs/product/gaps/02-deployment-data-security-gaps.md,core
+REQ-GOV-008,P1,M09,missing,R,MCP tool is a write tool unless confirmed read-only,docs/product/gaps/07-governance-identity-gaps.md,core
+REQ-GOV-029,P1,M09,missing,R,"AWS write and destructive classes each take Blocked, Needs approval or Always allow",docs/product/gaps/07-governance-identity-gaps.md,core
+REQ-GOV-030,P1,M09,missing,R,AWS command runs only if write role IAM and tool permission both allow it,docs/product/gaps/07-governance-identity-gaps.md,core
+REQ-GOV-037,P1,M09,missing,T,Admin lists blocked MCP tools by name per MCP integration,docs/product/gaps/07-governance-identity-gaps.md,core
+REQ-GOV-038,P1,M09,missing,T,"Kubernetes integration read-only; no secrets, exec, port-forward, wildcards",docs/product/gaps/07-governance-identity-gaps.md,core
+REQ-INT-054,P1,M09,missing,R,Git connection with disableWrites true rejects every write tool,docs/product/gaps/01-integrations-gaps.md,core
+REQ-INT-055,P1,M09,missing,R,Token-only Git connection with disableWrites omitted defaults to read-only,docs/product/gaps/01-integrations-gaps.md,core
+REQ-INT-057,P1,M09,missing,R,"AWS write tools only when IAM and tool permissions allow, in connection region",docs/product/gaps/01-integrations-gaps.md,core
+REQ-INT-058,P1,M09,missing,R,Removal AWS commands governed by separate permission from update commands,docs/product/gaps/01-integrations-gaps.md,core
+REQ-INT-072,P1,M09,missing,T,Code integrations reject customer repository writes,docs/product/gaps/01-integrations-gaps.md,core
+REQ-INT-073,P1,M09,missing,T,Kubernetes investigations allow only read-only kubectl; reject mutating or chained commands,docs/product/gaps/01-integrations-gaps.md,core
+REQ-INT-075,P1,M09,missing,"R,T",AWS uses cross-account IAM role with External ID; no long-lived keys,docs/product/gaps/01-integrations-gaps.md,core
+REQ-INT-076,P1,M09,missing,T,CloudWatch queries only the regions configured on the connection,docs/product/gaps/01-integrations-gaps.md,core
+REQ-INT-077,P1,M09,missing,R,CloudWatch queries only log groups on the allow list when set,docs/product/gaps/01-integrations-gaps.md,core
+REQ-INT-084,P1,M09,missing,R,Elasticsearch queries limited to indices matched by indexAllowList,docs/product/gaps/01-integrations-gaps.md,core
+REQ-INT-085,P1,M09,missing,R,Kubernetes reads limited to namespaceIncludeList when set,docs/product/gaps/01-integrations-gaps.md,core
+REQ-INT-096,P1,M09,missing,R,"Group data by environment; never link alerts, logs and dashboards across environment names",docs/product/gaps/01-integrations-gaps.md,core
+REQ-INT-101,P1,M09,missing,T,GitHub Repositories or Organization scope narrows repos Traversal can access,docs/product/gaps/01-integrations-gaps.md,core
+REQ-INT-104,P1,M09,missing,T,Kubernetes integration bound to one cluster,docs/product/gaps/01-integrations-gaps.md,core
+REQ-INT-105,P1,M09,missing,T,Mimir or Loki sends X-Scope-OrgID on every request when org ID set,docs/product/gaps/01-integrations-gaps.md,core
+REQ-INT-192,P1,M09,missing,"R,T","Traversal Sentry uses only read scopes: event, project, releases, org, member, team, alerts",docs/product/gaps/01-integrations-gaps.md,core
+REQ-INT-193,P1,M09,missing,T,Traversal Sentry does not use the DSN for reads,docs/product/gaps/01-integrations-gaps.md,core
+REQ-INT-204,P1,M09,missing,"R,T","Datadog needs API key, application key and site; app key includes metrics_read and timeseries_query",docs/product/gaps/01-integrations-gaps.md,core
+REQ-INT-211,P1,M09,partial,T,"Traversal Grafana uses service account Viewer for reads, Editor for writes",docs/product/gaps/01-integrations-gaps.md,core
+REQ-INT-226,P1,M09,missing,T,Traversal GitHub PAT uses repo and read:org scopes,docs/product/gaps/01-integrations-gaps.md,core
+REQ-INT-236,P1,M09,missing,R,Resolve AWS needs read role with four managed policies and External ID; optional write role,docs/product/gaps/01-integrations-gaps.md,core
+REQ-INT-237,P1,M09,missing,R,Resolve AWS states the read role needs no write permissions,docs/product/gaps/01-integrations-gaps.md,core
+REQ-INT-238,P1,M09,missing,T,Traversal AWS cross-account role with sts:ExternalId set per organisation,docs/product/gaps/01-integrations-gaps.md,core
+REQ-INT-245,P1,M09,missing,"R,T","Kubernetes Satellite ClusterRole grants only get, list and watch",docs/product/gaps/01-integrations-gaps.md,core
+REQ-INT-246,P1,M09,missing,T,Traversal Kubernetes uses ServiceAccount TokenRequest; static token only if unsupported,docs/product/gaps/01-integrations-gaps.md,core
+REQ-KNW-007,P1,M09,missing,R,"Read dashboards from Datadog, Grafana and New Relic for guidance",docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-022,P1,M09,partial,R,"Import runbooks, docs and skills from a GitHub directory scoped to a team",docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-024,P1,M09,missing,R,Refuse to add an external source until its integration is connected,docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-025,P1,M09,partial,R,"Initial sync on add, then recurring sync, with a manual sync action",docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-026,P1,M09,partial,R,"Show sync status, last successful refresh and failed syncs per source",docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-027,P1,M09,missing,R,Remove imported doc at next sync when its source file was moved or deleted,docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-028,P1,M09,missing,R,Overwrite any in-Resolve edit to an imported document at next sync,docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-029,P1,M09,partial,R,Import only `.md` files by default and skip other types without failing,docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-031,P1,M09,partial,R,Walk all `.md` files at any depth under the configured directory,docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-032,P1,M09,partial,R,Reject a source path that contains `..`,docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-171,P1,M09,missing,T,Use Kubernetes RBAC as the authoritative boundary for what the integration may read,docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-175,P1,M09,missing,R,"Define each integration with a type, a create flag, a secretName and a connection block",docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-178,P1,M09,missing,R,Require a Datadog application key with the ten listed scopes,docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-179,P1,M09,missing,R,Accept a Datadog site as a domain only; reject a full URL,docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-184,P1,M09,missing,R,Watch all Kubernetes namespaces when the include list is empty,docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-185,P1,M09,partial,R,"Give the Satellite at least 8 GB memory, with 8192 MB as the ECS default",docs/product/gaps/05-knowledge-learning-gaps.md,enterprise
+REQ-KNW-100,P0,M10,partial,R,"Keep background-agent memory, tasks and intermediate files across restarts",docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-ENG-090,P1,M10,missing,T,"Post-mortem draft: summary, timeline, five whys, comparison, suggested alerts",docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-091,P1,M10,missing,T,Post post-mortem draft when channel agrees the incident is resolved,docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-092,P1,M10,missing,T,Post-mortem requested by mention or from the web app,docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-100,P1,M10,missing,T,Memory proposal card in a thread when the agent proposes to remember,docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-142,P1,M10,partial,R,Use a runbook linked to an alert rule in full; find unlinked by relevance,docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-144,P1,M10,partial,"R,T",Person approves every memory or knowledge proposal before it takes effect,docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-145,P1,M10,partial,"R,T",Turn an engineer's correction into a reusable skill or knowledge item,docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-154,P1,M10,partial,R,Shared memory across agents that persists learnings from investigations,docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-GEN-006,P1,M10,missing,R/T,Thumbs or written feedback on an investigation,docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-KNW-001,P1,M10,missing,R,Org and team tiers per knowledge type; team content wins on match,docs/product/gaps/05-knowledge-learning-gaps.md,enterprise
+REQ-KNW-003,P1,M10,partial,R,Team and org Resolve.md included in every chat and investigation,docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-004,P1,M10,partial,R,Link an alert runbook to an alert rule; full content used when it fires,docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-005,P1,M10,partial,R,"Retrieve unlinked runbooks and docs by relevance, not full content",docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-030,P1,M10,missing,R,Import `SKILL.md` as a skill and other `.md` files as runbook artifacts,docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-038,P1,M10,partial,R,"Let chats add or update Resolve.md, a runbook or a doc",docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-040,P1,M10,partial,R,Propose new runbooks and doc edits from investigations as reviewable diffs,docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-044,P1,M10,missing,"R,T",Store each skill as `SKILL.md` with YAML front matter name and description,docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-045,P1,M10,partial,R,"Validate skill name: 1 to 64 chars, lowercase, digits, hyphens, no edge or double hyphens",docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-046,P1,M10,missing,R,Limit a skill description to 1024 characters,docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-047,P1,M10,missing,R,Load only name and description at discovery; full body when a task matches,docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-048,P1,M10,partial,R,Select a skill automatically when its description matches the task,docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-049,P1,M10,missing,R,Invoke a skill by slash command named after the skill,docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-050,P1,M10,missing,R,Pass the text typed after a slash command to the skill as input,docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-051,P1,M10,partial,R,"New skill available to investigations, chats and slash commands with no config",docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-052,P1,M10,missing,R,"Ignore bundled scripts, references and assets; load only the SKILL.md body",docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-053,P1,M10,missing,R,"Create a skill from a template, Git import, or in-app editor",docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-054,P1,M10,partial,R,"Record which skills were invoked, and for which alerts",docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-058,P1,M10,partial,T,Show on each message which skill guided the investigation,docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-059,P1,M10,partial,T,"Apply a saved skill from the next investigation onward, with no restart",docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-062,P1,M10,missing,"R,T","Write skill descriptions for the trigger, not the content, and say so",docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-063,P1,M10,partial,R,Keep each skill to one procedure; be prescriptive for fragile operations,docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-080,P1,M10,missing,T,Return 400 for invalid SKILL.md front matter or duplicate name; 409 when taken,docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-081,P1,M10,partial,T,"Return metadata: path, type, size, SHA-256, ETag, created and updated times",docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-087,P1,M10,missing,T,Upload SKILL.md before any supporting file; one request per supporting file,docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-088,P1,M10,partial,T,Draft a memory when a durable fact or correction appears; hold until approved,docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-089,P1,M10,partial,T,Show each memory proposal in the session and as a Slack review card,docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-090,P1,M10,partial,T,"Offer Approve, Reject and Download on each memory proposal",docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-091,P1,M10,partial,T,"Show, for each approved memory, the investigation that produced it, with a link",docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-092,P1,M10,partial,T,Never apply a memory without a person's decision,docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-095,P1,M10,partial,T,Make approved memory available to new investigations only after publishing completes,docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-096,P1,M10,partial,T,"Keep a Slack memory card pending until decided, same result as web",docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-101,P1,M10,missing,T,"Three instruction layers: personal, channel and per-Worker",docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-104,P1,M10,partial,T,No instruction layer may override security guardrails or evidence and citation rules,docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-107,P1,M10,missing,T,Let a user change instructions by stating it in chat; keep it for later sessions,docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-111,P1,M10,partial,R,"Resolve.md as always-included guidance, about 10,000 characters",docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-115,P1,M10,missing,R,Thumbs up or down on any investigation; description required for thumbs down,docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-116,P1,M10,missing,R,"Record each thumbs signal against its investigation, tracked through re-investigations",docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-117,P1,M10,missing,R,"Analytics view of all thumbs feedback, filterable by direction",docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-118,P1,M10,missing,R,Reinvestigate action re-runs an alert with the current knowledge,docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-129,P1,M10,missing,T,Offer a Slack feedback option on each investigation report,docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-140,P1,M10,partial,R,Turn an engineer's correction into a reusable skill any agent can retrieve,docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-141,P1,M10,partial,R,Warn that a one-off correction can teach a wrong lesson; review before generalising,docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-192,P1,M10,partial,T,Make a Skill available to the next investigation as soon as it is saved,docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-193,P1,M10,missing,T,Make an uploaded doc or approved memory available after it finishes publishing,docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-197,P1,M10,missing,R,Limit skill descriptions to 1024 characters and say so in the skill editor,docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-SLK-013,P1,M10,missing,R,Thumbs up and thumbs down feedback on responses and output,docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-SLK-039,P1,M10,missing,T,Feedback option and memory-proposal card in Slack investigation threads,docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-SLK-040,P1,M10,partial,T,Approve or reject a memory proposal in the same Slack thread,docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-VIS-013,P1,M10,missing,R,One feedback analytics view for all thumbs up and down,docs/product/gaps/08-visibility-commercial-gaps.md,core
+REQ-VIS-066,P1,M10,missing,"R,T",Each investigation accepts thumbs up or thumbs down,docs/product/gaps/08-visibility-commercial-gaps.md,core
+REQ-VIS-067,P1,M10,missing,R,Thumbs-down allows free-text on what was wrong,docs/product/gaps/08-visibility-commercial-gaps.md,core
+REQ-VIS-156,P1,M10,missing,T,Investigations do not start while setup checklist is open; Connect per integration,docs/product/gaps/08-visibility-commercial-gaps.md,core
+REQ-VIS-159,P1,M10,partial,T,Connection health per integration: connected and needs-attention counts,docs/product/gaps/08-visibility-commercial-gaps.md,core
+REQ-WEB-021,P1,M10,partial,T,"Knowledge Bank opens on Wiki; Memories, Uploaded docs, Skills tabs",docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-WEB-024,P1,M10,missing,T,"Skills saved as skill-name/SKILL.md, used from next investigation",docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-WEB-026,P1,M10,partial,T,"Memories: Approve, Reject, Download; related investigation for approved",docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-WEB-037,P1,M10,missing,T,Personal instructions applied to every investigation in Slack and web,docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-WEB-045,P1,M10,missing,R,"Skills page: Add, template and GitHub import, New Skill, usage heatmap",docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-WEB-051,P1,M10,missing,R,Analytics > Feedback lists thumbs up and down per investigation,docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-WF-069,P1,M10,missing,T,Worker posts a draft postmortem once the room agrees the incident is resolved,docs/product/gaps/04-workflows-gaps.md,core
+REQ-WF-070,P1,M10,missing,T,"User requests a postmortem by mention after resolution, with optional steering text",docs/product/gaps/04-workflows-gaps.md,core
+REQ-WF-071,P1,M10,missing,T,"Postmortem requested in web app from description, channel link or both",docs/product/gaps/04-workflows-gaps.md,core
+REQ-WF-072,P1,M10,missing,T,Postmortem reconciles the initial investigation with the channel record,docs/product/gaps/04-workflows-gaps.md,core
+REQ-WF-073,P1,M10,partial,T,"Postmortem sections: Summary, Timeline, 5 Whys, initial analysis, suggested alerts and tests",docs/product/gaps/04-workflows-gaps.md,core
+REQ-WF-075,P1,M10,missing,T,User edits a postmortem by follow-ups in thread or web app; result is a draft,docs/product/gaps/04-workflows-gaps.md,core
+REQ-WF-076,P1,M10,missing,R,"Resolve postmortems follow the team template, which can be stored as a skill",docs/product/gaps/04-workflows-gaps.md,core
+REQ-WF-077,P1,M10,partial,R,"Resolve postmortem: impact, timestamped timeline, root cause, went well and not, action items",docs/product/gaps/04-workflows-gaps.md,core
+REQ-WF-122,P1,M10,missing,R,Resolve links an investigation to an existing Issue or creates one for a new problem,docs/product/gaps/04-workflows-gaps.md,core
+REQ-WF-162,P1,M10,missing,R,A skill loads its SKILL.md body only; bundled scripts and assets are not executed,docs/product/gaps/04-workflows-gaps.md,core
+REQ-WF-163,P1,M10,missing,R,"Skill name is 1 to 64 characters of lowercase letters, digits and single hyphens",docs/product/gaps/04-workflows-gaps.md,core
+REQ-WF-164,P1,M10,missing,R,"Skill description is up to 1,024 characters and is used for discovery",docs/product/gaps/04-workflows-gaps.md,core
+REQ-WF-168,P1,M10,partial,T,Traversal skill is Markdown up to 10 MB stored as skill-name/SKILL.md; used next investigation,docs/product/gaps/04-workflows-gaps.md,core
+REQ-WF-169,P1,M10,partial,T,A memory is proposed by the system and kept only after a person approves it,docs/product/gaps/04-workflows-gaps.md,core
+REQ-API-001,P1,M11,missing,T,"API base URL; Sessions and Knowledge under /v1, event logs under /v0",docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-API-002,P1,M11,missing,T,"Error envelope {error: code, message, retry_after} with 11 codes",docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-API-003,P1,M11,missing,T,Send Retry-After whenever the body includes retry_after,docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-API-007,P1,M11,missing,T,"POST sessions requires input and idempotency_key; optional title, time, thinking_mode",docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-API-008,P1,M11,missing,T,"POST sessions returns 201 for new, 200 with existing on repeated idempotency key",docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-API-009,P1,M11,partial,T,At most 15 running sessions per org (follow-ups count); 429 with retry_after beyond,docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-API-010,P1,M11,partial,T,Investigations time out after one hour and move to failed,docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-API-012,P1,M11,missing,T,GET session by id is the only sessions endpoint that returns messages,docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-API-034,P1,M11,missing,R,POST investigations takes exactly one of source or alertId; 202 with canvasId and canvasUrl,docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-API-035,P1,M11,missing,R,POST investigations rejects org tokens with 401; 404 for unknown alertId,docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-API-036,P1,M11,missing,R,"GET investigations: last hour by default, label filters ANDed, cursor paging",docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-API-037,P1,M11,partial,R,"GET investigation by id: isComplete, mttrMetrics, report versions with content",docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-ENG-025,P1,M11,missing,T,MCP investigate runs lightning depth unless mode is default,docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-026,P1,M11,missing,T,"MCP investigate returns report within wait_seconds, else session_id",docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-027,P1,M11,partial,T,Continue an investigation when caller passes follow_up_session_id,docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-030,P1,M11,missing,R,Start investigation from a problem description in one tool call,docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-098,P1,M11,missing,T,Link to the full investigation in the web app in every chat report,docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-198,P1,M11,missing,T,MCP client checks status and fetches the report by session id,docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-GEN-001,P1,M11,partial,R/T,Start an investigation from a chat mention in Slack and Microsoft Teams,docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-GEN-002,P1,M11,partial,R/T,Post investigation output into the thread where the request was made,docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-GEN-003,P1,M11,missing,R/T,Link chat output to the full investigation in the web app,docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-GEN-009,P1,M11,partial,R/T,Expose the investigation in an API or MCP tool by its identifier,docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-GOV-201,P1,M11,partial,R,Agent has its own identity; approved actions recorded against agent and approver,docs/product/gaps/07-governance-identity-gaps.md,core
+REQ-GOV-208,P1,M11,missing,R,API token shown once and revocable by an admin at any time,docs/product/gaps/07-governance-identity-gaps.md,core
+REQ-INT-089,P1,M11,partial,T,Slack integration passes health check before tile counts as connected,docs/product/gaps/01-integrations-gaps.md,core
+REQ-INT-149,P1,M11,partial,R,Slack app requests fixed bot scopes; channels:join optional and on by default,docs/product/gaps/01-integrations-gaps.md,core
+REQ-INT-150,P1,M11,missing,R,Alert-type Slack channel matches alerts and replies with progress for auto-investigated ones,docs/product/gaps/01-integrations-gaps.md,core
+REQ-INT-152,P1,M11,partial,R,Incident channel runs background investigation; proactive mode posts evidence findings,docs/product/gaps/01-integrations-gaps.md,core
+REQ-INT-153,P1,M11,missing,R,Reply to thread follow-ups without a mention in incident channels,docs/product/gaps/01-integrations-gaps.md,core
+REQ-INT-163,P1,M11,missing,R,MCP integration calls tools/list on connect and periodically; empty or failed marks unhealthy,docs/product/gaps/01-integrations-gaps.md,core
+REQ-INT-164,P1,M11,missing,R,"MCP tool call times out after 30,000 ms default, 300,000 ms max",docs/product/gaps/01-integrations-gaps.md,core
+REQ-INT-165,P1,M11,missing,R,"MCP auth methods token, oauth, oidc, custom, none; token is default",docs/product/gaps/01-integrations-gaps.md,core
+REQ-INT-168,P1,M11,missing,T,Traversal MCP allows at most 20 enabled tools across all servers,docs/product/gaps/01-integrations-gaps.md,core
+REQ-INT-169,P1,M11,missing,T,MCP tool description at most 500 characters; no description means not exposed,docs/product/gaps/01-integrations-gaps.md,core
+REQ-INT-170,P1,M11,missing,T,MCP Blocked tools list excluded from exposure,docs/product/gaps/01-integrations-gaps.md,core
+REQ-INT-171,P1,M11,missing,T,MCP fetches fresh OAuth or client-credentials token; stores OAuth tokens encrypted,docs/product/gaps/01-integrations-gaps.md,core
+REQ-INT-172,P1,M11,missing,T,MCP OAuth authorization and token endpoints use HTTPS,docs/product/gaps/01-integrations-gaps.md,core
+REQ-INT-173,P1,M11,missing,R,Resolve MCP server stateless Streamable HTTP at /mcp/v2 with eleven tools,docs/product/gaps/01-integrations-gaps.md,core
+REQ-INT-175,P1,M11,missing,T,Traversal MCP key works only with MCP and not the REST API,docs/product/gaps/01-integrations-gaps.md,core
+REQ-KNW-064,P1,M11,missing,T,"Provide list, get-metadata, create-or-replace, delete and download endpoints",docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-065,P1,M11,missing,T,Restrict the knowledge-file API to two roots: `user_generated/` and `skills/`,docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-066,P1,M11,missing,T,Return 400 `invalid_argument` for any path outside the two roots,docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-067,P1,M11,missing,T,"Accept paths up to 900 UTF-8 bytes, each segment up to 255 bytes",docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-068,P1,M11,partial,T,"Reject control characters, `.` or `..` segments, leading slash or backslash",docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-069,P1,M11,missing,T,Accept only listed extensions; Content-Type must match the extension,docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-070,P1,M11,missing,T,Accept `application/octet-stream` and infer type from extension,docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-071,P1,M11,missing,T,Return 415 on extension and Content-Type mismatch or non-identity Content-Encoding,docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-072,P1,M11,missing,T,Return 413 when a request body exceeds 10 MiB,docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-073,P1,M11,partial,T,Create only with `If-None-Match: *` and a free path; otherwise 412,docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-074,P1,M11,partial,T,Replace only when `If-Match` equals the current ETag; otherwise 412,docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-075,P1,M11,missing,T,Return 201 with Location and ETag on create; 200 with ETag on replace,docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-076,P1,M11,missing,T,Return 204 on delete; 404 when the path is missing or hidden,docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-077,P1,M11,missing,T,Return 304 with no body on download when If-None-Match matches,docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-078,P1,M11,missing,T,"Send Content-Disposition, Content-Length, ETag, Cache-Control and nosniff on download",docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-079,P1,M11,missing,T,Return 409 when a concurrent write or delete still conflicts after one retry,docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-083,P1,M11,missing,T,"List endpoint: page 1, 50 per page, maximum 100",docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-084,P1,M11,missing,T,"Errors as envelope with code, message and optional retry_after; mirror header",docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-085,P1,M11,missing,T,Exclude Wiki content and agent memories from the knowledge-file API,docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-086,P1,M11,missing,T,Accept personal and service-account API keys on knowledge-file endpoints,docs/product/gaps/05-knowledge-learning-gaps.md,enterprise
+REQ-MCP-001,P1,M11,missing,R,Serve MCP at /mcp/v2 as stateless Streamable HTTP,docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-MCP-003,P1,M11,missing,R,"Expose 11 tools: ask, start/steer/get/list investigations, chats, alerts, files, feedback",docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-MCP-005,P1,M11,missing,R,start_investigation creates a billable deep investigation on each call,docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-MCP-009,P1,M11,missing,T,Traversal MCP at api.traversal.com/mcp; private deploys use org API URL,docs/product/gaps/06-interfaces-apis-gaps.md,enterprise
+REQ-MCP-014,P1,M11,missing,T,"investigate returns the report within wait_seconds, else the session_id",docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-MCP-015,P1,M11,missing,T,investigate with follow_up_session_id continues the same caller's investigation,docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-MCP-016,P1,M11,missing,T,read_investigation waits for the report while the investigation runs,docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-MCP-017,P1,M11,missing,T,Investigation tools return a ui_url to the web app,docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-SLK-001,P1,M11,partial,R,Named app; Slack OAuth with 29 bot scopes and 1 user scope,docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-SLK-002,P1,M11,partial,R,Request channels:join by default; keep working when declined via manual invite,docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-SLK-003,P1,M11,partial,R,Reply to every @mention in a joined channel and link the investigation,docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-SLK-004,P1,M11,partial,R,Keep thread context for follow-up @mention replies,docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-SLK-005,P1,M11,missing,R,@Cinipal /rca in an alert thread starts an on-demand investigation,docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-SLK-011,P1,M11,partial,R,Read only joined channels and linked conversations asked about,docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-SLK-021,P1,M11,partial,R,Never add itself to a private channel; a person must invite it,docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-SLK-033,P1,M11,partial,T,"Post findings in the mention thread, with progress updates and a reply box",docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-SLK-045,P1,M11,partial,T,Investigation runs with the asker's access and posts where it started,docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-WF-137,P1,M11,missing,R,Resolve chats owned by Me or Organization; shareable by link or pinned to a team,docs/product/gaps/04-workflows-gaps.md,core
+REQ-WF-138,P1,M11,missing,R,Resolve escalates a standalone chat to deep investigation via Deep Investigation or /rca,docs/product/gaps/04-workflows-gaps.md,core
+REQ-WF-140,P1,M11,partial,T,"Investigation returns root cause with High, Medium or Low confidence, citations, anomalies, timeline, next steps",docs/product/gaps/04-workflows-gaps.md,core
+REQ-WF-141,P1,M11,partial,T,Follow-up reuses the same session; changing the time window needs a new investigation,docs/product/gaps/04-workflows-gaps.md,core
+REQ-WF-143,P1,M11,partial,T,Slack investigation runs under the asker's access and posts where it started,docs/product/gaps/04-workflows-gaps.md,core
+REQ-WF-146,P1,M11,missing,T,"Traversal MCP server exposes the 11 listed investigation, knowledge and worker tools",docs/product/gaps/04-workflows-gaps.md,core
+REQ-WF-151,P1,M11,missing,R,"Resolve MCP and API expose investigation, telemetry queries and investigation retrieval",docs/product/gaps/04-workflows-gaps.md,core
+REQ-WF-092,P0,M12,partial,"R,T","Every action recorded with requester, approver, policy applied, outcome and originating alert",docs/product/gaps/04-workflows-gaps.md,core
+REQ-ADM-013,P1,M12,partial,R,"Record each action request, approval or rejection, result and origin in Action History",docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-ADM-018,P1,M12,missing,R,Log tool_permissions_updated events with actor and each from and to value,docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-ADM-026,P1,M12,partial,T,Usage limits checked before a new investigation; a running one is not stopped,docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-ADM-027,P1,M12,missing,T,Follow-ups to an existing investigation are not metered again,docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-ADM-028,P1,M12,partial,T,Changing a limit does not reset current usage,docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-ADM-030,P1,M12,partial,T,Daily limits reset at day start; cycle limits monthly; in the configured timezone,docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-API-028,P1,M12,partial,T,"Event logs admin-only, 100 requests per minute, newest first, type and time filters",docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-API-039,P1,M12,partial,R,Audit Logs API: GET /audit_logs/:orgId with Bearer token from API Tokens,docs/product/gaps/06-interfaces-apis-gaps.md,enterprise
+REQ-API-040,P1,M12,missing,R,"Audit API defaults to 24 hours, caps range at 7 days, returns 400 on violation",docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-API-041,P1,M12,missing,R,Audit API pages newest first with end_before until no cursor is returned,docs/product/gaps/06-interfaces-apis-gaps.md,enterprise
+REQ-API-042,P1,M12,missing,R,Audit API caps limit at 1000; end is exclusive,docs/product/gaps/06-interfaces-apis-gaps.md,enterprise
+REQ-API-043,P1,M12,partial,R,"Audit events carry event_id, time, category, activity_type, actor, action, outcome",docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-ENG-038,P1,M12,missing,R,Separate budgets: triage 250/h and 750/day; deep 30/h and 100/day,docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-039,P1,M12,missing,R,Deep budget charged under Adaptive only when Adaptive escalates,docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-049,P1,M12,missing,R,"Spend caps per run, team and org; pause run at per-run limit",docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-168,P1,M12,missing,R,Bill each run by the tokens it uses and show its cost on the run,docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-205,P1,M12,missing,T,"Admin usage cap per Worker mode, daily and cycle; block at the limit",docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-206,P1,M12,missing,T,Check org-wide and member limits before each investigation,docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-210,P1,M12,missing,T,Allow a limit below current usage; block until raised or cycle resets,docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-211,P1,M12,missing,T,A 0 limit blocks all covered usage; Unlimited removes the limit,docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-GEN-005,P1,M12,partial,R/T,Record each action with approver identity and outcome in an exportable audit log,docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-GOV-214,P1,M12,missing,T,"Meter each new investigation in credits, classed Human, Auto or Worker triggered",docs/product/gaps/07-governance-identity-gaps.md,core
+REQ-GOV-215,P1,M12,missing,T,Follow-up to an existing investigation is not metered again,docs/product/gaps/07-governance-identity-gaps.md,core
+REQ-GOV-216,P1,M12,missing,T,Check org limit and member or account limit before a new investigation; both need headroom,docs/product/gaps/07-governance-identity-gaps.md,core
+REQ-GOV-217,P1,M12,missing,T,Running investigation never stopped because a limit was reached,docs/product/gaps/07-governance-identity-gaps.md,core
+REQ-VIS-001,P1,M12,missing,T,"Admin-only analytics page: sessions, active users, per-user, new users, 7/30/90 days",docs/product/gaps/08-visibility-commercial-gaps.md,core
+REQ-VIS-002,P1,M12,missing,T,"Break sessions down by origin: web, Slack, API, MCP",docs/product/gaps/08-visibility-commercial-gaps.md,core
+REQ-VIS-003,P1,M12,missing,T,"Analytics numbers link to sessions list, sortable by UTC time",docs/product/gaps/08-visibility-commercial-gaps.md,core
+REQ-VIS-004,P1,M12,missing,T,"Rank top users, channels and investigators by session count",docs/product/gaps/08-visibility-commercial-gaps.md,core
+REQ-VIS-005,P1,M12,missing,T,Compare usage against previous period of equal length,docs/product/gaps/08-visibility-commercial-gaps.md,core
+REQ-VIS-018,P1,M12,partial,R,Chat answers decision-count questions over a stated window and team,docs/product/gaps/08-visibility-commercial-gaps.md,core
+REQ-VIS-092,P1,M12,partial,T,Each new investigation counts as one unit in exactly one usage type,docs/product/gaps/08-visibility-commercial-gaps.md,core
+REQ-VIS-093,P1,M12,partial,T,"Web, @mention, DM or user-credential API investigations count as human",docs/product/gaps/08-visibility-commercial-gaps.md,core
+REQ-VIS-094,P1,M12,partial,T,"Alert, schedule or service-account investigations count as auto-triggered",docs/product/gaps/08-visibility-commercial-gaps.md,core
+REQ-VIS-096,P1,M12,missing,T,Follow-ups to an investigation are not metered again,docs/product/gaps/08-visibility-commercial-gaps.md,core
+REQ-VIS-098,P1,M12,partial,R,"Meter five billable actions: chats, tasks, investigations, incidents, triages",docs/product/gaps/08-visibility-commercial-gaps.md,core
+REQ-VIS-100,P1,M12,missing,R,"Usage page: credits billed against allowance, by billable action",docs/product/gaps/08-visibility-commercial-gaps.md,enterprise
+REQ-VIS-103,P1,M12,missing,R,Org admin sets a monthly cap on automated work,docs/product/gaps/08-visibility-commercial-gaps.md,core
+REQ-VIS-104,P1,M12,partial,R,Reaching a cap pauses new automated work until month end or raise,docs/product/gaps/08-visibility-commercial-gaps.md,core
+REQ-VIS-105,P1,M12,missing,R,Cap does not block manual work unless Block manual work is set,docs/product/gaps/08-visibility-commercial-gaps.md,core
+REQ-VIS-106,P1,M12,missing,R,"Block manual work also pauses chats, tasks, Run now and personal API use",docs/product/gaps/08-visibility-commercial-gaps.md,core
+REQ-VIS-107,P1,M12,missing,R,"On-call paging continues when a cap is reached, skipping analysis",docs/product/gaps/08-visibility-commercial-gaps.md,core
+REQ-VIS-108,P1,M12,partial,"R,T",Work already running at a cap finishes,docs/product/gaps/08-visibility-commercial-gaps.md,core
+REQ-VIS-112,P1,M12,missing,R,"Cap notifications at set percentages and 100%, to one Slack channel",docs/product/gaps/08-visibility-commercial-gaps.md,core
+REQ-VIS-113,P1,M12,missing,T,"Organization limits kept separate for human, auto and worker investigations",docs/product/gaps/08-visibility-commercial-gaps.md,core
+REQ-VIS-119,P1,M12,missing,T,"Before an investigation starts, check org and owner limits; refuse if exhausted",docs/product/gaps/08-visibility-commercial-gaps.md,core
+REQ-VIS-120,P1,M12,partial,T,"Reaching a limit does not stop running work, follow-ups or reading",docs/product/gaps/08-visibility-commercial-gaps.md,core
+REQ-VIS-122,P1,M12,missing,T,Changing a limit does not reset current usage,docs/product/gaps/08-visibility-commercial-gaps.md,core
+REQ-VIS-123,P1,M12,partial,T,A limit set to 0 blocks all new usage it covers,docs/product/gaps/08-visibility-commercial-gaps.md,core
+REQ-VIS-126,P1,M12,missing,T,Limit below current usage warns and blocks until raised or cycle resets,docs/product/gaps/08-visibility-commercial-gaps.md,core
+REQ-VIS-127,P1,M12,missing,T,"If limits cannot be read, run the investigation and do not report a limit",docs/product/gaps/08-visibility-commercial-gaps.md,core
+REQ-VIS-129,P1,M12,missing,R,Every run shows its live cost,docs/product/gaps/08-visibility-commercial-gaps.md,core
+REQ-VIS-135,P1,M12,missing,T,Org limit of 15 concurrent sessions incl. follow-ups; excess gets 429 with retry_after,docs/product/gaps/08-visibility-commercial-gaps.md,core
+REQ-WEB-020,P1,M12,partial,T,"Activity tab: columns, status and requester filters, 90-day range, CSV",docs/product/gaps/06-interfaces-apis-gaps.md,core
+REQ-WF-011,P1,M12,missing,R,Escalate immediately when credit limit is reached,docs/product/gaps/04-workflows-gaps.md,core
+REQ-WF-081,P1,M12,missing,"R,T",Only an organization admin can make a task less strict than the levels above,docs/product/gaps/04-workflows-gaps.md,core
+REQ-WF-087,P1,M12,partial,T,Service accounts cannot approve actions,docs/product/gaps/04-workflows-gaps.md,enterprise
+REQ-WF-093,P1,M12,missing,T,"Activity tab: Time, Integration, Action, Investigation, Requester, Status; 90 days; CSV",docs/product/gaps/04-workflows-gaps.md,core
+REQ-WF-094,P1,M12,partial,R,Action History is admin-only and links each proposal ID to its audit events,docs/product/gaps/04-workflows-gaps.md,core
+REQ-WF-095,P1,M12,partial,R,Action with unknown outcome after timeout is marked Unknown and not retried,docs/product/gaps/04-workflows-gaps.md,core
+REQ-WF-114,P1,M12,missing,R,Credit caps pause scheduled runs; Run now continues unless Block manual work is set,docs/product/gaps/04-workflows-gaps.md,core
+REQ-WF-115,P1,M12,missing,T,Traversal scheduled investigations are metered as Auto-triggered,docs/product/gaps/04-workflows-gaps.md,core
+REQ-WF-117,P1,M12,missing,T,"Only organization admins register, view or delete Slack triggers",docs/product/gaps/04-workflows-gaps.md,core
+REQ-WF-144,P1,M12,missing,T,Read-only Traversal members cannot start investigations from Slack or Teams,docs/product/gaps/04-workflows-gaps.md,enterprise
+REQ-WF-178,P1,M12,missing,T,A Worker runs only while its daily and cycle limits both have usage available,docs/product/gaps/04-workflows-gaps.md,core
+REQ-WF-179,P1,M12,partial,T,Investigation limits checked before start against org and member or Worker limits,docs/product/gaps/04-workflows-gaps.md,core
+REQ-WF-180,P1,M12,missing,T,Reaching the auto-triggered limit does not stop a person whose human-triggered limit has usage,docs/product/gaps/04-workflows-gaps.md,core
+REQ-WF-181,P1,M12,missing,T,A per-member limit counts only investigations with that person behind them,docs/product/gaps/04-workflows-gaps.md,core
+REQ-WF-183,P1,M12,missing,T,Changing a limit does not reset current usage,docs/product/gaps/04-workflows-gaps.md,core
+REQ-DEP-142,P1,M13,partial,"R,T","No cross-customer training, model improvement or optimization on customer data",docs/product/gaps/02-deployment-data-security-gaps.md,enterprise
+REQ-DEP-151,P1,M13,partial,R,No training on one customer's data for other customers,docs/product/gaps/02-deployment-data-security-gaps.md,enterprise
+REQ-ENG-069,P1,M13,missing,R,Score causal chain against reference chain; pass at 0.8 or more,docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-180,P1,M13,partial,"R,T",Run an eval set against every agent change before it ships,docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-181,P1,M13,missing,R,"Reject agent change that regresses quality, costs more, or is slower",docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-183,P1,M13,partial,"R,T",Score investigations against a verified root cause from a human incident record,docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-186,P1,M13,missing,R,Report pass rate over repeated runs with a 95 percent confidence interval,docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-KNW-098,P1,M13,missing,R,Validate changes to environment knowledge through the agent's eval pipeline,docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-135,P1,M13,missing,T,"After each incident, post a self-assessment: root cause right, missing data, faster path",docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-136,P1,M13,partial,T,Feed self-assessments and approved corrections into the tuning pipeline,docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-138,P1,M13,partial,T,"Tell the channel when an alert repeats earlier work, and link to it",docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-143,P1,M13,missing,R,Save a postmortem template that the team reuses as a skill,docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-144,P1,M13,missing,T,"Include suggested alerts and tests in each postmortem, tied to data seen",docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-146,P1,M13,partial,R,"Gate every change to agents, models or architecture on eval results",docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-147,P1,M13,missing,R,Build eval cases from production incidents with expert-reviewed root causes,docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-150,P1,M13,missing,R,Pass a root-cause answer when an LLM judge rates its causal chain at least 0.8,docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-151,P1,M13,missing,R,Report accuracy with the number of runs per case and the number of cases,docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-KNW-152,P1,M13,partial,R,Measure latency as an eval dimension; reject a cost cut that slows investigations,docs/product/gaps/05-knowledge-learning-gaps.md,core
+REQ-ENG-153,P1,M14,partial,R,Query observability at runtime; no raw data kept beyond investigations,docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-157,P1,M14,missing,"R,T",Ingest code and change history from configured source repositories,docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-023,P1,M15,missing,T,"Trigger registration, viewing and deletion limited to org admins",docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-139,P1,M15,missing,T,Require the session owner's identity to send follow-ups,docs/product/gaps/03-investigation-engine-gaps.md,core
+REQ-ENG-161,P1,M15,missing,T,LLM calls under zero-data-retention agreements with providers,docs/product/gaps/03-investigation-engine-gaps.md,enterprise
+REQ-ENG-162,P1,M15,partial,"R,T",No customer data used to train models that serve other customers,docs/product/gaps/03-investigation-engine-gaps.md,enterprise
+REQ-WF-046,P1,M15,partial,"R,T",Answer every @mention in an incident channel regardless of quiet settings,docs/product/gaps/04-workflows-gaps.md,core
+REQ-WF-047,P1,M15,missing,R,"Proactive posting switch: when off, only agent summary and mention replies",docs/product/gaps/04-workflows-gaps.md,core
+REQ-WF-048,P1,M15,partial,R,"One agent summary message updated in place, pinned when the setting is on",docs/product/gaps/04-workflows-gaps.md,core
+REQ-WF-055,P1,M15,missing,T,"Scratchpad holds impact, conclusions, mitigation, remaining risk and evidence, cited",docs/product/gaps/04-workflows-gaps.md,core
+REQ-WF-059,P1,M15,missing,T,"User creates, lists, edits and deletes the Worker's own schedules; asks when ambiguous",docs/product/gaps/04-workflows-gaps.md,core
+REQ-DEP-160,P0,M17,missing,R,Data encrypted at rest with AES-256,docs/product/gaps/02-deployment-data-security-gaps.md,core
+REQ-DEP-161,P0,M17,partial,R,"Data in transit TLS 1.2+ between environment, gateway and cloud",docs/product/gaps/02-deployment-data-security-gaps.md,core
+REQ-DEP-201,P0,M17,partial,T,Every Worker sandboxed with isolated credentials and RBAC,docs/product/gaps/02-deployment-data-security-gaps.md,core
+REQ-DEP-020,P1,M17,partial,R,"Gateway runs non-root UID 1000, no escalation, all caps dropped",docs/product/gaps/02-deployment-data-security-gaps.md,enterprise
+REQ-DEP-021,P1,M17,missing,R,"Gateway reads Kubernetes API with get, list, watch only",docs/product/gaps/02-deployment-data-security-gaps.md,enterprise
+REQ-DEP-041,P1,M17,partial,T,Health at /healthz and /readyz on HTTP_PORT (default 8080),docs/product/gaps/02-deployment-data-security-gaps.md,core
+REQ-DEP-162,P1,M17,missing,T,Single-tenant and BYOC encrypt data at rest with AES-256,docs/product/gaps/02-deployment-data-security-gaps.md,enterprise
+REQ-DEP-163,P1,M17,missing,T,Single-tenant and BYOC encrypt data in transit with TLS 1.3,docs/product/gaps/02-deployment-data-security-gaps.md,enterprise
+REQ-DEP-165,P1,M17,missing,T,Service-to-service traffic TLS-encrypted in single-tenant,docs/product/gaps/02-deployment-data-security-gaps.md,enterprise
+REQ-DEP-180,P1,M17,partial,R,Agents run in a sandboxed filesystem that persists and resumes,docs/product/gaps/02-deployment-data-security-gaps.md,core
+REQ-DEP-206,P1,M17,partial,T,"Stop cancels in-flight work, propagates, releases sandbox, reports end reason",docs/product/gaps/02-deployment-data-security-gaps.md,core
+REQ-DEP-215,P1,M17,partial,T,Workers protected against prompt injection,docs/product/gaps/02-deployment-data-security-gaps.md,core
+REQ-DEP-217,P1,M17,partial,T,"Each agent has a distinct identity, least privilege, read-only by default",docs/product/gaps/02-deployment-data-security-gaps.md,core
+REQ-INT-010,P1,M17,missing,R,"Satellite integrations declared with type, create, secret or secretName, connection",docs/product/gaps/01-integrations-gaps.md,enterprise
+REQ-INT-016,P1,M17,missing,R,Reject HTTP requests to domains not on domainAllowList; allow all when empty,docs/product/gaps/01-integrations-gaps.md,core
+REQ-INT-017,P1,M17,missing,R,"With audit on, log each external HTTP request: method, URL, body, status, key, outcome",docs/product/gaps/01-integrations-gaps.md,core
+REQ-INT-018,P1,M17,partial,R,Audit records never contain authentication secrets or header tokens,docs/product/gaps/01-integrations-gaps.md,core
+REQ-INT-021,P1,M17,missing,R,"Run as user 1000, no privilege escalation, all capabilities dropped",docs/product/gaps/01-integrations-gaps.md,core
+REQ-INT-024,P1,M17,partial,R,Structured JSON integration access logs with audit true; also OTLP when set,docs/product/gaps/01-integrations-gaps.md,enterprise
+REQ-INT-033,P1,M17,partial,T,Stopping connector drains in-flight requests within the grace period,docs/product/gaps/01-integrations-gaps.md,enterprise
+REQ-INT-038,P1,M17,missing,T,Connector required for Kubernetes; each Kubernetes integration bound to one cluster,docs/product/gaps/01-integrations-gaps.md,enterprise
+REQ-INT-039,P1,M17,missing,T,Connector egress limited to admin-set destinations; redirects only to allowed ones,docs/product/gaps/01-integrations-gaps.md,enterprise
+REQ-INT-040,P1,M17,partial,T,Connector does not store request or response data except in-memory redaction buffers,docs/product/gaps/01-integrations-gaps.md,enterprise
+REQ-INT-199,P1,M18,missing,R,Elasticsearch Cloud uses encoded read-only API key with monitor and index read,docs/product/gaps/01-integrations-gaps.md,core
+REQ-INT-200,P1,M18,missing,T,"Traversal Elastic Cloud uses user API key, not cross-cluster key",docs/product/gaps/01-integrations-gaps.md,core
+REQ-GOV-012,P1,M19,missing,R,Per-team permission override per tool,docs/product/gaps/07-governance-identity-gaps.md,enterprise
+REQ-GOV-013,P1,M19,missing,R,"Team override applies only to that team's investigations, chats and Tasks",docs/product/gaps/07-governance-identity-gaps.md,enterprise
+REQ-GOV-018,P1,M19,missing,R,Disabling an integration for a team removes its tools from that team,docs/product/gaps/07-governance-identity-gaps.md,enterprise

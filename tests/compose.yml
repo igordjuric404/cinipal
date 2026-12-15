@@ -5,7 +5,7 @@ services:
     build:
       context: ..
       dockerfile: tests/Dockerfile
-    image: nucipal-unit:latest
+    image: cinipal-unit:latest
     profiles: ["test"]
     network_mode: none
     working_dir: /repo
@@ -21,4 +21,5 @@ services:
       - ../e2e:/repo/e2e:ro
       - ../deploy:/repo/deploy:ro
       - ../scripts:/repo/scripts:ro
+      - ../docs/plan:/repo/docs/plan:ro
     command: ["python", "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests"]

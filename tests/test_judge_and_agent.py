@@ -39,7 +39,7 @@ def test_state_problem():
 
 
 def test_container_name():
-    assert agent.container_name("C123", "verify", 2) == "nucipal-agent-C123-verify-2"
+    assert agent.container_name("C123", "verify", 2) == "cinipal-agent-C123-verify-2"
 
 
 def test_docker_command_passes_only_allowed_env_and_kb_read_only():
@@ -49,5 +49,5 @@ def test_docker_command_passes_only_allowed_env_and_kb_read_only():
                               "LOKI_URL", "PROM_URL", "GRAFANA_URL"}
     assert not any("SLACK" in name for name in env_names)
     assert f"{agent.KB_VOLUME}:/kb:ro" in cmd
-    assert "nucipal-agent-state-C123:/state" in cmd
+    assert "cinipal-agent-state-C123:/state" in cmd
     assert cmd[-1] == "investigate"

@@ -7,20 +7,20 @@
 # The builder contract is in docs/test-contract-cd.md (section D1).
 #
 # The simulated VMs are privileged Ubuntu 24.04 containers (deploy/sim) with sshd. Their
-# container names are random and differ from the SSH host aliases (nucipal-vm-sim,
-# nucipal-vm-sim2), so a deploy can reach them only over SSH. /var/lib/docker and
+# container names are random and differ from the SSH host aliases (cinipal-vm-sim,
+# cinipal-vm-sim2), so a deploy can reach them only over SSH. /var/lib/docker and
 # /var/lib/containerd are on volumes.
 #
 # Checks: 1 fresh VM; 2 fresh deploy (<= 1200 s) and 2p its proof (laptop `docker events` show
 # no exec/cp/save/export on the sim container; the VM has its own build cache); 3a-3h on the VM
 # (commit and the full file tree = `git archive HEAD`, .env, pins, no token in any layer of the
-# 5 nucipal images or lgtm, ports, listeners, restart policy, test hook off); 4 laptop connector
+# 5 cinipal images or lgtm, ports, listeners, restart policy, test hook off); 4 laptop connector
 # stopped, then (whole laptop stack stopped) the strict happy path on the VM; 5 "reboot" (healthy
 # <= 300 s) and the happy path again; 6 second deploy (<= 300 s) with proof and tree; 7 bundle
 # path on a second fresh VM, with the same proof and checks 3a-3h; 8 teardown (laptop healthy).
 # Token scan: `docker save` is read as a tar stream on the host; every member is decompressed
 # (gzip or zstd, found by its magic bytes) and searched for the exact .env token values (every
-# image) and for real token shapes (the 5 nucipal images). Plain prefixes like `xoxb-` are not
+# image) and for real token shapes (the 5 cinipal images). Plain prefixes like `xoxb-` are not
 # used: slack_sdk and slack_bolt hold them in their own code.
 #
 # Exit codes: 0 all passed, 1 a check failed, 2 the environment was not ready, 3 lock mismatch.
@@ -44,20 +44,20 @@ SSH_CFG="$SIM_DIR/ssh_config"
 KEY="$SIM_DIR/id_ed25519"
 TOKENS="$SIM_DIR/tokens.txt"
 HEAD_TAR="$SIM_DIR/head.tar"
-SIM_IMAGE="nucipal-vm-sim:test"
-SIM_LABEL="nucipal.test=deploy-sim"
-VM1_HOST="nucipal-vm-sim"; VM2_HOST="nucipal-vm-sim2"          # SSH aliases (what the deploy gets)
+SIM_IMAGE="cinipal-vm-sim:test"
+SIM_LABEL="cinipal.test=deploy-sim"
+VM1_HOST="cinipal-vm-sim"; VM2_HOST="cinipal-vm-sim2"          # SSH aliases (what the deploy gets)
 RUN_ID="$(rand_hex)"
-VM1_CT="nucipal-sim-$RUN_ID-a"; VM2_CT="nucipal-sim-$RUN_ID-b"   # container names (never given to the deploy)
-VM1_VOLS="nucipal-sim-$RUN_ID-a-docker nucipal-sim-$RUN_ID-a-containerd"
-VM2_VOLS="nucipal-sim-$RUN_ID-b-docker nucipal-sim-$RUN_ID-b-containerd"
+VM1_CT="cinipal-sim-$RUN_ID-a"; VM2_CT="cinipal-sim-$RUN_ID-b"   # container names (never given to the deploy)
+VM1_VOLS="cinipal-sim-$RUN_ID-a-docker cinipal-sim-$RUN_ID-a-containerd"
+VM2_VOLS="cinipal-sim-$RUN_ID-b-docker cinipal-sim-$RUN_ID-b-containerd"
 PORT1=2222; PORT2=2223
-VM_CODE="/home/nucipal/nucipal"
+VM_CODE="/home/cinipal/cinipal"
 RUNTIME_EXTRA="files .env DEPLOYED_COMMIT; folder e2e/runs/"   # the only paths allowed beside git archive HEAD
 LIMIT_FRESH=1200; LIMIT_UPDATE=300; LIMIT_REBOOT=300; LIMIT_HAPPY=1500; LIMIT_SETUP=1200
 MIN_FREE_KB=$((20 * 1024 * 1024)); MIN_MEM_BYTES=$((7 * 1024 * 1024 * 1024))
 SHAPE_RE='xoxb-[0-9]{8,}-[0-9]{8,}-[A-Za-z0-9]{16,}|xapp-[0-9]+-[A-Z0-9]{8,}-[0-9]{8,}-[a-f0-9]{32,}|sk-ant-[a-z]{2,}[0-9]{2}-[A-Za-z0-9_-]{40,}'
-NUCIPAL_IMAGES="agent connector standin e2e orders-sync"
+CINIPAL_IMAGES="agent connector standin e2e orders-sync"
 HAPPY_CMD="cd $VM_CODE && make e2e-strict AGENT=real CLICK=inject"
 
 FAILED=0; FINAL=0; TOUCHED_LAPTOP=0; P=""; EV_PID=""
@@ -392,7 +392,7 @@ Host $VM2_HOST
   HostName 127.0.0.1
   Port $PORT2
 Host $VM1_HOST $VM2_HOST
-  User nucipal
+  User cinipal
   IdentityFile "$KEY"
   IdentitiesOnly yes
   StrictHostKeyChecking no
@@ -419,11 +419,11 @@ new_vm() {  # container port "docker-volume containerd-volume"
   vd="${vols%% *}"; vc="${vols##* }"
   docker volume create --label "$SIM_LABEL" "$vd" >/dev/null
   docker volume create --label "$SIM_LABEL" "$vc" >/dev/null
-  docker run -d --name "$ct" --hostname nucipal-vm --privileged --init \
+  docker run -d --name "$ct" --hostname cinipal-vm --privileged --init \
     -p "127.0.0.1:$port:22" -v "$vd:/var/lib/docker" -v "$vc:/var/lib/containerd" \
     --label "$SIM_LABEL" "$SIM_IMAGE" >/dev/null
-  docker exec -i "$ct" bash -c 'cat > /home/nucipal/.ssh/authorized_keys \
-    && chown nucipal:nucipal /home/nucipal/.ssh/authorized_keys && chmod 600 /home/nucipal/.ssh/authorized_keys' < "$KEY.pub"
+  docker exec -i "$ct" bash -c 'cat > /home/cinipal/.ssh/authorized_keys \
+    && chown cinipal:cinipal /home/cinipal/.ssh/authorized_keys && chmod 600 /home/cinipal/.ssh/authorized_keys' < "$KEY.pub"
   local host="$VM1_HOST"; [ "$port" = "$PORT2" ] && host="$VM2_HOST"
   while [ $i -lt 30 ]; do
     if vm_ssh "$host" true >/dev/null 2>&1; then return 0; fi
@@ -435,13 +435,13 @@ new_vm() {  # container port "docker-volume containerd-volume"
 check_fresh_vm() {  # number host
   local n="$1" host="$2" user ver
   user="$(vm_ssh "$host" id -un 2>/dev/null || true)"
-  [ "$user" = nucipal ] || addp "SSH as nucipal failed (got '$user')"
+  [ "$user" = cinipal ] || addp "SSH as cinipal failed (got '$user')"
   vm_ssh "$host" sudo -n true >/dev/null 2>&1 || addp "no passwordless sudo"
   ver="$(vm_ssh "$host" '. /etc/os-release && echo "$VERSION_ID"' 2>/dev/null || true)"
   [ "$ver" = "24.04" ] || addp "VERSION_ID is '$ver'"
   if vm_ssh "$host" 'command -v docker || command -v dockerd' >/dev/null 2>&1; then addp "Docker is already installed"; fi
   grep -Eq '^FROM ubuntu:24\.04@sha256:[0-9a-f]{64}' "$REPO/deploy/sim/Dockerfile" || addp "the sim Dockerfile is not pinned by digest"
-  verdict "$n" "Fresh simulated VM ($host): Ubuntu 24.04 (digest), sshd, user nucipal with sudo, no Docker"
+  verdict "$n" "Fresh simulated VM ($host): Ubuntu 24.04 (digest), sshd, user cinipal with sudo, no Docker"
 }
 
 last_line_ready() {  # logfile
@@ -451,16 +451,16 @@ last_line_ready() {  # logfile
 }
 
 laptop_connector_ids() {
-  docker ps -q --filter label=com.docker.compose.project=nucipal \
+  docker ps -q --filter label=com.docker.compose.project=cinipal \
     --filter label=com.docker.compose.service=connector --filter label=com.docker.compose.oneoff=False
 }
 
 laptop_stop_all() {  # the WHOLE laptop stack, so only the VM talks to Slack and Claude
   local ids
   TOUCHED_LAPTOP=1
-  ids="$(docker ps -q --filter label=com.docker.compose.project=nucipal 2>/dev/null || true)"
+  ids="$(docker ps -q --filter label=com.docker.compose.project=cinipal 2>/dev/null || true)"
   if [ -n "$ids" ]; then docker stop -t 30 $ids >/dev/null 2>&1 || true; fi
-  ids="$(docker ps -q --filter label=com.docker.compose.project=nucipal 2>/dev/null || true)"
+  ids="$(docker ps -q --filter label=com.docker.compose.project=cinipal 2>/dev/null || true)"
   [ -z "$ids" ]
 }
 
@@ -567,11 +567,11 @@ vm_checks() {  # container prefix label
   # 3a: commit and file tree.
   tree_check "${pre}3a" "$ct" "$label"
 
-  # 3b: .env mode 600, owned by nucipal.
+  # 3b: .env mode 600, owned by cinipal.
   mode="$(vm_root "$ct" "stat -c '%a %U' $VM_CODE/.env" 2>/dev/null || true)"
-  [ "$mode" = "600 nucipal" ] || addp ".env is '${mode:-missing}'"
-  vm_root "$ct" "id -nG nucipal" 2>/dev/null | tr ' ' '\n' | grep -qx docker || addp "user nucipal is not in the docker group"
-  verdict "${pre}3b" ".env on the VM has mode 600 and belongs to nucipal; nucipal is in the docker group" "$mode" || true
+  [ "$mode" = "600 cinipal" ] || addp ".env is '${mode:-missing}'"
+  vm_root "$ct" "id -nG cinipal" 2>/dev/null | tr ' ' '\n' | grep -qx docker || addp "user cinipal is not in the docker group"
+  verdict "${pre}3b" ".env on the VM has mode 600 and belongs to cinipal; cinipal is in the docker group" "$mode" || true
 
   # 3c: pins (otel-lgtm digest, Claude Code version, base images).
   # `config --images` only: plain `docker compose config` would print the .env values.
@@ -582,8 +582,8 @@ vm_checks() {  # container prefix label
   running="$(vm_root "$ct" 'id=$(docker ps -q --filter label=com.docker.compose.service=lgtm | head -n 1); [ -n "$id" ] && docker inspect -f "{{.Config.Image}}" "$id"' 2>/dev/null || true)"
   [ -n "$lgtm_ref" ] && [ "$running" = "$lgtm_ref" ] || addp "the running lgtm container uses '$running'"
   want="$(vm_root "$ct" "sed -n 's/^ARG CLAUDE_CODE_VERSION=\([0-9][0-9.]*\).*/\1/p' $VM_CODE/agent/Dockerfile | head -n 1" 2>/dev/null || true)"
-  agent_img="$(printf '%s\n' "$images" | grep -E 'nucipal-agent' | head -n 1 || true)"
-  agent_img="${agent_img:-nucipal-agent:latest}"
+  agent_img="$(printf '%s\n' "$images" | grep -E 'cinipal-agent' | head -n 1 || true)"
+  agent_img="${agent_img:-cinipal-agent:latest}"
   if [ -z "$want" ]; then
     addp "agent/Dockerfile has no ARG CLAUDE_CODE_VERSION=<x.y.z>"
   else
@@ -597,20 +597,20 @@ vm_checks() {  # container prefix label
   [ -z "$c" ] || addp "base images not pinned by digest: $c"
   verdict "${pre}3c" "Images match the pins: otel-lgtm by digest, Claude Code version, base images by digest" "claude $want" || true
 
-  # 3d: the 5 nucipal images exist; no token in any layer or image Env.
+  # 3d: the 5 cinipal images exist; no token in any layer or image Env.
   : > "$LOG_DIR/token-scan-$ct.txt"
   names="$(vm_root "$ct" "docker image ls --format '{{.Repository}}:{{.Tag}}'" 2>/dev/null | grep -v '<none>' | sort -u || true)"
-  for s in $NUCIPAL_IMAGES; do
-    printf '%s\n' "$names" | grep -Eq "(^|/)nucipal-$s:" || addp "image nucipal-$s is missing on the VM"
+  for s in $CINIPAL_IMAGES; do
+    printf '%s\n' "$names" | grep -Eq "(^|/)cinipal-$s:" || addp "image cinipal-$s is missing on the VM"
   done
-  names="$( (printf '%s\n' "$names" | grep -E '(^|/)nucipal-'; printf '%s\n' "$lgtm_ref") | grep -v '^[[:space:]]*$' | sort -u || true)"
+  names="$( (printf '%s\n' "$names" | grep -E '(^|/)cinipal-'; printf '%s\n' "$lgtm_ref") | grep -v '^[[:space:]]*$' | sort -u || true)"
   for img in $names; do
     case "$img" in
-      *nucipal-*) scan_image "$ct" "$img" 1 ;;
+      *cinipal-*) scan_image "$ct" "$img" 1 ;;
       *) scan_image "$ct" "$img" 0 ;;
     esac
   done
-  verdict "${pre}3d" "The 5 nucipal images are on the VM; no token in any decompressed layer or image Env" \
+  verdict "${pre}3d" "The 5 cinipal images are on the VM; no token in any decompressed layer or image Env" \
     "$(printf '%s\n' "$names" | grep -c . || true) images" || true
 
   # 3e: every published port on 127.0.0.1.
@@ -647,7 +647,7 @@ happy_on() {  # number container label
   local n="$1" ct="$2" label="$3" t0 rc=0 secs
   laptop_stop_all || addp "the laptop stack still runs after docker stop"
   t0=$(now)
-  run_with_timeout "$LIMIT_HAPPY" "$LOG_DIR/happy-$label.log" docker exec -u nucipal "$ct" bash -lc "$HAPPY_CMD" || rc=$?
+  run_with_timeout "$LIMIT_HAPPY" "$LOG_DIR/happy-$label.log" docker exec -u cinipal "$ct" bash -lc "$HAPPY_CMD" || rc=$?
   secs=$(( $(now) - t0 ))
   mkdir -p "$RUN_DIR/vm-runs-$label"
   docker cp "$ct:$VM_CODE/e2e/runs/." "$RUN_DIR/vm-runs-$label/" >/dev/null 2>&1 || true
@@ -658,7 +658,7 @@ happy_on() {  # number container label
 
 make_up_404() {  # number container label
   local n="$1" ct="$2" label="$3" rc=0 code
-  run_with_timeout 900 "$LOG_DIR/make-up-$label.log" docker exec -u nucipal "$ct" bash -lc "cd $VM_CODE && make up" || rc=$?
+  run_with_timeout 900 "$LOG_DIR/make-up-$label.log" docker exec -u cinipal "$ct" bash -lc "cd $VM_CODE && make up" || rc=$?
   [ "$rc" = 0 ] || addp "make up exit $rc"
   code="$(hook_404 "$ct")"
   [ "$code" = 404 ] || addp "POST /test/slack-action gave '$code'"
@@ -670,7 +670,7 @@ laptop_healthy() {  # timeout
   while [ "$(now)" -lt "$deadline" ]; do
     ok=1
     for s in lgtm orders-sync standin connector; do
-      id="$(docker ps -q --filter label=com.docker.compose.project=nucipal --filter label=com.docker.compose.service=$s \
+      id="$(docker ps -q --filter label=com.docker.compose.project=cinipal --filter label=com.docker.compose.service=$s \
             --filter label=com.docker.compose.oneoff=False | head -n 1)"
       if [ -z "$id" ]; then ok=0; break; fi
       h="$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$id" 2>/dev/null || true)"
@@ -780,7 +780,7 @@ ntok="$(py "$PY_DIR/tokens.py" "$REPO" "$TOKENS" 2>/dev/null || echo 0)"
 chmod 600 "$TOKENS"
 
 rm -f "$KEY" "$KEY.pub"
-ssh-keygen -q -t ed25519 -N '' -C "nucipal-deploy-sim-$STAMP" -f "$KEY" >/dev/null
+ssh-keygen -q -t ed25519 -N '' -C "cinipal-deploy-sim-$STAMP" -f "$KEY" >/dev/null
 write_ssh_config
 remove_sims
 docker build -q -t "$SIM_IMAGE" "$REPO/deploy/sim" > "$LOG_DIR/sim-build.log" 2>&1 || not_ready "the sim VM image does not build"
@@ -855,14 +855,14 @@ if [ "$gate" = 0 ]; then
   check_fresh_vm 7a "$VM2_HOST" || gate=1
 fi
 
-rm -f "$REPO/dist/nucipal-bundle.tar.gz"
+rm -f "$REPO/dist/cinipal-bundle.tar.gz"
 rc=0
 run_with_timeout 600 "$LOG_DIR/make-bundle.log" make -C "$REPO" bundle || rc=$?
-BUNDLE="$REPO/dist/nucipal-bundle.tar.gz"
+BUNDLE="$REPO/dist/cinipal-bundle.tar.gz"
 if [ "$rc" != 0 ]; then
   addp "make bundle exit $rc (see logs/make-bundle.log)"
 elif [ ! -f "$BUNDLE" ]; then
-  addp "dist/nucipal-bundle.tar.gz was not written"
+  addp "dist/cinipal-bundle.tar.gz was not written"
 else
   tar -tzf "$BUNDLE" > "$LOG_DIR/bundle-list.txt" 2>/dev/null || addp "the bundle is not a tar.gz"
   c="$(grep -E '(^|/)\.env($|\.)' "$LOG_DIR/bundle-list.txt" | grep -v '\.env\.example$' || true)"
@@ -871,24 +871,24 @@ else
   c="$(gzip -dc "$BUNDLE" | py "$PY_DIR/scan.py" tar "$TOKENS" "$SHAPE_RE" 2>&1 || true)"
   case "$c" in *" exact=0 shaped=0"*) ;; *) addp "token check of the bundle: $c" ;; esac
 fi
-verdict 7b "make bundle writes dist/nucipal-bundle.tar.gz with setup-vm.sh, no .env and no token" || gate=1
+verdict 7b "make bundle writes dist/cinipal-bundle.tar.gz with setup-vm.sh, no .env and no token" || gate=1
 
 if [ "$gate" = 0 ]; then
   events_start vm2-setup
   t0=$(now)
   rc=0
-  scp -F "$SSH_CFG" -q "$BUNDLE" "$VM2_HOST:nucipal-bundle.tar.gz" || rc=$?
+  scp -F "$SSH_CFG" -q "$BUNDLE" "$VM2_HOST:cinipal-bundle.tar.gz" || rc=$?
   scp -F "$SSH_CFG" -q "$REPO/.env" "$VM2_HOST:.env.upload" || rc=$?
   [ "$rc" = 0 ] || addp "scp to VM 2 failed"
   run_with_timeout "$LIMIT_SETUP" "$LOG_DIR/setup-vm.log" ssh -F "$SSH_CFG" "$VM2_HOST" 'set -e
     chmod 600 ~/.env.upload
-    rm -rf ~/bundle ~/nucipal; mkdir ~/bundle
-    tar -xzf ~/nucipal-bundle.tar.gz -C ~/bundle
+    rm -rf ~/bundle ~/cinipal; mkdir ~/bundle
+    tar -xzf ~/cinipal-bundle.tar.gz -C ~/bundle
     s=$(find ~/bundle -path "*/deploy/setup-vm.sh" -type f | head -n 1); [ -n "$s" ]
-    d=$(dirname "$(dirname "$s")"); mv "$d" ~/nucipal
-    mv ~/.env.upload ~/nucipal/.env; chmod 600 ~/nucipal/.env
-    rm -f ~/nucipal-bundle.tar.gz; rmdir ~/bundle 2>/dev/null || true
-    cd ~/nucipal && ./deploy/setup-vm.sh' || rc=$?
+    d=$(dirname "$(dirname "$s")"); mv "$d" ~/cinipal
+    mv ~/.env.upload ~/cinipal/.env; chmod 600 ~/cinipal/.env
+    rm -f ~/cinipal-bundle.tar.gz; rmdir ~/bundle 2>/dev/null || true
+    cd ~/cinipal && ./deploy/setup-vm.sh' || rc=$?
   secs=$(( $(now) - t0 ))
   events_stop
   [ "$rc" = 0 ] || addp "setup-vm.sh over SSH exit $rc (see logs/setup-vm.log)"

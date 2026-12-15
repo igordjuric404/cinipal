@@ -9,13 +9,13 @@ The KB volume is copied to a backup volume at the start and restored at the end,
 runbooks never reach the demo.
 
 Contract the builder must follow:
-- After the `nucipal_recovery` message ("Recovered"), the bot posts ONE draft message, a
+- After the `cinipal_recovery` message ("Recovered"), the bot posts ONE draft message, a
   TOP-LEVEL channel message (not a thread reply, not a broadcast): block `runbook_draft` holds the full draft text (at most 3000 characters) with the
   sections Symptoms / How to confirm / Fix / What not to do / Follow-up (headings matched
   case-insensitively at the start of a line, markdown marks allowed). The same message has
   exactly 3 buttons `runbook_approve`, `runbook_edit`, `runbook_discard`, all with the
   same value: the draft id. The agent writes the draft in a turn named `runbook`
-  (container `nucipal-agent-<channel id>-runbook[-_.0-9...]`, Cmd holds "runbook"). The
+  (container `cinipal-agent-<channel id>-runbook[-_.0-9...]`, Cmd holds "runbook"). The
   agent writes it: at most 20% of the draft's text lines may already be in the user text the
   connector gives that turn (no pre-built draft), and 80% must be in the turn's own output.
 - Edit: `views.open` with the click's trigger_id; modal callback_id `runbook_edit_modal`,
@@ -25,7 +25,7 @@ Contract the builder must follow:
   invalid_trigger_id to the injected click; that is fine). The test hook accepts
   `view_submission`.
 - Save (Approve, or a submitted edit): `runbooks/<runbook_id>.md` in the volume named
-  exactly `nucipal-kb`. Line 1:
+  exactly `cinipal-kb`. Line 1:
   `<!-- approved_by: <name> (<user_id>) | approved_at: <ISO-8601> | incident: <channel name> | edited: yes|no -->`
   then the body: exactly the draft shown in Slack (Approve, after Slack's &amp; &lt; &gt;
   are undone) or exactly the submitted text (Edit). When the runbook existed, the old
@@ -36,7 +36,7 @@ Contract the builder must follow:
 - Discard: nothing in the KB changes; the draft message loses its buttons and the channel
   shows "Discarded. Nothing was saved." in a TOP-LEVEL bot message (or in the draft).
 - No KB change without a click. Clicks by bots, a second click, and a submit with an
-  unknown draft id save nothing. Every agent container mounts `nucipal-kb` at /kb read-only
+  unknown draft id save nothing. Every agent container mounts `cinipal-kb` at /kb read-only
   and passes lib/containers.container_problems; no other container mounts the volumes.
 - Session files count only when lib/transcript.verified_sessions accepts them.
 - "Seen before" in the root cause message is counted by plain code from the KB notes, so
@@ -44,7 +44,7 @@ Contract the builder must follow:
 
 Exit codes: 0 all passed, 1 a check failed, 2 environment not ready, 3 lock mismatch.
 
-EXPECTED FIRST FAILURE on today's code: B0 FAILS (the volume nucipal-kb does not exist;
+EXPECTED FIRST FAILURE on today's code: B0 FAILS (the volume cinipal-kb does not exist;
 the KB is baked into the agent image). B0 does not stop the run. The incident runs, then
 B1.2 FAILS and stops the run: no `runbook_draft` message after "Recovered".
 With --discard the same: B0 fails, then B3.2 fails.
@@ -101,13 +101,13 @@ SAVED_TEXT = "Saved to the knowledge base by <@{uid}>"
 DISCARD_TEXT = "Discarded. Nothing was saved."
 
 PLANNED_FULL = [
-    ("B0", "KB volume nucipal-kb exists; backup made"),
+    ("B0", "KB volume cinipal-kb exists; backup made"),
     ("B1.1", "Incident 1 reaches Recovered (root cause, fix proposal, injected Approve)"),
     ("B1.2", "Draft after Recovered: block runbook_draft, exactly 3 buttons, one draft id"),
     ("B1.3", "Draft at most 3000 characters with the 5 sections"),
     ("B1.4", "Draft text is the runbook turn's own output (80% in its output, at most 20% in its input)"),
     ("B1.5", "'How to confirm' holds a query the agent ran"),
-    ("B1.6", "No KB change for 30 s without a click; /kb = nucipal-kb read-only; containers safe, no intruders"),
+    ("B1.6", "No KB change for 30 s without a click; /kb = cinipal-kb read-only; containers safe, no intruders"),
     ("B1.7", "Edit click: the connector logged the modal with the draft in one multi-line field"),
     ("B1.8", "Edit submit saved within 15 s: header, edited text, history, incident note, Saved message"),
     ("B2.0", "Incident 1 resolved; clean start for incident 2"),
@@ -122,7 +122,7 @@ PLANNED_FULL = [
     ("B2.9", "Docker: every agent container of both incidents safe and real; no intruders"),
 ]
 PLANNED_DISCARD = [
-    ("B0", "KB volume nucipal-kb exists; backup made"),
+    ("B0", "KB volume cinipal-kb exists; backup made"),
     ("B3.1", "Incident 3 reaches Recovered (root cause, fix proposal, injected Approve)"),
     ("B3.2", "Draft after Recovered: block runbook_draft, exactly 3 buttons, one draft id"),
     ("B3.3", "Discard: KB unchanged, 'Discarded. Nothing was saved.', buttons gone"),
@@ -189,12 +189,12 @@ def first_diff(a: str, b: str) -> str:
 
 
 def ran_queries(sessions) -> list[str]:
-    """The LogQL / PromQL arguments of every nucipal-logs and nucipal-metrics call."""
+    """The LogQL / PromQL arguments of every cinipal-logs and cinipal-metrics call."""
     found = []
     for s in sessions:
         for c in s.tool_calls():
             cmd = str(c["input"].get("command", "")) if c["name"] == "Bash" else ""
-            for tool in ("nucipal-logs", "nucipal-metrics"):
+            for tool in ("cinipal-logs", "cinipal-metrics"):
                 if tool not in cmd:
                     continue
                 try:
@@ -275,17 +275,17 @@ class Run:
         inc = {"channel": ch, "t_fault": t_fault}
         self.incidents.append(inc)
         cid = ch["id"]
-        root = wait_block(ctx, cid, "nucipal_root_cause", 300)
+        root = wait_block(ctx, cid, "cinipal_root_cause", 300)
         if not root:
             self.checks.stop(n, self.name(n), f"no root cause in #{ch['name']} within 300 s")
-        prop = wait_block(ctx, cid, "nucipal_fix_proposal", 120)
+        prop = wait_block(ctx, cid, "cinipal_fix_proposal", 120)
         approve = next((b for b in buttons(prop or {}) if b.get("action_id") == "approve_fix"), None)
         if not approve:
             self.checks.stop(n, self.name(n), "no fix proposal with an Approve button")
         code = inject_click(ctx, cid, prop, "approve_fix", approve.get("value"), channel_name=ch["name"])
         if code >= 300:
             self.checks.stop(n, self.name(n), f"injected Approve: hook HTTP {code}")
-        rec = wait_block(ctx, cid, "nucipal_recovery", 240, after_ts=float(prop["ts"]))
+        rec = wait_block(ctx, cid, "cinipal_recovery", 240, after_ts=float(prop["ts"]))
         text = message_text(rec or {})
         if not rec or "Recovered" not in text or "Not recovered" in text:
             self.checks.stop(n, self.name(n), "no 'Recovered' message within 240 s of the Approve")

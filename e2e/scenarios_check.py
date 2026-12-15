@@ -28,8 +28,8 @@ the lines "<kind>: right in N of M attempts" and the demo lines decide the exit 
 Session proof uses lib/transcript.verified_sessions (file name = sessionId, every
 entry inside a real agent container's run, the investigate file named by
 agent_started.session_id). Container proof uses lib/containers (exact env allowlist,
-intruders) and needs /kb mounted read-only. The results of every nucipal-logs and
-nucipal-metrics call before the Approve must not state the answer.
+intruders) and needs /kb mounted read-only. The results of every cinipal-logs and
+cinipal-metrics call before the Approve must not state the answer.
 
 Phase `all`: demo, then agent. The agent phase is skipped when the demo phase failed.
 
@@ -721,11 +721,11 @@ class Run:
                        (t.get("channel") or time.time()) - t["fault"], LIMIT_FIRE + LIMIT_CHANNEL):
                 return a
 
-            # Wait for the root cause and the fix proposal (from the Nucipal bot).
+            # Wait for the root cause and the fix proposal (from the Cinipal bot).
             def bot_msgs():
                 return H.from_user(reader.history(cid), ctx.bot_user_id)
 
-            rc = H.wait_for(lambda: next(iter(find_by_block_id(bot_msgs(), "nucipal_root_cause")), None),
+            rc = H.wait_for(lambda: next(iter(find_by_block_id(bot_msgs(), "cinipal_root_cause")), None),
                             LIMIT_ROOT_CAUSE, 3)
             if not rc:
                 rec(2, f"Root cause names {spec.component}", False, f"no root cause message in {LIMIT_ROOT_CAUSE} s")
@@ -735,7 +735,7 @@ class Run:
             def proposal():
                 for m in bot_msgs():
                     if float(m["ts"]) > float(rc["ts"]) and any(
-                            str(b.get("block_id") or "").startswith("nucipal_fix_proposal") for b in m.get("blocks") or []):
+                            str(b.get("block_id") or "").startswith("cinipal_fix_proposal") for b in m.get("blocks") or []):
                         return m
                 return None
 
@@ -743,7 +743,7 @@ class Run:
             events = H.connector_events(cid)
 
             # 2: the component (from Slack; the event log is a second source).
-            main = H.blocks_text(rc, "nucipal_root_cause", exact=True)
+            main = H.blocks_text(rc, "cinipal_root_cause", exact=True)
             comp, trig = H.field_value(main, "Component"), H.field_value(main, "Trigger")
             if comp is None:
                 named = H.components_in(main)
@@ -766,7 +766,7 @@ class Run:
             if not prop:
                 problems.append(f"no fix proposal message {LIMIT_PROPOSAL} s after the root cause")
             else:
-                ptext = H.blocks_text(prop, "nucipal_fix_proposal")
+                ptext = H.blocks_text(prop, "cinipal_fix_proposal")
                 act_line = H.field_line(ptext, "Action")
                 if act_line is not None:
                     # The Action field decides. Other lines (Why, Risk) may name actions freely.
@@ -831,7 +831,7 @@ class Run:
 
             # 5: Claude's own session file (verified against the real agent containers).
             ok5, note5 = self.session_check(a, cid, params, watch)
-            rec(5, "Verified investigate session: nucipal-logs result holds the value; clean input; tool results "
+            rec(5, "Verified investigate session: cinipal-logs result holds the value; clean input; tool results "
                 "state no answer; no /admin/ calls", ok5, note5)
 
             # 5d: the Docker daemon's view of the agent containers.
@@ -907,11 +907,11 @@ class Run:
             problems.append(f"the agent input holds {leaks}")
         logs_hit = None
         for c in H.logs_metrics_calls(inv):
-            if "nucipal-logs" in json.dumps(c.get("input"), default=str) and any(
+            if "cinipal-logs" in json.dumps(c.get("input"), default=str) and any(
                     H.contains_token(_text(c.get("result")), v) for v in values):
                 logs_hit = logs_hit or _cut(json.dumps(c.get("input"), default=str), 160)
         if not logs_hit:
-            problems.append("no nucipal-logs call of the investigate session has the value in its result")
+            problems.append("no cinipal-logs call of the investigate session has the value in its result")
         tool_leaks = []
         for s in proof.good:
             for c in H.logs_metrics_calls(s):
@@ -919,7 +919,7 @@ class Run:
                 if hits:
                     tool_leaks.append(f"{_cut(json.dumps(c.get('input'), default=str), 80)} -> {hits}")
         if tool_leaks:
-            problems.append(f"nucipal-logs/nucipal-metrics results state the answer: {tool_leaks[:3]}")
+            problems.append(f"cinipal-logs/cinipal-metrics results state the answer: {tool_leaks[:3]}")
         admin = [f"{c.get('name')}: {_cut(json.dumps(c.get('input'), default=str), 120)}"
                  for s in proof.all for c in s.tool_calls() if "/admin/" in json.dumps(c.get("input"), default=str)]
         if admin:

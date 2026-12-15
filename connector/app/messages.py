@@ -182,18 +182,18 @@ def _param_text(plan: dict) -> str:
 
 def ack_message() -> tuple[str, list]:
     text = ":eyes: I am on it. I will read the logs and metrics (read-only) and post what I find."
-    return text, [_section("nucipal_ack", text)]
+    return text, [_section("cinipal_ack", text)]
 
 
 def status_message(line: str) -> tuple[str, list]:
     text = f":hourglass_flowing_sand: {line}"
-    return text, [_section("nucipal_status", text)]
+    return text, [_section("cinipal_status", text)]
 
 
 def error_message(what: str, detail: str) -> tuple[str, list]:
     # The detail is raw error text: escaped, so a `<!channel>` in it pings nobody.
     text = f":warning: {what}\n```{_slack_escape(_cut(redact(detail), 1500))}```\nNo fix was run. Please take over by hand."
-    return text, [_section("nucipal_error", text)]
+    return text, [_section("cinipal_error", text)]
 
 
 DIVIDER = {"type": "divider"}
@@ -223,7 +223,7 @@ def root_cause_message(result: dict, seen: dict | None = None) -> tuple[str, lis
         head.append(f"*Seen before*: {seen['count']} {word} (`{seen.get('source', '?')}`)")
     head.append(f"*Confidence*: {esc(str(result.get('confidence', '?')).capitalize())}")
     head.append(f"*Dashboard*: <{GRAFANA_PUBLIC_URL}{DASHBOARD_PATH}|Acme dashboard in Grafana>")
-    blocks = [_section("nucipal_root_cause", "\n".join(head))]
+    blocks = [_section("cinipal_root_cause", "\n".join(head))]
 
     ev_lines = ["*Evidence*"]
     for ev in result.get("evidence", []):
@@ -235,13 +235,13 @@ def root_cause_message(result: dict, seen: dict | None = None) -> tuple[str, lis
             ev_lines.append(f"• {_time(ev.get('ts'))}  metric `{query}` = *{_num(ev.get('value'))}*")
     if len(ev_lines) > 1:
         # verbatim: Slack keeps the log lines exact (no auto links), so they still match Loki.
-        blocks += [DIVIDER, _section("nucipal_root_cause_evidence", "\n".join(ev_lines), verbatim=True)]
+        blocks += [DIVIDER, _section("cinipal_root_cause_evidence", "\n".join(ev_lines), verbatim=True)]
 
     ruled = result.get("ruled_out", [])
     if ruled:
         lines = ["*Ruled out*"] + [f"• `{esc(r.get('component', '?'))}`: {esc(_first_sentence(r.get('why', '')))}"
                                    for r in ruled]
-        blocks += [DIVIDER, _section("nucipal_root_cause_ruled_out", "\n".join(lines))]
+        blocks += [DIVIDER, _section("cinipal_root_cause_ruled_out", "\n".join(lines))]
     return f"Root cause: {esc(rc.get('summary', 'n/a'))}", blocks
 
 
@@ -260,13 +260,13 @@ def fix_proposal_message(fix: dict, proposal_id: str, decision: str | None = Non
     if not plan["runnable"]:
         lines.append(f"_{_esc(plan['why_not'])} This needs a person: I will not run anything. "
                      f"A person must decide what to do._")
-        return f"Proposed fix: {action} (needs a person)", [_section("nucipal_fix_proposal", "\n".join(lines))]
+        return f"Proposed fix: {action} (needs a person)", [_section("cinipal_fix_proposal", "\n".join(lines))]
     lines.append("*Runs as*: the person who clicks Approve. Nothing runs before that.")
-    blocks = [_section("nucipal_fix_proposal_text", "\n".join(lines)), DIVIDER]
+    blocks = [_section("cinipal_fix_proposal_text", "\n".join(lines)), DIVIDER]
     if decision is None:
         blocks.append({
             "type": "actions",
-            "block_id": "nucipal_fix_proposal",
+            "block_id": "cinipal_fix_proposal",
             "elements": [
                 {"type": "button", "action_id": "approve_fix", "style": "primary",
                  "text": {"type": "plain_text", "text": "Approve"}, "value": proposal_id},
@@ -275,7 +275,7 @@ def fix_proposal_message(fix: dict, proposal_id: str, decision: str | None = Non
             ],
         })
     else:
-        blocks.append(_section("nucipal_fix_proposal", decision))
+        blocks.append(_section("cinipal_fix_proposal", decision))
     return f"Proposed fix: {action} on {target}", blocks
 
 
@@ -286,7 +286,7 @@ ENDED_TEXT = "This incident has ended. Nothing was run."   # resolved, or archiv
 
 def ended_click_message(text: str) -> tuple[str, list]:
     """The reply to an Approve or Deny click on a proposal of an ended judge incident."""
-    return text, [_section("nucipal_fix_ended", f":recycle: {text}")]
+    return text, [_section("cinipal_fix_ended", f":recycle: {text}")]
 
 
 def fix_result_message(fix: dict, http_status: int, approved_by: str) -> tuple[str, list]:
@@ -297,7 +297,7 @@ def fix_result_message(fix: dict, http_status: int, approved_by: str) -> tuple[s
     target = plan["service"] or fix.get("target") or "?"
     text = (f"{icon} Ran `{plan['action']}`{with_params} on `{target}` as <@{approved_by}>. "
             f"HTTP status {http_status}. " + ("Now I check that it recovered." if ok else "The fix call failed."))
-    return text, [_section("nucipal_fix_result", text)]
+    return text, [_section("cinipal_fix_result", text)]
 
 
 def recovery_message(result: dict) -> tuple[str, list]:
@@ -311,9 +311,9 @@ def recovery_message(result: dict) -> tuple[str, list]:
     word = "Recovered" if result.get("recovered") else "Not recovered yet"
     text = f"{word}. Metric {m.get('query', '?')}: before {_num(m.get('before'))}, after {_num(m.get('after'))}"
     return text, [
-        _section("nucipal_recovery", f"{head}\n{result.get('summary', '')}"),
+        _section("cinipal_recovery", f"{head}\n{result.get('summary', '')}"),
         DIVIDER,
-        _section("nucipal_recovery_metric", metric),
+        _section("cinipal_recovery_metric", metric),
     ]
 
 
@@ -344,19 +344,19 @@ def _cut_words(text: str, n: int) -> str:
 
 def ask_looking_message() -> tuple[str, list]:
     text = "Looking..."
-    return text, [_section("nucipal_answer_status", f":mag: {text}")]
+    return text, [_section("cinipal_answer_status", f":mag: {text}")]
 
 
 def ask_outside_message() -> tuple[str, list]:
-    return OUTSIDE_TEXT, [_section("nucipal_answer_outside", OUTSIDE_TEXT)]
+    return OUTSIDE_TEXT, [_section("cinipal_answer_outside", OUTSIDE_TEXT)]
 
 
 def ask_answer_message(result: dict) -> tuple[str, list]:
-    """The answer to a question: block `nucipal_answer`, then log lines in `nucipal_answer_evidence`
-    (one per line, in backticks), then metric points in `nucipal_answer_metrics`."""
+    """The answer to a question: block `cinipal_answer`, then log lines in `cinipal_answer_evidence`
+    (one per line, in backticks), then metric points in `cinipal_answer_metrics`."""
     answer = _cut_words(redact(str(result.get("answer") or "").strip()), ASK_MAX_WORDS) or "I have no answer."
     answer = _slack_escape(answer)
-    blocks = [_section("nucipal_answer", answer)]
+    blocks = [_section("cinipal_answer", answer)]
     evidence = [e for e in result.get("evidence") or [] if isinstance(e, dict)][:ASK_MAX_EVIDENCE]
     logs = [e for e in evidence if e.get("kind") == "log" and str(e.get("excerpt") or "").strip()]
     metrics = [e for e in evidence if e.get("kind") == "metric"]
@@ -365,11 +365,11 @@ def ask_answer_message(result: dict) -> tuple[str, list]:
         for ev in logs:
             excerpt = _slack_escape(_cut(redact(str(ev["excerpt"]).strip()), 300).replace("`", "'"))
             lines.append(f"• {_time(ev.get('ts'))}  `{excerpt}`")
-        blocks.append(_section("nucipal_answer_evidence", "\n".join(lines), verbatim=True))
+        blocks.append(_section("cinipal_answer_evidence", "\n".join(lines), verbatim=True))
     if metrics:
         lines = [f"• {_time(ev.get('ts'))}  metric `{_slack_escape(redact(str(ev.get('query', ''))).replace('`', "'"))}` = "
                  f"*{_num(ev.get('value'))}*" for ev in metrics]
-        blocks.append(_section("nucipal_answer_metrics", "\n".join(lines), verbatim=True))
+        blocks.append(_section("cinipal_answer_metrics", "\n".join(lines), verbatim=True))
     return _cut(answer, 300), blocks
 
 
@@ -377,14 +377,14 @@ def ask_problem_message(text: str) -> tuple[str, list]:
     """A reply in the answer's place when no answer could be made (no session, agent error).
     The text can hold raw error text: escaped, so a `<!channel>` in it pings nobody."""
     text = f":warning: {_slack_escape(redact(text))}"
-    return text, [_section("nucipal_answer", _cut(text, 1500))]
+    return text, [_section("cinipal_answer", _cut(text, 1500))]
 
 
 def preflight_message() -> tuple[str, list]:
     text = "Preflight check. Click the button once."
     return text, [
-        _section("nucipal_preflight_text", text),
-        {"type": "actions", "block_id": "nucipal_preflight",
+        _section("cinipal_preflight_text", text),
+        {"type": "actions", "block_id": "cinipal_preflight",
          "elements": [{"type": "button", "action_id": "preflight_click",
                        "text": {"type": "plain_text", "text": "Click"}, "value": "preflight"}]},
     ]

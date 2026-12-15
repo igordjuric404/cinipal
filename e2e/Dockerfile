@@ -1,4 +1,4 @@
-# Test runner for the Nucipal happy path and preflight checks.
+# Test runner for the Cinipal happy path and preflight checks.
 FROM python:3.12-slim
 
 # SSH client for the deploy tests (docs/night-plan.md, D1).

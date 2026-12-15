@@ -1,9 +1,9 @@
-# Included by the root docker-compose.yml (project name nucipal).
+# Included by the root docker-compose.yml (project name cinipal).
 # Start with: docker compose run --rm e2e <script.py> [args]
 services:
   e2e:
     build: .
-    image: nucipal-e2e:latest
+    image: cinipal-e2e:latest
     profiles: ["test"]
     env_file: ../.env
     # Spec 4.3.1: per-run settings and the default service URLs.

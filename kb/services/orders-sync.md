@@ -63,22 +63,22 @@ Metric labels: `job` and `service_name` (`orders-sync`).
 Two helper commands. They only read.
 
 ```
-nucipal-logs '<LogQL>' [--since 1h] [--limit 200]
-nucipal-metrics '<PromQL>' [--since 1h]
+cinipal-logs '<LogQL>' [--since 1h] [--limit 200]
+cinipal-metrics '<PromQL>' [--since 1h]
 ```
 
 Log label: `service_name`. Values: `orders-sync`, `payment-webhook`.
 
 ```
-nucipal-logs '{service_name="orders-sync"} | severity_text=~"WARN|ERROR"' --since 15m
-nucipal-logs '{service_name="orders-sync"} | component="supplier-sync"' --since 15m
-nucipal-logs '{service_name="orders-sync"} |= "cache"' --since 30m
-nucipal-logs '{service_name=~"orders-sync|payment-webhook"} | severity_text="ERROR"' --since 15m --limit 100
+cinipal-logs '{service_name="orders-sync"} | severity_text=~"WARN|ERROR"' --since 15m
+cinipal-logs '{service_name="orders-sync"} | component="supplier-sync"' --since 15m
+cinipal-logs '{service_name="orders-sync"} |= "cache"' --since 30m
+cinipal-logs '{service_name=~"orders-sync|payment-webhook"} | severity_text="ERROR"' --since 15m --limit 100
 ```
 
 ```
-nucipal-metrics 'orders_sync_stale_price_ratio' --since 30m
-nucipal-metrics 'orders_sync_request_error_ratio' --since 30m
+cinipal-metrics 'orders_sync_stale_price_ratio' --since 30m
+cinipal-metrics 'orders_sync_request_error_ratio' --since 30m
 ```
 
 Summary lines every 10 s show normal traffic: `orders-api: N order requests in the last

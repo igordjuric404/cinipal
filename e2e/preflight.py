@@ -25,7 +25,7 @@ KEYS = ["SLACK_TEAM_DOMAIN", "SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "STANDIN_SLAC
         "E2E_TEST_HOOKS"]
 PREFIXES = {"SLACK_BOT_TOKEN": "xoxb-", "SLACK_APP_TOKEN": "xapp-", "STANDIN_SLACK_BOT_TOKEN": "xoxb-",
             "CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-"}
-MANIFESTS = {"SLACK_BOT_TOKEN": "nucipal.manifest.yaml", "STANDIN_SLACK_BOT_TOKEN": "incident-tool-standin.manifest.yaml"}
+MANIFESTS = {"SLACK_BOT_TOKEN": "cinipal.manifest.yaml", "STANDIN_SLACK_BOT_TOKEN": "incident-tool-standin.manifest.yaml"}
 CLICK_WAIT_SECONDS = 10 * 60
 REQUIRED = {1, 2, 3, 5, 6, 8}
 
@@ -109,7 +109,7 @@ def connector_running() -> str | None:
     try:
         names = subprocess.run(["docker", "ps", "--format", "{{.Names}}"], capture_output=True, text=True,
                                timeout=10).stdout.split()
-        hits = [n for n in names if "nucipal" in n and "connector" in n]
+        hits = [n for n in names if "cinipal" in n and "connector" in n]
         if hits:
             return f"container {hits[0]} is running"
     except Exception:  # noqa: BLE001
@@ -161,7 +161,7 @@ def socket_round_trip(auths: dict, want_click: bool) -> dict:
 
     handler = SocketModeHandler(app, env("SLACK_APP_TOKEN"))
     standin = WebClient(token=env("STANDIN_SLACK_BOT_TOKEN"), timeout=15)
-    nucipal = WebClient(token=env("SLACK_BOT_TOKEN"), timeout=15)
+    cinipal = WebClient(token=env("SLACK_BOT_TOKEN"), timeout=15)
     try:
         handler.connect()
         time.sleep(2)
@@ -172,8 +172,8 @@ def socket_round_trip(auths: dict, want_click: bool) -> dict:
             record(3, name3, FAIL, "no channel_created over Socket Mode within 15 s")
             record(4, name4, FAIL if want_click else SKIPPED, "needs check 3" if want_click else "run with --click")
             return state
-        nucipal.conversations_join(channel=channel)
-        nucipal.chat_postMessage(channel=channel, text="Preflight: one button", blocks=[
+        cinipal.conversations_join(channel=channel)
+        cinipal.chat_postMessage(channel=channel, text="Preflight: one button", blocks=[
             {"type": "section", "text": {"type": "mrkdwn", "text": "Preflight check. Click the button only when asked."}},
             {"type": "actions", "block_id": "preflight_button", "elements": [
                 {"type": "button", "action_id": "preflight_click", "value": "preflight",
@@ -238,8 +238,8 @@ def check5() -> bool:
         if docker("info", "--format", "{{.ServerVersion}}").returncode != 0:
             return record(5, name, FAIL, "docker info failed")
         missing = []
-        if docker("image", "inspect", "nucipal-agent:latest").returncode != 0:
-            missing.append("nucipal-agent:latest")
+        if docker("image", "inspect", "cinipal-agent:latest").returncode != 0:
+            missing.append("cinipal-agent:latest")
         repos = docker("images", "--format", "{{.Repository}}").stdout.split()
         if "grafana/otel-lgtm" not in repos:
             missing.append("grafana/otel-lgtm")
@@ -251,7 +251,7 @@ def check5() -> bool:
 def check6() -> bool:
     name = "Claude token works in the agent image, no API key used"
     cmd = ["run", "--rm", "-i", "-e", "CLAUDE_CODE_OAUTH_TOKEN", "-e", "CLAUDE_CONFIG_DIR=/tmp/claude",
-           "--entrypoint", "claude", "nucipal-agent:latest",
+           "--entrypoint", "claude", "cinipal-agent:latest",
            "-p", "Reply with the single word: ok", "--model", env("AGENT_MODEL", "sonnet"),
            "--output-format", "stream-json", "--verbose"]
     try:
@@ -289,14 +289,14 @@ def ssh_alias_exists(alias: str) -> bool:
 
 
 def check7() -> str:
-    name = "Remote VM nucipal-vm: SSH, Docker, 4 CPUs, 6 GB free memory"
-    if not ssh_alias_exists("nucipal-vm"):
-        record(7, name, SKIPPED, "no SSH alias nucipal-vm in ~/.ssh/config")
+    name = "Remote VM cinipal-vm: SSH, Docker, 4 CPUs, 6 GB free memory"
+    if not ssh_alias_exists("cinipal-vm"):
+        record(7, name, SKIPPED, "no SSH alias cinipal-vm in ~/.ssh/config")
         return SKIPPED
-    base = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "nucipal-vm"]
+    base = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "cinipal-vm"]
     try:
         if subprocess.run(base + ["true"], capture_output=True, timeout=30).returncode != 0:
-            record(7, name, FAIL, "ssh -o BatchMode=yes nucipal-vm true failed")
+            record(7, name, FAIL, "ssh -o BatchMode=yes cinipal-vm true failed")
             return FAIL
         probe = "docker info >/dev/null 2>&1 && echo docker=1 || echo docker=0; echo cpus=$(nproc); " \
                 "echo memkb=$(awk '/MemAvailable/ {print $2}' /proc/meminfo)"
@@ -326,7 +326,7 @@ def check8(channel: str | None) -> bool:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Nucipal preflight checks")
+    parser = argparse.ArgumentParser(description="Cinipal preflight checks")
     parser.add_argument("--click", action="store_true", help="check 4: a person clicks a button in Slack")
     args = parser.parse_args()
     file_keys = load_dotenv()

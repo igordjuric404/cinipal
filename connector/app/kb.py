@@ -1,4 +1,4 @@
-"""The knowledge base (feature B): the Docker volume `nucipal-kb`.
+"""The knowledge base (feature B): the Docker volume `cinipal-kb`.
 
 The connector mounts it read-write at /kb. Every agent container mounts it read-only.
 Only a person's click (runbook.py) writes to it. Plain code, no Slack calls here.
@@ -20,7 +20,7 @@ import uuid
 from datetime import datetime
 
 KB_DIR = os.environ.get("KB_DIR", "/kb")
-SEED_DIR = os.environ.get("KB_SEED_DIR", "/opt/nucipal/kb-seed")
+SEED_DIR = os.environ.get("KB_SEED_DIR", "/opt/cinipal/kb-seed")
 ID_MAX = 48
 NEW = "new"  # the base of a draft for a runbook file that did not exist
 

@@ -1,7 +1,7 @@
 services:
   connector:
     build: .
-    image: nucipal-connector:latest
+    image: cinipal-connector:latest
     # Only the keys the connector reads (app/*.py). Values come from the root .env
     # (compose interpolation); the shell (make e2e) can override the per-run settings.
     # Never the stand-in's token: the connector is a different Slack app.
@@ -35,8 +35,8 @@ services:
       - connector-data:/data
       # Feature B: the knowledge base. Read-write here; agent containers mount it read-only.
       # At each start the connector copies the repo's kb/ files (the seed) that are missing in it.
-      - nucipal-kb:/kb
-      - ../kb:/opt/nucipal/kb-seed:ro
+      - cinipal-kb:/kb
+      - ../kb:/opt/cinipal/kb-seed:ro
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8070/healthz', timeout=3)"]
@@ -47,5 +47,5 @@ services:
 
 volumes:
   connector-data:
-  nucipal-kb:
-    name: nucipal-kb
+  cinipal-kb:
+    name: cinipal-kb

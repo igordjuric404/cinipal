@@ -130,7 +130,7 @@ class Flow:
         try:
             input_obj = make_input()
             if input_obj is None:
-                return {"type": "nucipal_result", "ok": False, "skipped": True, "error": "no input for this turn"}
+                return {"type": "cinipal_result", "ok": False, "skipped": True, "error": "no input for this turn"}
             for attempt in range(len(RETRY_DELAYS) + 1):
                 if attempt or not name:
                     name = self.next_container(cid, turn)
@@ -145,8 +145,8 @@ class Flow:
                                                      "delay_s": delay, "error": M.redact(error)[:300]})
                 time.sleep(delay)
         except Exception as e:  # the caller posts the error
-            return {"type": "nucipal_result", "ok": False, "error": f"the agent turn crashed: {M.redact(e)}"}
-        return {"type": "nucipal_result", "ok": False, "error": "no attempt ran"}
+            return {"type": "cinipal_result", "ok": False, "error": f"the agent turn crashed: {M.redact(e)}"}
+        return {"type": "cinipal_result", "ok": False, "error": "no attempt ran"}
 
     # ---------- point 1: a new channel ----------
 
@@ -238,7 +238,7 @@ class Flow:
 
     def agent_turn(self, cid: str, turn: str, status_ts: str, input_obj: dict, name: str | None = None) -> dict | None:
         """Run one turn (through the channel queue), show progress in the status message.
-        Returns the nucipal_result, or None after it posted an error.
+        Returns the cinipal_result, or None after it posted an error.
 
         Spec 4.3.1: `agent_started` is logged when the `init` line of the `investigate`
         turn arrives (once per session: a retry after a rate limit has a new session).
@@ -306,7 +306,7 @@ class Flow:
         action = (body.get("actions") or [{}])[0]
         proposal_id = action.get("value", "")
         user_id = (body.get("user") or {}).get("id", "")
-        source = body.get("_nucipal_click_source", "slack")
+        source = body.get("_cinipal_click_source", "slack")
         with self.lock:
             p = self.proposals.get(proposal_id)
             ended = self._ended_text(p) if p else None
@@ -550,5 +550,5 @@ class Flow:
         safe = {k: v for k, v in body.items() if k not in ("token", "response_url", "trigger_id")}
         self.events.add(cid, "preflight_clicked", {"user_id": user_id, "payload": safe})
         self.update_quiet(cid, ts, (f"Preflight click by <@{user_id}>", [
-            {"type": "section", "block_id": "nucipal_preflight",
+            {"type": "section", "block_id": "cinipal_preflight",
              "text": {"type": "mrkdwn", "text": f"Preflight click received from <@{user_id}>."}}]))

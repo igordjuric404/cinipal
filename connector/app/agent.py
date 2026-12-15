@@ -9,10 +9,10 @@ from typing import Callable
 
 from .messages import redact
 
-IMAGE = os.environ.get("AGENT_IMAGE", "nucipal-agent:latest")
-NETWORK = os.environ.get("AGENT_NETWORK", "nucipal_default")
+IMAGE = os.environ.get("AGENT_IMAGE", "cinipal-agent:latest")
+NETWORK = os.environ.get("AGENT_NETWORK", "cinipal_default")
 TIMEOUT = int(os.environ.get("AGENT_TURN_TIMEOUT", "300"))
-KB_VOLUME = "nucipal-kb"  # the exact Docker volume name (connector/compose.yml)
+KB_VOLUME = "cinipal-kb"  # the exact Docker volume name (connector/compose.yml)
 
 # Spec 4.3.1: the URLs to use when a key is empty (see demo/README.md).
 URL_DEFAULTS = {
@@ -23,8 +23,8 @@ URL_DEFAULTS = {
 
 
 def container_name(incident_id: str, turn: str, n: int) -> str:
-    """`nucipal-agent-<channel id>-<turn>-<n>`: one name per turn run, so two runs never clash."""
-    return f"nucipal-agent-{incident_id}-{turn}-{n}"
+    """`cinipal-agent-<channel id>-<turn>-<n>`: one name per turn run, so two runs never clash."""
+    return f"cinipal-agent-{incident_id}-{turn}-{n}"
 
 
 def docker_command(incident_id: str, turn: str, name: str) -> list[str]:
@@ -34,7 +34,7 @@ def docker_command(incident_id: str, turn: str, name: str) -> list[str]:
         "--network", NETWORK,
         "-e", "CLAUDE_CODE_OAUTH_TOKEN", "-e", "AGENT_MODEL", "-e", "AGENT_MODE",
         "-e", "LOKI_URL", "-e", "PROM_URL", "-e", "GRAFANA_URL",
-        "-v", f"nucipal-agent-state-{incident_id}:/state",
+        "-v", f"cinipal-agent-state-{incident_id}:/state",
         # Feature B: the knowledge base volume, read-only for every turn (only a click writes to it).
         "-v", f"{KB_VOLUME}:/kb:ro",
         IMAGE, turn,
@@ -44,7 +44,7 @@ def docker_command(incident_id: str, turn: str, name: str) -> list[str]:
 def run_turn(incident_id: str, turn: str, input_obj: dict, on_line: Callable[[dict], None],
              name: str, timeout: int = TIMEOUT) -> dict:
     """Run one turn in the container `name`. Calls on_line(obj) for each JSON line of stdout.
-    Returns the last `nucipal_result` object, or {"ok": False, "error": ...}."""
+    Returns the last `cinipal_result` object, or {"ok": False, "error": ...}."""
     env = dict(os.environ)
     # An empty value counts as not set.
     for k, v in {**URL_DEFAULTS, "AGENT_MODEL": "sonnet", "AGENT_MODE": "real"}.items():
@@ -59,7 +59,7 @@ def run_turn(incident_id: str, turn: str, input_obj: dict, on_line: Callable[[di
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=1,
         )
     except OSError as e:
-        return {"type": "nucipal_result", "ok": False, "error": f"could not start docker: {e}"}
+        return {"type": "cinipal_result", "ok": False, "error": f"could not start docker: {e}"}
 
     timed_out = threading.Event()
 
@@ -89,7 +89,7 @@ def run_turn(incident_id: str, turn: str, input_obj: dict, on_line: Callable[[di
                 continue
             if not isinstance(obj, dict):
                 continue
-            if obj.get("type") == "nucipal_result":
+            if obj.get("type") == "cinipal_result":
                 result = obj
             try:
                 on_line(obj)
@@ -98,15 +98,15 @@ def run_turn(incident_id: str, turn: str, input_obj: dict, on_line: Callable[[di
         proc.wait()
     except (BrokenPipeError, OSError) as e:
         proc.kill()
-        return {"type": "nucipal_result", "ok": False, "error": f"agent pipe error: {e}"}
+        return {"type": "cinipal_result", "ok": False, "error": f"agent pipe error: {e}"}
     finally:
         timer.cancel()
         err_thread.join(timeout=2)
 
     if timed_out.is_set():
-        return {"type": "nucipal_result", "ok": False, "error": f"the agent turn took longer than {timeout} seconds"}
+        return {"type": "cinipal_result", "ok": False, "error": f"the agent turn took longer than {timeout} seconds"}
     if result is None:
         tail = redact("".join(stderr_tail))[-800:]
-        return {"type": "nucipal_result", "ok": False,
-                "error": f"no nucipal_result line (exit code {proc.returncode}). stderr: {tail}"}
+        return {"type": "cinipal_result", "ok": False,
+                "error": f"no cinipal_result line (exit code {proc.returncode}). stderr: {tail}"}
     return result

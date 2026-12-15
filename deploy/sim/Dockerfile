@@ -1,6 +1,6 @@
 # Simulated VM for the deploy test (e2e/deploy_check.sh). Owned by the test. LOCKED.
 # Ubuntu 24.04 pinned by digest, sshd, sudo, curl, CA certificates, and a user
-# `nucipal` with passwordless sudo. No Docker: the deploy under test installs it.
+# `cinipal` with passwordless sudo. No Docker: the deploy under test installs it.
 # Run it privileged, with /var/lib/docker on a named volume (see deploy_check.sh).
 FROM ubuntu:24.04@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b
 
@@ -13,10 +13,10 @@ RUN apt-get update \
 # A real VM has no policy-rc.d, so apt starts services after an install. Remove the
 # image's block, after our own install, so the sim behaves the same way.
 RUN rm -f /usr/sbin/policy-rc.d \
- && useradd --create-home --shell /bin/bash nucipal \
- && echo 'nucipal ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/nucipal \
- && chmod 440 /etc/sudoers.d/nucipal \
- && install -d -m 700 -o nucipal -g nucipal /home/nucipal/.ssh \
+ && useradd --create-home --shell /bin/bash cinipal \
+ && echo 'cinipal ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/cinipal \
+ && chmod 440 /etc/sudoers.d/cinipal \
+ && install -d -m 700 -o cinipal -g cinipal /home/cinipal/.ssh \
  && mkdir -p /run/sshd \
  && printf '%s\n' 'PasswordAuthentication no' 'KbdInteractiveAuthentication no' \
       'PermitRootLogin no' 'PubkeyAuthentication yes' > /etc/ssh/sshd_config.d/10-sim.conf

@@ -1,4 +1,4 @@
-"""Nucipal Slack connector: Bolt in Socket Mode plus a small HTTP API on 8070."""
+"""Cinipal Slack connector: Bolt in Socket Mode plus a small HTTP API on 8070."""
 
 import os
 import sys
@@ -64,7 +64,7 @@ def build(auth: dict):
     # A question to the bot. Bolt acks the event; on_mention only posts "Looking..." and starts a thread.
     @app.event("app_mention")
     def on_mention(event, body):
-        flow.on_mention(event or {}, body.get("_nucipal_event_source", "slack"))
+        flow.on_mention(event or {}, body.get("_cinipal_event_source", "slack"))
 
     # ack() first, slow work in a thread. Never respond(): use chat.update.
     @app.action("approve_fix")
@@ -132,11 +132,11 @@ def build(auth: dict):
             raise HTTPException(status_code=404, detail="test hooks are off")
         kind = payload.get("type")
         if kind == "block_actions":
-            payload["_nucipal_click_source"] = "test-hook"
+            payload["_cinipal_click_source"] = "test-hook"
         elif kind == "event_callback" and (payload.get("event") or {}).get("type") == "app_mention":
-            payload["_nucipal_event_source"] = "test-hook"
+            payload["_cinipal_event_source"] = "test-hook"
         elif kind == "view_submission":
-            payload["_nucipal_view_source"] = "test-hook"
+            payload["_cinipal_view_source"] = "test-hook"
         else:
             raise HTTPException(status_code=400, detail="type must be block_actions, view_submission, "
                                                         "or event_callback with app_mention")
@@ -150,7 +150,7 @@ def main() -> None:
     auth = domain_guard(os.environ.get("SLACK_BOT_TOKEN", ""))
     print(f"connector: Slack guard passed for {auth.get('url')} as {auth.get('user_id')}", flush=True)
     try:
-        print(kb.seed(), flush=True)  # feature B: copy missing kb/ seed files into the nucipal-kb volume
+        print(kb.seed(), flush=True)  # feature B: copy missing kb/ seed files into the cinipal-kb volume
     except Exception as e:
         print(f"KB seed failed: {type(e).__name__}: {e}", flush=True)
     handler, api, judge = build(auth)

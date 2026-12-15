@@ -1,9 +1,9 @@
-# Nucipal
+# Cinipal
 
-An AI SRE agent that works in Slack. When an alert fires, Nucipal investigates the logs
+An AI SRE agent that works in Slack. When an alert fires, Cinipal investigates the logs
 and metrics, posts the root cause, and proposes a fix with **Approve / Deny** buttons.
 After a person approves, it runs the fix, checks that the service recovered, answers
-`@Nucipal` questions in the incident channel and drafts a runbook for the knowledge base.
+`@Cinipal` questions in the incident channel and drafts a runbook for the knowledge base.
 
 This repo holds the agent and a full demo world around it: a fake shop service with
 injectable faults, a Grafana/Loki/Prometheus stack with alert rules, and a stand-in for an
@@ -50,10 +50,10 @@ Nothing else is installed on the host. All Python runs in containers.
 
 1. **Create the two Slack apps from their manifests.** In <https://api.slack.com/apps>, click
    *Create New App → From a manifest*, pick your workspace and paste the file:
-   - `slack/nucipal.manifest.yaml` → the app **Nucipal** (Socket Mode on).
+   - `slack/cinipal.manifest.yaml` → the app **Cinipal** (Socket Mode on).
    - `slack/incident-tool-standin.manifest.yaml` → the app **Incident Tool (stand-in)**.
 2. **Install both apps** to the workspace (*Install App*). Copy each **Bot User OAuth Token** (`xoxb-…`).
-3. **Create Nucipal's app-level token.** In the Nucipal app: *Basic Information → App-Level Tokens →
+3. **Create Cinipal's app-level token.** In the Cinipal app: *Basic Information → App-Level Tokens →
    Generate*, with the scope `connections:write`. Copy it (`xapp-…`). Socket Mode needs it.
 4. **Create the Claude token** on the host: `claude setup-token`. Copy the token it prints.
 5. **Fill in `.env`:** `cp .env.example .env`, then set:
@@ -61,7 +61,7 @@ Nothing else is installed on the host. All Python runs in containers.
    | Key | Value |
    |---|---|
    | `SLACK_TEAM_DOMAIN` | the workspace name in its URL (`<this>.slack.com`) |
-   | `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN` | Nucipal's bot token and app-level token |
+   | `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN` | Cinipal's bot token and app-level token |
    | `STANDIN_SLACK_BOT_TOKEN` | the stand-in's bot token |
    | `CLAUDE_CODE_OAUTH_TOKEN` | from step 4 |
 
@@ -69,10 +69,10 @@ Nothing else is installed on the host. All Python runs in containers.
 6. **Check the setup:** `make preflight`. It checks the tokens, scopes, Socket Mode and the Claude token.
 7. **Start:** `make up`. The stand-in creates `#incidents` if it does not exist.
    Grafana: <http://localhost:3000> (admin / admin).
-8. **Try it:** `make incident`. A channel `#inc-0001-…` opens, and Nucipal posts a root cause and a fix
+8. **Try it:** `make incident`. A channel `#inc-0001-…` opens, and Cinipal posts a root cause and a fix
    proposal within a few minutes. Click Approve. `make reset` clears every fault.
 
-Only one Nucipal connector may be connected to Slack at a time (laptop or VM). See `CLAUDE.md`, "Gotchas".
+Only one Cinipal connector may be connected to Slack at a time (laptop or VM). See `CLAUDE.md`, "Gotchas".
 
 ## Everyday commands
 

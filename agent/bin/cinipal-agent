@@ -1,0 +1,155 @@
+#!/usr/bin/env bash
+# Entry script of the agent image. One incident turn per container.
+# Usage: cinipal-agent investigate|verify|ask|runbook   (input JSON on stdin)
+# verify, ask and runbook resume the investigate session (`session_id` in the input).
+# Output: the stream-json lines of `claude -p`, then ONE `cinipal_result` line.
+set -uo pipefail
+
+APP=/opt/cinipal
+turn="${1:-}"
+done_printed=0
+stream="$(mktemp)"
+
+fail() {
+  if [ "$done_printed" = 0 ]; then
+    done_printed=1
+    jq -cn --arg e "$1" '{type: "cinipal_result", ok: false, error: $e}'
+  fi
+  exit 1
+}
+
+# Any exit without a result line still prints one.
+on_exit() {
+  local rc=$?
+  if [ "$done_printed" = 0 ]; then
+    done_printed=1
+    jq -cn --arg e "entry script stopped (exit $rc)" '{type: "cinipal_result", ok: false, error: $e}'
+  fi
+  rm -f "$stream"
+}
+trap on_exit EXIT
+
+case "$turn" in
+  investigate|verify) limit=300 ;;
+  ask) limit=150 ;;  # a person waits in the channel
+  runbook) limit=200 ;;  # the draft after "Recovered" (feature B)
+  *) fail "turn must be investigate, verify, ask or runbook" ;;
+esac
+
+input="$(cat)"
+printf '%s' "$input" | jq -se 'length == 1 and (.[0] | type == "object")' >/dev/null 2>&1 || fail "stdin is not one JSON object"
+
+# Read the init and result lines of the stream. Print the final result line.
+finish() {
+  local init res sid key_source out
+  init="$(jq -cR 'fromjson? | select(.type == "system" and .subtype == "init")' "$stream" | head -n 1)"
+  res="$(jq -cR 'fromjson? | select(.type == "result")' "$stream" | tail -n 1)"
+  [ -n "$init" ] || fail "no init line in the claude stream"
+  [ -n "$res" ] || fail "no result line in the claude stream"
+
+  key_source="$(printf '%s' "$init" | jq -r '.apiKeySource // "none"')"
+  case "$key_source" in
+    ANTHROPIC_API_KEY|apiKeyHelper) fail "the run used an API key ($key_source), not the subscription" ;;
+  esac
+
+  sid="$(printf '%s' "$res" | jq -r '.session_id // empty')"
+  [ -n "$sid" ] || sid="$(printf '%s' "$init" | jq -r '.session_id // empty')"
+
+  if ! printf '%s' "$res" | jq -e '.subtype == "success" and (.is_error | not)' >/dev/null; then
+    fail "claude run failed: $(printf '%s' "$res" | jq -r '[.subtype, ((.errors // []) | join("; ")), (.result // "")] | map(select(. != "")) | join(": ")' | cut -c1-300)"
+  fi
+  if ! printf '%s' "$res" | jq -e '.structured_output | type == "object"' >/dev/null; then
+    fail "claude gave no structured_output"
+  fi
+
+  out="$(printf '%s' "$res" | jq -c --arg turn "$turn" --arg sid "$sid" \
+    '{type: "cinipal_result", ok: true, turn: $turn, session_id: $sid, auth: "subscription", result: .structured_output}')" \
+    || fail "could not build the result line"
+  done_printed=1
+  printf '%s\n' "$out"
+  exit 0
+}
+
+# Replay mode: print the recorded lines with short pauses. Never call claude.
+if [ "${AGENT_MODE:-real}" = "replay" ]; then
+  fixture="$APP/fixtures/replay-$turn.jsonl"
+  [ -r "$fixture" ] || fail "missing fixture $fixture"
+  while IFS= read -r line || [ -n "$line" ]; do
+    [ -n "$line" ] || continue
+    printf '%s\n' "$line" | tee -a "$stream"
+    sleep 0.5
+  done < "$fixture"
+  finish
+fi
+
+# Real mode: subscription token only. No API key, never --bare.
+unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_USE_FOUNDRY
+export CLAUDE_CONFIG_DIR=/state/claude
+# Not set: CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1. Claude Code 2.1.332 then refuses to start
+# without bubblewrap ("bubblewrap is required for subprocess env scrubbing"), and this image
+# has none. The deny rules below and the connector's redaction keep the token out of Slack.
+mkdir -p "$CLAUDE_CONFIG_DIR" || fail "cannot create $CLAUDE_CONFIG_DIR"
+[ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] || fail "CLAUDE_CODE_OAUTH_TOKEN is not set"
+
+uuid_re='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+if [ "$turn" = investigate ]; then
+  sid="$(cat /proc/sys/kernel/random/uuid)"
+  session_args=(--session-id "$sid")
+else
+  sid="$(printf '%s' "$input" | jq -r '.session_id // empty')"
+  [[ "$sid" =~ $uuid_re ]] || fail "$turn input has no valid session_id"
+  session_args=(--resume "$sid")
+fi
+
+prompt="$(cat "$APP/prompt-$turn.md")"
+if [ "$turn" = ask ]; then
+  # The question as plain text too, not only inside the JSON (no escaping).
+  question="$(printf '%s' "$input" | jq -r '.question // empty')"
+  [ -n "$question" ] || fail "ask input has no question"
+  prompt="$prompt
+
+## Question
+
+$question
+"
+fi
+prompt="$prompt
+## Input
+
+$(printf '%s' "$input" | jq .)"
+
+# Token safety: channel text reaches the ask turn, and this process env holds the Claude token.
+# Deny rules win over allow rules and over the built-in read-only commands (cat, sed, find ...).
+# Syntax (Claude Code permissions docs): `//path` is an absolute path (gitignore rules); a
+# Read deny also covers Grep, Glob and the file commands Claude Code knows in Bash (cat, head,
+# tail, sed); a Bash rule matches each part of a compound command; `cmd *` also matches the
+# bare `cmd`. Not denied: /kb, the helpers, and /state/claude/projects/ (Claude Code keeps
+# its session files and long tool outputs there and may read them back).
+deny=(
+  "Read(//proc/**)"
+  "Read(//state/claude/*.json)" "Read(//state/claude/.*)" "Read(//state/claude/backups/**)"
+  "Read(//state/claude/shell-snapshots/**)" "Read(//state/claude/session-env/**)" "Read(//state/claude/debug/**)"
+  "Bash(env *)" "Bash(printenv *)" "Bash(set)" "Bash(export *)" "Bash(declare *)" "Bash(typeset *)"
+  "Bash(*/proc/*)" "Bash(*/proc)" "Bash(*OAUTH*)" "Bash(*ENVIRON*)" "Bash(*\$ENV*)" "Bash(jq *env*)"
+  "Bash(xxd *)" "Bash(base64 *)" "Bash(od *)" "Bash(hexdump *)" "Bash(strings *)"
+  "Bash(python*)" "Bash(perl*)" "Bash(curl *)" "Bash(wget *)"
+)
+
+args=(
+  -p
+  --output-format stream-json --verbose
+  --model "${AGENT_MODEL:-sonnet}"
+  --permission-mode dontAsk
+  --tools "Bash,Read,Grep,Glob"
+  --allowedTools "Bash(cinipal-logs *)" "Bash(cinipal-metrics *)" "Read(//kb/**)"
+  --disallowedTools "${deny[@]}"
+  --json-schema "$(cat "$APP/schema-$turn.json")"
+  "${session_args[@]}"
+)
+
+# The working folder is /kb, so Read, Grep and Glob there need no approval.
+cd /kb || fail "cannot enter /kb"
+printf '%s' "$prompt" | timeout "$limit" claude "${args[@]}" | tee -a "$stream"
+rc=${PIPESTATUS[1]}
+[ "$rc" = 124 ] && fail "claude timed out after $limit seconds"
+finish

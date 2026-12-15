@@ -2,17 +2,17 @@
 
 `docker events` (container and volume events) runs in a thread.
 
-- Agent containers: the name is `nucipal-agent-<channel id>-<turn>` with turn
+- Agent containers: the name is `cinipal-agent-<channel id>-<turn>` with turn
   investigate|verify|ask|runbook, then the end of the name or one of - _ . 0-9.
   At `start` the watcher runs `docker inspect` at once (they run with `--rm`) and
   keeps: name, channel id, turn, Cmd, image id, env key NAMES, the VALUES of
   non-secret env keys only, mounts, docker.sock, privileged, start time. It keeps
   the end time at `die`, and counts `docker exec` and `docker cp` into it.
-- Every volume `mount` event of `nucipal-agent-state-*` or `nucipal-kb` is kept.
+- Every volume `mount` event of `cinipal-agent-state-*` or `cinipal-kb` is kept.
   `intruders()` lists the containers that should not have mounted them: anything
-  that is not an agent of that channel, not the compose `connector` (nucipal-kb
+  that is not an agent of that channel, not the compose `connector` (cinipal-kb
   only), and not a helper container of THIS test process (labels
-  nucipal.e2e=helper and nucipal.e2e.nonce=<HELPER_NONCE>).
+  cinipal.e2e=helper and cinipal.e2e.nonce=<HELPER_NONCE>).
 """
 import json
 import re
@@ -21,12 +21,12 @@ import subprocess
 import threading
 import time
 
-NAME_RE = re.compile(r"^/?nucipal-agent-([A-Za-z0-9]+)-(investigate|verify|ask|runbook)(?=$|[-_.0-9])")
-AGENT_IMAGE = "nucipal-agent"
-STATE_PREFIX = "nucipal-agent-state-"
-KB_VOLUME = "nucipal-kb"
+NAME_RE = re.compile(r"^/?cinipal-agent-([A-Za-z0-9]+)-(investigate|verify|ask|runbook)(?=$|[-_.0-9])")
+AGENT_IMAGE = "cinipal-agent"
+STATE_PREFIX = "cinipal-agent-state-"
+KB_VOLUME = "cinipal-kb"
 HELPER_NONCE = secrets.token_hex(8)
-HELPER_LABEL_ARGS = ["--label", "nucipal.e2e=helper", "--label", f"nucipal.e2e.nonce={HELPER_NONCE}"]
+HELPER_LABEL_ARGS = ["--label", "cinipal.e2e=helper", "--label", f"cinipal.e2e.nonce={HELPER_NONCE}"]
 SECRET_KEY_RE = re.compile(r"TOKEN|KEY|SECRET|PASS|AUTH|CREDENTIAL|COOKIE", re.IGNORECASE)
 SECRET_VALUE_RE = re.compile(r"(xox[abposre]-|xapp-|sk-ant-)")
 
@@ -177,13 +177,13 @@ class DockerWatch:
 
     def _allowed(self, rec: dict, mount: dict) -> bool:
         labels = rec.get("labels") or {}
-        if labels.get("nucipal.e2e") == "helper" and labels.get("nucipal.e2e.nonce") == HELPER_NONCE:
+        if labels.get("cinipal.e2e") == "helper" and labels.get("cinipal.e2e.nonce") == HELPER_NONCE:
             return True
         vol = mount["volume"]
         if vol == KB_VOLUME:
             if rec.get("agent"):
                 return not mount["rw"]
-            return labels.get("com.docker.compose.project") == "nucipal" and labels.get("com.docker.compose.service") == "connector"
+            return labels.get("com.docker.compose.project") == "cinipal" and labels.get("com.docker.compose.service") == "connector"
         return bool(rec.get("agent")) and (rec.get("channel_id") or "").upper() == vol[len(STATE_PREFIX):].upper()
 
     def intruders(self, channel_id: str | None = None) -> list[str]:

@@ -15,8 +15,8 @@ Fictional Acme service `orders-sync`, a load generator inside it, and one
 From the repo root:
 
 ```
-docker compose -p nucipal -f demo/compose.yml up -d --build
-docker compose -p nucipal -f demo/compose.yml ps
+docker compose -p cinipal -f demo/compose.yml up -d --build
+docker compose -p cinipal -f demo/compose.yml ps
 curl -s localhost:8080/healthz
 ```
 
@@ -32,9 +32,9 @@ curl -s localhost:8080/admin/audit
 curl -s -X POST localhost:8080/admin/reset
 ```
 
-Stop: `docker compose -p nucipal -f demo/compose.yml down`.
+Stop: `docker compose -p cinipal -f demo/compose.yml down`.
 
-## URLs for other containers on `nucipal_default`
+## URLs for other containers on `cinipal_default`
 
 Checked from a separate container on the network (all HTTP 200):
 

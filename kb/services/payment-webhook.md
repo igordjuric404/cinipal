@@ -35,8 +35,8 @@ Metric labels: `job` and `service_name` (`payment-webhook`).
 A summary line every 10 s: `payment-webhook: N callbacks in the last 10s, N accepted, 0 rejected`.
 
 ```
-nucipal-logs '{service_name="payment-webhook"} | severity_text=~"WARN|ERROR"' --since 15m
-nucipal-metrics 'payment_webhook_failure_ratio' --since 30m
+cinipal-logs '{service_name="payment-webhook"} | severity_text=~"WARN|ERROR"' --since 15m
+cinipal-metrics 'payment_webhook_failure_ratio' --since 30m
 ```
 
 ## Known background noise

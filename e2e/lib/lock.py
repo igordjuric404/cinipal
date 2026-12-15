@@ -28,8 +28,8 @@ ENV_DEFAULTS = {               # name -> the only allowed value ("" = must be un
     "PYTHONPATH": "",
     "PYTHONSTARTUP": "",
     "PYTHONHOME": "",
-    "E2E_HELPER_IMAGE": "nucipal-e2e:latest",
-    "KB_VOLUME": "nucipal-kb",
+    "E2E_HELPER_IMAGE": "cinipal-e2e:latest",
+    "KB_VOLUME": "cinipal-kb",
 }
 
 

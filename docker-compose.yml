@@ -1,6 +1,6 @@
 # Root compose file. Each folder owns its own compose.yml.
-# Project name "nucipal" gives the network "nucipal_default".
-name: nucipal
+# Project name "cinipal" gives the network "cinipal_default".
+name: cinipal
 
 include:
   - demo/compose.yml

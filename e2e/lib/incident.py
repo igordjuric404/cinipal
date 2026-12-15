@@ -2,7 +2,7 @@
 injected clicks, and a small check runner.
 
 `prepare()` does what step 0 of happy_path.py does. Slack is read with the
-stand-in's token (a different app), never with the Nucipal token.
+stand-in's token (a different app), never with the Cinipal token.
 """
 import html
 import re
@@ -31,7 +31,7 @@ class Ctx:
         self.prefix: str = env("INCIDENT_CHANNEL_PREFIX", "inc-")
         self.reader: SlackReader | None = None
         self.poster: SlackPoster | None = None
-        self.nucipal: dict = {}   # auth.test of SLACK_BOT_TOKEN (the bot under test)
+        self.cinipal: dict = {}   # auth.test of SLACK_BOT_TOKEN (the bot under test)
         self.standin: dict = {}   # auth.test of STANDIN_SLACK_BOT_TOKEN (the test's own app)
         self.bot_user_id: str = ""
         self.bot_id: str = ""
@@ -85,14 +85,14 @@ def prepare(require_hooks: bool = True) -> Ctx:
 
     # Hard rule: auth.test and the domain guard before any other Slack call.
     try:
-        ctx.nucipal = guard(env("SLACK_BOT_TOKEN"), env("SLACK_TEAM_DOMAIN"))
+        ctx.cinipal = guard(env("SLACK_BOT_TOKEN"), env("SLACK_TEAM_DOMAIN"))
         ctx.standin = guard(env("STANDIN_SLACK_BOT_TOKEN"), env("SLACK_TEAM_DOMAIN"))
         ctx.poster = SlackPoster(env("STANDIN_SLACK_BOT_TOKEN"))
     except GuardError as e:
         raise EnvNotReady(f"Slack guard: {e}") from None
-    if health.get("bot_user_id") and health["bot_user_id"] != ctx.nucipal["user_id"]:
+    if health.get("bot_user_id") and health["bot_user_id"] != ctx.cinipal["user_id"]:
         raise EnvNotReady("connector bot_user_id differs from the SLACK_BOT_TOKEN bot user")
-    ctx.bot_user_id, ctx.bot_id = ctx.nucipal["user_id"], ctx.nucipal.get("bot_id") or ""
+    ctx.bot_user_id, ctx.bot_id = ctx.cinipal["user_id"], ctx.cinipal.get("bot_id") or ""
     ctx.standin_user_id = ctx.standin["user_id"]
     ctx.team_id = ctx.standin["team_id"]
     ctx.reader = SlackReader(env("STANDIN_SLACK_BOT_TOKEN"))
@@ -210,7 +210,7 @@ def message_by_ts(ctx: Ctx, channel_id: str, ts: str, thread_ts: str | None = No
 
 def wait_block(ctx: Ctx, channel_id: str, block_id: str, timeout: float, thread_ts: str | None = None,
                after_ts: float | None = None) -> dict | None:
-    """The first message from the Nucipal bot with this block id (newer than after_ts)."""
+    """The first message from the Cinipal bot with this block id (newer than after_ts)."""
     deadline = time.time() + timeout
     while True:
         try:

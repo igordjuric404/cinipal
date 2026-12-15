@@ -81,7 +81,7 @@ def investigate(ctx, cid: str, spec, value: str, t: dict, r: dict):
     def bot_msgs():
         return H.from_user(reader.history(cid), ctx.bot_user_id)
 
-    rc = H.wait_for(lambda: next(iter(find_by_block_id(bot_msgs(), "nucipal_root_cause")), None),
+    rc = H.wait_for(lambda: next(iter(find_by_block_id(bot_msgs(), "cinipal_root_cause")), None),
                     LIMIT_ROOT_CAUSE, 3)
     if not rc:
         r["problems"].append(f"no root cause {LIMIT_ROOT_CAUSE} s after the channel opened")
@@ -91,12 +91,12 @@ def investigate(ctx, cid: str, spec, value: str, t: dict, r: dict):
     def proposal():
         for m in bot_msgs():
             if float(m["ts"]) > float(rc["ts"]) and any(
-                    str(b.get("block_id") or "").startswith("nucipal_fix_proposal") for b in m.get("blocks") or []):
+                    str(b.get("block_id") or "").startswith("cinipal_fix_proposal") for b in m.get("blocks") or []):
                 return m
         return None
 
     prop = H.wait_for(proposal, LIMIT_PROPOSAL, 3)
-    main = H.blocks_text(rc, "nucipal_root_cause", exact=True)
+    main = H.blocks_text(rc, "cinipal_root_cause", exact=True)
     comp = H.field_value(main, "Component")
     r["component"] = comp
     r["root_cause_text"] = main[:1500]
@@ -108,7 +108,7 @@ def investigate(ctx, cid: str, spec, value: str, t: dict, r: dict):
         r["problems"].append(f"no fix proposal {LIMIT_PROPOSAL} s after the root cause")
         return rc, None, None
     t["proposal"] = float(prop["ts"])
-    ptext = H.blocks_text(prop, "nucipal_fix_proposal")
+    ptext = H.blocks_text(prop, "cinipal_fix_proposal")
     r["proposal_text"] = ptext[:1500]
     act_line = H.field_line(ptext, "Action")
     r["action_line"] = act_line

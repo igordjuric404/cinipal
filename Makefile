@@ -1,4 +1,4 @@
-# Nucipal MVP. The spec is in docs/build-spec.md.
+# Cinipal MVP. The spec is in docs/build-spec.md.
 SHELL := /bin/bash
 DC := docker compose
 
@@ -11,7 +11,7 @@ HOOKS := $(if $(filter inject,$(CLICK)),1,0)
 INVITE := $(if $(filter wait,$(CLICK)),1,0)
 
 .PHONY: help build up down ps logs incident reset preflight preflight-click e2e e2e-demo e2e-agent \
-	test lint e2e-scenarios-hermetic demo-ready gate status
+	test lint plan e2e-scenarios-hermetic demo-ready gate status
 
 help:
 	@echo "Run the system"
@@ -25,6 +25,7 @@ help:
 	@echo "Fast checks (no Slack, no Claude, no cost)"
 	@echo "  make test                    unit tests in tests/ (about 1 s after the first build)"
 	@echo "  make lint                    ruff (Python) and shellcheck (shell scripts)"
+	@echo "  make plan                    rebuild the board in docs/plan/TRACKER.md and check the plan"
 	@echo "  make e2e-demo                fault -> alert -> direct fix -> alert clears (demo system only)"
 	@echo "  make e2e-scenarios-hermetic  demo phase of the 7-kind scenario test, no Slack (~17 min, KINDS=a,b)"
 	@echo ""
@@ -33,7 +34,7 @@ help:
 	@echo "  make e2e-agent               one real investigate turn"
 	@echo "  make e2e AGENT=real|replay CLICK=inject|wait   the happy path"
 	@echo "  make e2e-strict              happy path plus container, session and leak checks"
-	@echo "  make e2e-ask                 feature A (@Nucipal questions); runs must be 7+ min apart"
+	@echo "  make e2e-ask                 feature A (@Cinipal questions); runs must be 7+ min apart"
 	@echo "  make e2e-runbook | e2e-runbook-discard        feature B (runbook drafts)"
 	@echo "  make e2e-scenarios [PHASE=all|demo|agent] [KINDS=a,b]   feature C, all 7 kinds"
 	@echo "  make e2e-scenarios-demo      demo phase only, but starts the whole stack (needs Slack tokens)"
@@ -62,11 +63,15 @@ up:
 # ---------------------------------------------------------------- fast checks
 # tests/compose.yml: unit tests and ruff in Docker, with no network, no .env and the code read-only.
 SHELLCHECK := docker run --rm -v "$(CURDIR)":/mnt:ro -w /mnt koalaman/shellcheck:v0.10.0 -S warning
-SHELL_SCRIPTS := agent/bin/nucipal-agent agent/bin/nucipal-logs agent/bin/nucipal-metrics \
+SHELL_SCRIPTS := agent/bin/cinipal-agent agent/bin/cinipal-logs agent/bin/cinipal-metrics \
 	deploy/bootstrap.sh deploy/deploy.sh deploy/setup-vm.sh deploy/sim/entrypoint.sh e2e/lock.sh
 
 test:
 	$(DC) run --rm --build unit
+
+# Rebuild the generated board in docs/plan/TRACKER.md from the ticket files, then check the plan.
+plan:
+	$(DC) run --rm --build -v "$(CURDIR)/docs/plan:/repo/docs/plan" unit python scripts/plan.py --write
 
 lint:
 	$(DC) run --rm --build unit ruff check --no-cache .
@@ -148,7 +153,7 @@ e2e: build
 
 # Deploy to a VM (docs/deploy.md). A deploy/ folder exists, so these must be .PHONY.
 #   make deploy HOST=<ssh host> [SSH_CONFIG=<file>]       laptop -> VM over SSH, prints "ready"
-#   make bundle                                          dist/nucipal-bundle.tar.gz (code, no .env)
+#   make bundle                                          dist/cinipal-bundle.tar.gz (code, no .env)
 #   make e2e-remote HOST=<ssh host> [SSH_CONFIG=<file>]  the strict happy path on the VM
 # HOST counts only from the command line (or DEPLOY_HOST), never from the shell's own HOST.
 ifneq ($(origin HOST),command line)
@@ -163,7 +168,7 @@ SSH_FRESH = -o ControlMaster=no -o ControlPath=none
 
 status:
 	@test -n "$(HOST)" || { echo "usage: make status HOST=<ssh host> [SSH_CONFIG=<file>]"; exit 2; }
-	ssh $(SSH_F) $(SSH_FRESH) "$(HOST)" 'cd ~/nucipal || exit 1; echo "commit: $$(cat DEPLOYED_COMMIT 2>/dev/null || echo unknown)"; docker compose ps --format "table {{.Service}}\t{{.State}}\t{{.Health}}"; echo; curl -fsS http://127.0.0.1:8070/healthz; echo'
+	ssh $(SSH_F) $(SSH_FRESH) "$(HOST)" 'cd ~/cinipal || exit 1; echo "commit: $$(cat DEPLOYED_COMMIT 2>/dev/null || echo unknown)"; docker compose ps --format "table {{.Service}}\t{{.State}}\t{{.Health}}"; echo; curl -fsS http://127.0.0.1:8070/healthz; echo'
 
 deploy:
 	@bash deploy/deploy.sh "$(HOST)" "$(SSH_CONFIG)"
@@ -171,16 +176,16 @@ deploy:
 bundle:
 	@mkdir -p dist
 	@c=$$(git rev-parse HEAD) \
-	 && git archive --format=tar.gz --prefix=nucipal/ --add-virtual-file=nucipal/DEPLOYED_COMMIT:$$c \
-	      -o dist/nucipal-bundle.tar.gz HEAD \
-	 && echo "wrote dist/nucipal-bundle.tar.gz: commit $$c, no .env inside"
+	 && git archive --format=tar.gz --prefix=cinipal/ --add-virtual-file=cinipal/DEPLOYED_COMMIT:$$c \
+	      -o dist/cinipal-bundle.tar.gz HEAD \
+	 && echo "wrote dist/cinipal-bundle.tar.gz: commit $$c, no .env inside"
 
 # Only the VM may talk to Slack and Claude: the whole laptop stack is stopped first.
 # After the test the VM goes back to the normal settings (hooks off, the person invited).
 e2e-remote:
 	@test -n "$(HOST)" || { echo "usage: make e2e-remote HOST=<ssh host> [SSH_CONFIG=<file>]"; exit 2; }
 	@docker compose stop >/dev/null 2>&1 || true
-	ssh $(SSH_F) $(SSH_FRESH) "$(HOST)" 'cd ~/nucipal || exit 1; make e2e-strict AGENT=real CLICK=inject; rc=$$?; make up >/dev/null 2>&1 || echo "make up failed on the VM"; exit $$rc'
+	ssh $(SSH_F) $(SSH_FRESH) "$(HOST)" 'cd ~/cinipal || exit 1; make e2e-strict AGENT=real CLICK=inject; rc=$$?; make up >/dev/null 2>&1 || echo "make up failed on the VM"; exit $$rc'
 
 # Night build tests (docs/history/night-plan.md). Each test file group has its own make file.
 -include e2e/mk/*.mk

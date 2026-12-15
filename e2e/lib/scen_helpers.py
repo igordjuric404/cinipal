@@ -20,7 +20,7 @@ from .services import to_epoch
 from .transcript import verified_sessions
 
 URLS = service_urls()
-PROJECT = env("COMPOSE_PROJECT_NAME", "nucipal")
+PROJECT = env("COMPOSE_PROJECT_NAME", "cinipal")
 RULES_PATH = "/api/prometheus/grafana/api/v1/rules"
 RULER_PATH = "/api/ruler/grafana/api/v1/rules"
 
@@ -422,7 +422,7 @@ def blocks_text(message: dict, prefix: str, exact: bool = False) -> str:
 def evidence_excerpts(message: dict) -> list[str]:
     """Log excerpts from the root cause evidence block: the first `...` part of each
     line that is not a metric line."""
-    text = blocks_text(message, "nucipal_root_cause_evidence")
+    text = blocks_text(message, "cinipal_root_cause_evidence")
     out = []
     for line in text.splitlines():
         if re.search(r"\bmetric\s+`", line):
@@ -580,11 +580,11 @@ def session_proof(watch, channel_id: str, wait_s: float = 60):
 
 
 def logs_metrics_calls(session) -> list[dict]:
-    """Tool calls of the session that ran nucipal-logs or nucipal-metrics."""
+    """Tool calls of the session that ran cinipal-logs or cinipal-metrics."""
     out = []
     for c in session.tool_calls():
         blob = c.get("name", "") + " " + json.dumps(c.get("input"), default=str)
-        if "nucipal-logs" in blob or "nucipal-metrics" in blob:
+        if "cinipal-logs" in blob or "cinipal-metrics" in blob:
             out.append(c)
     return out
 

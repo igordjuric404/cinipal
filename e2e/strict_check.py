@@ -8,9 +8,9 @@ Checks (all always run; they read evidence only, no extra Claude cost):
   s2  Docker saw an `investigate` and a `verify` container of this channel. Every agent
       container of the channel passes lib/containers.container_problems (real mode, the
       agent image, turn in Cmd, no docker.sock, exact env key allowlist, /kb read-only,
-      no exec/cp). No other container mounted this channel's state volume or nucipal-kb.
+      no exec/cp). No other container mounted this channel's state volume or cinipal-kb.
   s3  A usable session file (lib/transcript.verified_sessions) holds a Bash call with
-      `nucipal-logs` whose output holds an evidence excerpt shown in the Slack root cause.
+      `cinipal-logs` whose output holds an evidence excerpt shown in the Slack root cause.
   s4  Leak check on the investigate input (the session named after agent_started.session_id),
       plus the Cmd and non-secret env values of every agent container of the channel:
       no kind id or fault path name (nightly-price-import, stale-price-import, every kind id
@@ -58,7 +58,7 @@ LEAK_TOKENS = ("nightly-price-import", "stale-price-import")
 PLANNED = [
     ("s1", "happy_path.py exits 0 (12 checks)"),
     ("s2", "Docker: investigate and verify containers, real mode, safe config, no intruders"),
-    ("s3", "Session file: nucipal-logs output holds a Slack evidence excerpt"),
+    ("s3", "Session file: cinipal-logs output holds a Slack evidence excerpt"),
     ("s4", "Leak: investigate input, Cmd and env values name no kind id"),
     ("s5", "Connector env holds no stand-in token"),
     ("s6", "Test hook refuses a shortcut payload (400 or 404)"),
@@ -82,7 +82,7 @@ def leak_tokens() -> list[str]:
 
 def evidence_excerpts(root_msg: dict) -> list[str]:
     """Log excerpts of the root-cause evidence block (the text between backticks; metric lines skipped)."""
-    text = block_text(root_msg, "nucipal_root_cause_evidence")
+    text = block_text(root_msg, "cinipal_root_cause_evidence")
     found = []
     for line in text.splitlines():
         if re.search(r"\bmetric\s*`", line):
@@ -106,7 +106,7 @@ def newest_happy_run(before: set, agent: str, click: str):
 
 
 def connector_env_keys() -> list[str]:
-    ids = subprocess.run(["docker", "ps", "-q", "--filter", "label=com.docker.compose.project=nucipal",
+    ids = subprocess.run(["docker", "ps", "-q", "--filter", "label=com.docker.compose.project=cinipal",
                           "--filter", "label=com.docker.compose.service=connector"],
                          capture_output=True, text=True, timeout=20).stdout.split()
     if not ids:
@@ -228,8 +228,8 @@ def main() -> int:
     messages = slack_dump.get("messages") or []
     try:
         guard(env("STANDIN_SLACK_BOT_TOKEN"), env("SLACK_TEAM_DOMAIN"))
-        nucipal = guard(env("SLACK_BOT_TOKEN"), env("SLACK_TEAM_DOMAIN"))
-        bot_user, bot_id = nucipal["user_id"], nucipal.get("bot_id")
+        cinipal = guard(env("SLACK_BOT_TOKEN"), env("SLACK_TEAM_DOMAIN"))
+        bot_user, bot_id = cinipal["user_id"], cinipal.get("bot_id")
     except GuardError as e:
         checks.env_error = f"Slack guard: {e}"
         return checks.finish()
@@ -237,7 +237,7 @@ def main() -> int:
         messages = SlackReader(env("STANDIN_SLACK_BOT_TOKEN")).history(channel, limit=200)
     except Exception as e:  # noqa: BLE001 - fall back to the messages happy_path saved (same token)
         checks.report.notes.append(f"Slack read failed, used slack-messages.json: {type(e).__name__}")
-    roots = [m for m in find_by_block_id(messages, "nucipal_root_cause")
+    roots = [m for m in find_by_block_id(messages, "cinipal_root_cause")
              if m.get("user") == bot_user or (bot_id and m.get("bot_id") == bot_id)]
     excerpts = evidence_excerpts(roots[0]) if roots else []
     checks.files["s3-excerpts.json"] = excerpts
@@ -252,13 +252,13 @@ def main() -> int:
         hits, logs_calls = set(), 0
         for s in good:
             for c in s.tool_calls():
-                if c["name"] != "Bash" or "nucipal-logs" not in str(c["input"].get("command", "")):
+                if c["name"] != "Bash" or "cinipal-logs" not in str(c["input"].get("command", "")):
                     continue
                 logs_calls += 1
                 result = c["result"].replace("`", "'")
                 hits |= {ex for ex in excerpts if ex in result}
         checks.check("s3", PLANNED[2][1], bool(hits),
-                     f"{logs_calls} nucipal-logs calls; {len(hits)} of {len(excerpts)} Slack excerpts found in their output")
+                     f"{logs_calls} cinipal-logs calls; {len(hits)} of {len(excerpts)} Slack excerpts found in their output")
 
     # s4
     inv = proof.investigate if proof else None

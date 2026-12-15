@@ -2,7 +2,7 @@
 
 Source: a screenshot of a real incident.io entry that Milan gave on 28 Nov 2026. This file keeps the layout only. The content of the screenshot is not copied here: no names, no service names, no incident text. All example text below is fictional.
 
-Use this layout for the first message that the incident tool (the stand-in) posts, and as the style guide for the Nucipal bot messages.
+Use this layout for the first message that the incident tool (the stand-in) posts, and as the style guide for the Cinipal bot messages.
 
 ## Rules
 

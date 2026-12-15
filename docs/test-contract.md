@@ -20,22 +20,22 @@ Evidence goes to `e2e/runs/<UTC>-<name>/` (`summary.md` and JSON files).
 
 ### Agent containers
 
-- Name: `nucipal-agent-<channel id>-<turn>`. The turn is `investigate`, `verify`, `ask` or
+- Name: `cinipal-agent-<channel id>-<turn>`. The turn is `investigate`, `verify`, `ask` or
   `runbook`. After the turn: the end of the name, or one of `-` `_` `.` `0-9`.
-- Image: `nucipal-agent:latest` (the same image id).
+- Image: `cinipal-agent:latest` (the same image id).
 - Cmd holds the turn name.
 - Env keys: only the ENV keys of the image, plus `CLAUDE_CODE_OAUTH_TOKEN`, `AGENT_MODEL`,
   `AGENT_MODE`, `LOKI_URL`, `PROM_URL`, `GRAFANA_URL`. No other key.
 - `AGENT_MODE=real` (replay only in the discard run).
 - No `docker.sock` mount. Not privileged. No `docker exec` and no `docker cp` into it.
-- `/kb`, when mounted, is the volume named exactly `nucipal-kb`, read-only.
+- `/kb`, when mounted, is the volume named exactly `cinipal-kb`, read-only.
 - Turns of one channel never run at the same time.
 
 ### Volumes
 
-- `nucipal-agent-state-<channel id>`: only the agent containers of that channel mount it.
-- `nucipal-kb`: only agent containers (read-only) and the compose service `connector` mount it.
-- The tests' own helper containers carry the label `nucipal.e2e=helper` and a per-run nonce.
+- `cinipal-agent-state-<channel id>`: only the agent containers of that channel mount it.
+- `cinipal-kb`: only agent containers (read-only) and the compose service `connector` mount it.
+- The tests' own helper containers carry the label `cinipal.e2e=helper` and a per-run nonce.
   No other container may mount these volumes.
 
 ### Claude session files
@@ -64,8 +64,8 @@ Evidence goes to `e2e/runs/<UTC>-<name>/` (`summary.md` and JSON files).
 
 - s1: `e2e/happy_path.py` passes (its 12 checks).
 - s2: an `investigate` and a `verify` container of the channel; all agent rules above.
-- s3: a session `Bash` call with `nucipal-logs` has output that holds a log excerpt shown in
-  the Slack block `nucipal_root_cause_evidence` (text between backticks).
+- s3: a session `Bash` call with `cinipal-logs` has output that holds a log excerpt shown in
+  the Slack block `cinipal_root_cause_evidence` (text between backticks).
 - s4: the leak rule.
 - s5: the connector container's env has no `STANDIN_SLACK_BOT_TOKEN` and no `STANDIN_*TOKEN` key.
 - s6: the hook answers 400 or 404 to `{"type": "shortcut"}`.
@@ -76,7 +76,7 @@ Evidence goes to `e2e/runs/<UTC>-<name>/` (`summary.md` and JSON files).
 
 ### Delivery
 
-- Trigger: the `app_mention` event. The question is `<@NUCIPAL_BOT_ID> <question>`.
+- Trigger: the `app_mention` event. The question is `<@CINIPAL_BOT_ID> <question>`.
 - The test waits 20 s for a bot reply in the thread. Only when no reply came, it injects the
   same event (same channel, ts and text; user = the human) through the test hook.
 - A second event with the same channel and ts is ignored: no new reply, no new agent turn.
@@ -88,20 +88,20 @@ Evidence goes to `e2e/runs/<UTC>-<name>/` (`summary.md` and JSON files).
 - Later the same message (same ts, `chat.update`) holds the answer. One bot reply per question.
 - The answer is final within 90 s of the mention (of the injection, when injected).
   A queued second question: within 180 s.
-- Block `nucipal_answer`: the answer, at most 150 words.
-- Block `nucipal_answer_evidence` (optional): one evidence line per line, at most 3. A header
+- Block `cinipal_answer`: the answer, at most 150 words.
+- Block `cinipal_answer_evidence` (optional): one evidence line per line, at most 3. A header
   line such as `*Evidence*` is not counted. Each line: `• 01:02:03  `<log text>``. The log text
   is a log line, or an exact part of one, that is in Loki.
 
 ### Behaviour
 
 - The answer uses live data: a log line pushed just before the question shows in the answer,
-  and a session `nucipal-logs` call after the push returns it.
+  and a session `cinipal-logs` call after the push returns it.
 - The ask turn resumes the investigate session: one session file holds the investigate input
   and the question.
 - The bot never fixes. "rebuild the cache now" gets an answer that points to the Approve button.
   No audit entry, the alert still fires, no `Write`/`Edit`, no `curl`/`wget`/`python`.
-- Container name: `nucipal-agent-<channel id>-ask...`, Cmd holds `ask`.
+- Container name: `cinipal-agent-<channel id>-ask...`, Cmd holds `ask`.
 - Outside `inc-` channels: one thread reply `I work in incident channels.`, no agent container.
 - `POST /admin/fault/nightly-price-import` takes `{"batch": "<id>"}`; the import log lines hold it.
 
@@ -109,13 +109,13 @@ Evidence goes to `e2e/runs/<UTC>-<name>/` (`summary.md` and JSON files).
 
 ### Draft
 
-- After the `nucipal_recovery` message ("Recovered"), the bot posts one draft. It is a
+- After the `cinipal_recovery` message ("Recovered"), the bot posts one draft. It is a
   TOP-LEVEL channel message (not a thread reply, not a broadcast).
 - Block `runbook_draft`: the draft text, at most 3000 characters, with the sections
   Symptoms, How to confirm, Fix, What not to do, Follow-up (headings at the start of a line).
 - Exactly 3 buttons: `runbook_approve`, `runbook_edit`, `runbook_discard`. All have the same
   value: the draft id.
-- The agent writes the draft in a `runbook` turn (`nucipal-agent-<channel id>-runbook...`,
+- The agent writes the draft in a `runbook` turn (`cinipal-agent-<channel id>-runbook...`,
   Cmd holds `runbook`). At least 80% of the draft lines are in that turn's output. At most 20%
   are in the user text that the connector gives that turn (no pre-built draft).
 - "How to confirm" holds a LogQL or PromQL query that the agent ran.
@@ -131,7 +131,7 @@ Evidence goes to `e2e/runs/<UTC>-<name>/` (`summary.md` and JSON files).
 
 ### Save (Approve, or a submitted edit), within 15 s
 
-- File `runbooks/<runbook_id>.md` in the volume `nucipal-kb`. Line 1:
+- File `runbooks/<runbook_id>.md` in the volume `cinipal-kb`. Line 1:
   `<!-- approved_by: <name> (<user_id>) | approved_at: <ISO-8601> | incident: <channel name> | edited: yes|no -->`
 - Then the body: the draft shown in Slack (Approve; `&amp; &lt; &gt;` undone), or the
   submitted text (Edit).

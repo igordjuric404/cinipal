@@ -1,9 +1,9 @@
-"""The knowledge-base volume `nucipal-kb`, read and saved by helper containers.
+"""The knowledge-base volume `cinipal-kb`, read and saved by helper containers.
 
 The tests never trust the product for KB state: a helper container mounts the
 volume and prints hashes or file text. Paths are relative to the volume root
 (for example `runbooks/stale-prices.md`). The volume name is exactly
-`nucipal-kb` (no override). Helper containers carry the labels of
+`cinipal-kb` (no override). Helper containers carry the labels of
 lib/dockerwatch.HELPER_LABEL_ARGS, so DockerWatch knows they are the test's own.
 """
 import subprocess
@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from .dockerwatch import HELPER_LABEL_ARGS, KB_VOLUME
 
 VOLUME = KB_VOLUME
-HELPER_IMAGE = "nucipal-e2e:latest"
+HELPER_IMAGE = "cinipal-e2e:latest"
 
 
 def _run(mounts: list[str], script: str, *args: str, timeout: float = 120) -> subprocess.CompletedProcess:
@@ -69,7 +69,7 @@ def listdir(path: str) -> list[str]:
 
 
 def backup() -> str:
-    """Copy the volume into a new volume `nucipal-kb-backup-<ts>`. Returns its name."""
+    """Copy the volume into a new volume `cinipal-kb-backup-<ts>`. Returns its name."""
     if not exists():
         raise RuntimeError(f"volume {VOLUME} does not exist")
     name = f"{VOLUME}-backup-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}"
@@ -83,7 +83,7 @@ def backup() -> str:
 
 
 def restore(name: str) -> None:
-    """Wipe the content of `nucipal-kb` and copy the backup back."""
+    """Wipe the content of `cinipal-kb` and copy the backup back."""
     if not exists(name):
         raise RuntimeError(f"backup volume {name} does not exist")
     out = _run([f"{VOLUME}:/kb", f"{name}:/from:ro"], "find /kb -mindepth 1 -delete && cp -a /from/. /kb/")

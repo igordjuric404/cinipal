@@ -214,11 +214,11 @@ def start_message(state: dict, settings: dict, bot_user_id: str = "") -> tuple[s
         lines.append("The button comes back when the incident ends. If nobody fixes it within "
                      f"{minutes_text(settings['hang_s'])}, it resets itself.")
         return "Running: a fake incident is in progress.", [_section(START_BLOCK, "\n".join(lines))]
-    bot = f"<@{bot_user_id}>" if bot_user_id else "@Nucipal"
+    bot = f"<@{bot_user_id}>" if bot_user_id else "@Cinipal"
     lines = [
         ":test_tube: *Start a fake incident*",
         "Press the button to start a random fake incident on the Acme demo shop (all data is fictional). "
-        "Within about a minute an alert fires and an `inc-` channel opens. Nucipal investigates it there, "
+        "Within about a minute an alert fires and an `inc-` channel opens. Cinipal investigates it there, "
         "shows the cause with evidence, and proposes a fix that anyone can approve. "
         f"You can also ask it questions there with {bot}.",
         f"_One fake incident at a time. After each one, the button waits {minutes_text(settings['cooldown_s'])}. "
@@ -242,7 +242,7 @@ def retired_message() -> tuple[str, list]:
 
 def started_reply(user_id: str) -> tuple[str, list]:
     text = (f":rocket: <@{user_id}> started a fake incident. The alert fires within about a minute "
-            "and an `inc-` channel opens. Nucipal investigates it there.")
+            "and an `inc-` channel opens. Cinipal investigates it there.")
     return text, [_section("fake_incident_reply", text)]
 
 
@@ -558,7 +558,7 @@ class JudgeButton:
         container = body.get("container") or {}
         channel = container.get("channel_id") or (body.get("channel") or {}).get("id") or self.hub
         thread_ts = container.get("message_ts") or self.start_ts
-        source = body.get("_nucipal_click_source", "slack")
+        source = body.get("_cinipal_click_source", "slack")
         person = self.is_person(user_id)
         if person is None:
             self.reply(channel, thread_ts, check_failed_reply(user_id))

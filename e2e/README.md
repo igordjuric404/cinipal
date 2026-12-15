@@ -22,7 +22,7 @@ Before you run:
 - `--click inject` needs `E2E_TEST_HOOKS=1` for the connector.
 - The connector must run with the same `AGENT_MODE` as `--agent`. The test prints a warning when the env differs.
 - Preflight check 3 opens its own Socket Mode connection. Stop the connector first (only one connection at a time). The check fails if the connector runs.
-- Preflight check 7 (SSH to `nucipal-vm`) works only on the host. In Docker it is skipped.
+- Preflight check 7 (SSH to `cinipal-vm`) works only on the host. In Docker it is skipped.
 
 ## Exit codes
 

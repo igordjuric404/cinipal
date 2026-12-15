@@ -2,7 +2,7 @@
 # Deploy from the laptop to a VM, over SSH and scp only:
 #   make deploy HOST=<ssh host alias or user@ip> [SSH_CONFIG=<ssh config file>]
 # 1. Stop the laptop connector (only one Slack Socket Mode connection may run).
-# 2. Copy `git archive HEAD` to ~/nucipal on the VM. The tree there then equals HEAD;
+# 2. Copy `git archive HEAD` to ~/cinipal on the VM. The tree there then equals HEAD;
 #    only .env, DEPLOYED_COMMIT and e2e/runs/ are kept beside it.
 # 3. Copy .env (mode 600) and write DEPLOYED_COMMIT.
 # 4. Run deploy/setup-vm.sh on the VM: install Docker, build there, start, wait for health.
@@ -39,7 +39,7 @@ vm_ssh true || die "cannot SSH to $HOST"
 log "step 1/4: stop the laptop connector (only one Slack connection may run)"
 if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
   (cd "$REPO" && docker compose stop connector) >/dev/null 2>&1 || true
-  if [ -n "$(docker ps -q --filter label=com.docker.compose.project=nucipal --filter label=com.docker.compose.service=connector 2>/dev/null)" ]; then
+  if [ -n "$(docker ps -q --filter label=com.docker.compose.project=cinipal --filter label=com.docker.compose.service=connector 2>/dev/null)" ]; then
     die "the laptop connector still runs; stop it first (docker compose stop connector)"
   fi
   log "the laptop connector is stopped"
@@ -49,20 +49,20 @@ fi
 
 # ---------------------------------------------------------------- 2. code
 log "step 2/4: copy commit ${COMMIT:0:12} (git archive HEAD)"
-TMP="$(mktemp -d "${TMPDIR:-/tmp}/nucipal-deploy.XXXXXX")"
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/cinipal-deploy.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
 git -C "$REPO" archive --format=tar -o "$TMP/head.tar" HEAD
-vm_ssh 'rm -rf ~/.nucipal-upload && install -d -m 700 ~/.nucipal-upload'
-vm_scp "$TMP/head.tar" "$HOST:.nucipal-upload/head.tar"
-vm_scp "$REPO/.env" "$HOST:.nucipal-upload/env"
+vm_ssh 'rm -rf ~/.cinipal-upload && install -d -m 700 ~/.cinipal-upload'
+vm_scp "$TMP/head.tar" "$HOST:.cinipal-upload/head.tar"
+vm_scp "$REPO/.env" "$HOST:.cinipal-upload/env"
 
-# On the VM: unpack over ~/nucipal, then remove every file that is not in HEAD
+# On the VM: unpack over ~/cinipal, then remove every file that is not in HEAD
 # (except .env, DEPLOYED_COMMIT and e2e/runs/). Files that Docker made as root need sudo.
 vm_ssh "bash -s -- $COMMIT" <<'REMOTE'
 set -euo pipefail
 COMMIT="$1"
-UP="$HOME/.nucipal-upload"
-D="$HOME/nucipal"
+UP="$HOME/.cinipal-upload"
+D="$HOME/cinipal"
 mkdir -p "$D"
 rm_any() { rm -f -- "$1" 2>/dev/null || sudo -n rm -f -- "$1"; }
 
@@ -98,7 +98,7 @@ REMOTE
 # ---------------------------------------------------------------- 3 + 4. setup on the VM
 log "step 3/4: .env copied (mode 600), DEPLOYED_COMMIT written"
 log "step 4/4: run deploy/setup-vm.sh on $HOST (install Docker, build, start)"
-vm_ssh 'cd ~/nucipal && ./deploy/setup-vm.sh'
+vm_ssh 'cd ~/cinipal && ./deploy/setup-vm.sh'
 
 log "done in $(( $(date +%s) - T0 )) s: commit ${COMMIT:0:12} runs on $HOST"
-echo "ready: Nucipal runs on $HOST"
+echo "ready: Cinipal runs on $HOST"

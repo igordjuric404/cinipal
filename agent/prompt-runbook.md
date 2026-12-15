@@ -25,7 +25,7 @@ Steps:
    list lines that start with "• ".
    - Symptoms: what the alert and the users see.
    - How to confirm: the checks that prove the cause. Give the exact queries that you ran
-     in this session with `nucipal-logs` and `nucipal-metrics`: the full helper command,
+     in this session with `cinipal-logs` and `cinipal-metrics`: the full helper command,
      in backticks, with the query copied character for character. Give at least one log
      query and one metric query.
    - Fix: the fix action by its name, its target, that a person must approve it, and how
@@ -48,6 +48,6 @@ Rules for the draft:
 - No names of people, no tokens, no secrets.
 
 Rules for tools:
-- Use only `nucipal-logs`, `nucipal-metrics`, and Read, Grep or Glob in `/kb`.
+- Use only `cinipal-logs`, `cinipal-metrics`, and Read, Grep or Glob in `/kb`.
   No other commands: no curl, no wget, no python, no scripts, no file writes.
 - Your final answer is the structured output.

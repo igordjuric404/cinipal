@@ -37,7 +37,7 @@ def push(service_name: str, line: str, level: str = "WARN") -> None:
         why = f"{type(e).__name__}: {e}"[:200]
     otlp = {"resourceLogs": [{
         "resource": {"attributes": [{"key": "service.name", "value": {"stringValue": service_name}}]},
-        "scopeLogs": [{"scope": {"name": "nucipal-e2e"}, "logRecords": [{
+        "scopeLogs": [{"scope": {"name": "cinipal-e2e"}, "logRecords": [{
             "timeUnixNano": str(ns), "observedTimeUnixNano": str(ns),
             "severityText": level, "severityNumber": _SEVERITY.get(level.upper(), 9),
             "body": {"stringValue": line},

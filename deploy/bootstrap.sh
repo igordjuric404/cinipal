@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Install what Nucipal needs on an Ubuntu 24.04 VM. Run as root:
+# Install what Cinipal needs on an Ubuntu 24.04 VM. Run as root:
 #   sudo bash deploy/bootstrap.sh [<user>]
 # - Docker Engine, the compose and buildx plugins (Docker's official apt repo),
 #   make, curl and ca-certificates;
-# - <user> (default: the sudo user, else nucipal) joins the docker group;
+# - <user> (default: the sudo user, else cinipal) joins the docker group;
 # - Docker starts now and at boot (systemd). Without systemd (the simulated VM)
 #   it falls back to `service docker start`; the sim's boot script starts dockerd itself.
 # Safe to run again: it skips what is already there.
@@ -13,7 +13,7 @@ log() { printf '%s bootstrap: %s\n' "$(date -u +%H:%M:%S)" "$*"; }
 die() { log "ERROR: $*" >&2; exit 1; }
 
 [ "$(id -u)" = 0 ] || die "run me as root (sudo bash deploy/bootstrap.sh)"
-TARGET_USER="${1:-${SUDO_USER:-nucipal}}"
+TARGET_USER="${1:-${SUDO_USER:-cinipal}}"
 export DEBIAN_FRONTEND=noninteractive
 
 have_all() {

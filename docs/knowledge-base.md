@@ -1,7 +1,7 @@
 # Knowledge base (`kb/`)
 
 `kb/` is what the agent reads (read-only) and what a saved runbook draft writes. It is the
-seed: at each start the connector copies missing files into the Docker volume `nucipal-kb`
+seed: at each start the connector copies missing files into the Docker volume `cinipal-kb`
 and refreshes files nobody edited (`.seed-hashes.json` in the volume). A file someone edited
 in the volume is never overwritten. Edits in `kb/` reach the volume at the next connector
 restart; no image rebuild is needed.

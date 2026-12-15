@@ -1,12 +1,12 @@
 """Checks on the agent containers that DockerWatch saw (docker inspect data).
 
-Allowed env keys, exactly: the ENV keys of the image nucipal-agent:latest (read
+Allowed env keys, exactly: the ENV keys of the image cinipal-agent:latest (read
 once with `docker image inspect`) plus the six keys the connector passes.
 """
 import json
 import subprocess
 
-AGENT_IMAGE = "nucipal-agent:latest"
+AGENT_IMAGE = "cinipal-agent:latest"
 RUNTIME_KEYS = frozenset({"CLAUDE_CODE_OAUTH_TOKEN", "AGENT_MODEL", "AGENT_MODE", "LOKI_URL", "PROM_URL", "GRAFANA_URL"})
 _image: dict = {}
 

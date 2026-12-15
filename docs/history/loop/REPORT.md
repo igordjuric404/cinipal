@@ -18,7 +18,7 @@
 
 ## Decisions for Milan
 
-1. **Get a VM** (Ubuntu 24.04, 4 vCPU, 8 GB, not a Tenderly account). Then follow `docs/deploy.md`: `make deploy HOST=nucipal-vm`, then `make e2e-remote HOST=nucipal-vm`. I recommend running the demo from the VM.
+1. **Get a VM** (Ubuntu 24.04, 4 vCPU, 8 GB, not a Tenderly account). Then follow `docs/deploy.md`: `make deploy HOST=cinipal-vm`, then `make e2e-remote HOST=cinipal-vm`. I recommend running the demo from the VM.
 2. **Laptop as the fallback.** Docker's disk is on the external T7 drive. At about 09:29 Docker stopped, and the laptop slept from 09:31 to 10:29. A Docker restart at 10:30 failed because the drive was not back yet. If you demo from the laptop, keep the drive connected and keep the laptop awake.
 3. **Judges' access.** Invite the judges to the Slack test workspace. Ask the organizers whether Slack plus a video meets the public-link rule. Slack needs a login.
 4. **One open test dispute** (`loop/TEST_DISPUTES.md`). If two ask tests run less than 5 minutes apart, the second can fail with a correct answer. My recommendation: keep the test as it is. It does not affect the product.
@@ -31,7 +31,7 @@ The night injected Slack events and clicks. These real clicks were never done:
 1. One real Approve click in an `inc-` channel.
 2. One real Edit click on a runbook draft. Does the form open? The night could not test this, because Slack needs a real click for it.
 3. One real press of "Start a fake incident".
-4. One real `@Nucipal` question in an `inc-` channel.
+4. One real `@Cinipal` question in an `inc-` channel.
 
 Old test runs stay in Loki, and the agent may mention them. The last test run ended at about 10:45. For a laptop demo, start after about 12:45. A fresh VM has no old runs.
 

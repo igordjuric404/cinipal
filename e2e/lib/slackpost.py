@@ -1,4 +1,4 @@
-"""Post as the stand-in bot (STANDIN_SLACK_BOT_TOKEN), a different app than Nucipal.
+"""Post as the stand-in bot (STANDIN_SLACK_BOT_TOKEN), a different app than Cinipal.
 
 The domain guard (lib/slack.guard) runs before any other Slack call.
 """

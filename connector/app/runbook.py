@@ -360,7 +360,7 @@ class Runbooks:
         action = (body.get("actions") or [{}])[0]
         draft_id = str(action.get("value") or "")
         user_id = (body.get("user") or {}).get("id", "")
-        source = body.get("_nucipal_click_source", "slack")
+        source = body.get("_cinipal_click_source", "slack")
         d = self.store.get(draft_id)
         cid = (d or {}).get("channel") or (body.get("channel") or {}).get("id") or ""
         if not d:
@@ -398,7 +398,7 @@ class Runbooks:
         view = view or {}
         draft_id = str(view.get("private_metadata") or "")
         user_id = (body.get("user") or {}).get("id", "")
-        source = body.get("_nucipal_view_source", "slack")
+        source = body.get("_cinipal_view_source", "slack")
         values = (view.get("state") or {}).get("values") or {}
         text = str(((values.get(EDIT_BLOCK) or {}).get(EDIT_ACTION) or {}).get("value") or "")
         d = self.store.get(draft_id)

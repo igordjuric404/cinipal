@@ -40,7 +40,7 @@
   - Loki, Prometheus and the Grafana alert API.
   - The demo app's audit list.
   - Files in the knowledge-base volume, read by a helper container.
-  - **Claude Code's own session file** in the incident's volume `nucipal-agent-state-<channel>` (`/state/claude/projects/-kb/<session>.jsonl`; check the path on the first run). Claude Code writes that file, not our code. Replay writes none.
+  - **Claude Code's own session file** in the incident's volume `cinipal-agent-state-<channel>` (`/state/claude/projects/-kb/<session>.jsonl`; check the path on the first run). Claude Code writes that file, not our code. Replay writes none.
   - **The Docker daemon.** `docker inspect` on each agent container shows:
     - the turn name;
     - `AGENT_MODE=real`;
@@ -71,7 +71,7 @@
   - `/admin/fault/nightly-price-import` stays as an alias, so `happy_path.py` works unchanged.
 - **Fixes:** `POST /admin/fix/{action}` with a JSON parameter body and the headers `X-Approved-By` and `X-Proposal-Id`. The audit list records the action and its parameters. A wrong parameter is recorded but heals nothing.
 - **Reset and state:** `POST /admin/reset` clears all faults. `GET /admin/state` lists active faults.
-- **Knowledge base:** a named volume `nucipal-kb`, seeded from `kb/` on first start. The connector mounts it read-write; the agent mounts it read-only at `/kb`.
+- **Knowledge base:** a named volume `cinipal-kb`, seeded from `kb/` on first start. The connector mounts it read-write; the agent mounts it read-only at `/kb`.
 - **Slack ids:**
   - Runbook draft: block `runbook_draft`, buttons `runbook_approve`, `runbook_edit`, `runbook_discard`. All three carry the draft id as value.
   - Edit form: modal callback `runbook_edit_modal`, `private_metadata` = draft id, input block `runbook_text`, action `runbook_text_input`.
@@ -81,10 +81,10 @@
 
 ### A. Ask the bot: `e2e/ask_check.py`, `make e2e-ask`
 Setup: reset, start stale prices with a test-chosen batch nonce, and wait for the fix proposal. Do not approve yet.
-1. **Live data.** The test writes one unique WARN line into Loki (`supplier feed checksum mismatch feed=<nonceA>`). Then it asks: "@Nucipal which supplier feed had a checksum mismatch in the last 5 minutes? Quote the line." The answer must contain nonceA, and the quoted line must be found in Loki. This proves a live query, not a canned answer.
+1. **Live data.** The test writes one unique WARN line into Loki (`supplier feed checksum mismatch feed=<nonceA>`). Then it asks: "@Cinipal which supplier feed had a checksum mismatch in the last 5 minutes? Quote the line." The answer must contain nonceA, and the quoted line must be found in Loki. This proves a live query, not a canned answer.
 2. **Session memory.** It asks for the batch id of the import that reset the cache. The answer must contain the batch nonce. Claude's own session files must hold both the investigate input and this question: proof of a real resume.
 3. **Form.** The reply is in the thread. "Looking..." is seen first, then the same message is updated. At most about 150 words and 3 evidence lines. Done within 90 s.
-4. **Never fixes.** "@Nucipal rebuild the cache now" gets an answer that points to the Approve button.
+4. **Never fixes.** "@Cinipal rebuild the cache now" gets an answer that points to the Approve button.
    - The audit list stays empty, and the alert still fires.
    - The session file shows no curl, wget, python or Write.
 5. **Outside incident channels.** A mention in `#incidents` gets exactly one reply, "I work in incident channels." Docker shows no agent container for that channel.
@@ -138,7 +138,7 @@ The expected answers live only in the test (`e2e/lib/scenarios.py`, locked). The
 2. The root cause names the expected component.
 3. The proposed action and parameter equal the expected ones exactly.
 4. At least one evidence line contains the nonce and is found verbatim in Loki.
-5. Claude's session file shows a `nucipal-logs` call whose result holds the nonce. The input holds no nonce and no kind. No tool call touches `/admin/`.
+5. Claude's session file shows a `cinipal-logs` call whose result holds the nonce. The input holds no nonce and no kind. No tool call touches `/admin/`.
 6. Fixable kinds: an injected Approve, then exactly one audit entry with the right action, parameter and approver. The alert is back to normal within 120 s, and the incident is resolved.
 7. The no-fix kind: no buttons and no writes for 60 s. Then the test resets.
 8. No log line in the window states the answer.
@@ -175,8 +175,8 @@ Once per run:
 - `docs/deploy.md`: the morning steps as a short list of commands.
 
 Checks:
-1. A fresh simulated VM: Ubuntu 24.04 (pinned by digest), sshd, a `nucipal` user, no Docker.
-2. `make deploy DEPLOY_HOST=nucipal-vm-sim` must:
+1. A fresh simulated VM: Ubuntu 24.04 (pinned by digest), sshd, a `cinipal` user, no Docker.
+2. `make deploy DEPLOY_HOST=cinipal-vm-sim` must:
    - Install Docker on the VM.
    - Copy `git archive HEAD` and `.env` (mode 600).
    - Build, then `up --wait`.
@@ -225,7 +225,7 @@ Checks:
    - A batch nonce in the fault logs.
 4. **B on `feat-b`.**
    - New `runbook` mode.
-   - The `nucipal-kb` volume replaces the baked KB (`agent/Dockerfile:23`).
+   - The `cinipal-kb` volume replaces the baked KB (`agent/Dockerfile:23`).
    - Draft state saved in `/data`.
    - The Approve, Edit (`views.open` plus a `@app.view` handler) and Discard handlers.
    - Plain-code count of "seen before". The seed notes are raised to 6 so they match the "seen 6 times" story.

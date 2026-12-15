@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-Setup from zero is in `README.md`. The hackathon build history (night plan, build-loop log, report, test disputes) is in `docs/history/`; it is not current. Changes to the development setup are logged in `docs/DEV-CHANGES.md`.
+Setup from zero is in `README.md`. The hackathon build history (night plan, build-loop log, report, test disputes) is in `docs/history/`; it is not current. Changes to the development setup are logged in `docs/DEV-CHANGES.md`. The product research (Resolve AI and Traversal, deep spec, gap maps) is in `docs/product/`; the implementation plan, tickets and tracker are in `docs/plan/` (update a ticket's `status:`, then `make plan`).
 
 ## Commands
 
@@ -13,6 +13,7 @@ Fast checks first: `make test` (unit tests in `tests/`, about 1 s) and `make lin
 | Command | What it does | Talks to |
 |---|---|---|
 | `make test` / `make lint` | Unit tests / ruff and shellcheck, in Docker (`tests/compose.yml`). | — |
+| `make plan` | Rebuild the board in `docs/plan/TRACKER.md` from the ticket files and check the plan. | — |
 | `make up` | Build the agent image and changed services, start 4 services, wait for health. Keeps the pinned judge button in `#incidents`. | Slack |
 | `make down` / `ps` / `logs` | Plain compose. `down` loses Loki and Prometheus data (lgtm has no volume). | — |
 | `make build` | Build the agent image and the test-profile images. | — |
@@ -33,9 +34,9 @@ Fast checks first: `make test` (unit tests in `tests/`, about 1 s) and `make lin
 | `make e2e-remote HOST=...` | Stop the laptop stack, run `e2e-strict` on the VM, then `make up` there. | VM, Slack, model |
 | `make e2e-deploy` | Deploy to two simulated Ubuntu VMs (`deploy/sim/`, SSH ports 2222/2223) and test them (~17 min). | Slack, model |
 | `make status HOST=...` | Deployed commit, container states and connector health on the VM. | VM |
-| `make bundle` | `dist/nucipal-bundle.tar.gz`, no `.env` inside. | — |
+| `make bundle` | `dist/cinipal-bundle.tar.gz`, no `.env` inside. | — |
 
-Do not run `make lock`. It rewrites the test lock.
+`make lock` rewrites the test lock. Run it only when a ticket must change a locked file, and log why (see "Autonomous build rules").
 
 Smallest single test:
 
@@ -62,18 +63,18 @@ Test conventions (`docs/test-contract.md`):
 
 ## Architecture
 
-Root `docker-compose.yml` only includes each folder's `compose.yml`. Project name `nucipal` gives the network `nucipal_default`. All four ports (3000 Grafana, 8080 `orders-sync`, 8090 stand-in, 8070 connector) bind to `127.0.0.1`, with no auth.
+Root `docker-compose.yml` only includes each folder's `compose.yml`. Project name `cinipal` gives the network `cinipal_default`. All four ports (3000 Grafana, 8080 `orders-sync`, 8090 stand-in, 8070 connector) bind to `127.0.0.1`, with no auth.
 
 Flow of one incident:
 1. `demo/`: `orders-sync` (also plays `payment-webhook`) and `grafana/otel-lgtm`. `POST /admin/fault/{random|<kind>}` changes metric gauges. Four Grafana rules watch them: `StalePrices` (`demo/grafana/alerting/stale-prices.yaml`) and `OrdersSyncErrors`, `OrderQueueBacklog`, `PaymentWebhookFailures` (`more-alerts.yaml`). Several kinds share one alert on purpose, so the agent must read logs.
 2. `standin/`: takes the Grafana webhook at `POST /alert`. It opens a channel named `{INCIDENT_CHANNEL_PREFIX}{NNNN}-{alertname, lower case, letters and digits}` (prefix default `inc-`, hyphen included) and posts to `#incidents`. It closes incidents of archived channels. `/archive-old` archives old ones.
-3. `connector/`: Slack Bolt, Socket Mode. It runs each agent turn as `docker run nucipal-agent <turn>` (`connector/app/agent.py`). All turns for one channel go through one single-worker queue (`connector/app/flow.py`). Rate-limit failures retry after 10 s, then 30 s.
-4. `agent/`: Claude Code CLI (pinned version) with `--permission-mode dontAsk` and deny rules (`agent/bin/nucipal-agent`). It reads Loki and Prometheus through `nucipal-logs` / `nucipal-metrics`, and the KB volume read-only. It prints one `nucipal_result` JSON line. Each turn uses `prompt-<turn>.md` and `schema-<turn>.json`.
+3. `connector/`: Slack Bolt, Socket Mode. It runs each agent turn as `docker run cinipal-agent <turn>` (`connector/app/agent.py`). All turns for one channel go through one single-worker queue (`connector/app/flow.py`). Rate-limit failures retry after 10 s, then 30 s.
+4. `agent/`: Claude Code CLI (pinned version) with `--permission-mode dontAsk` and deny rules (`agent/bin/cinipal-agent`). It reads Loki and Prometheus through `cinipal-logs` / `cinipal-metrics`, and the KB volume read-only. It prints one `cinipal_result` JSON line. Each turn uses `prompt-<turn>.md` and `schema-<turn>.json`.
 
 Agent turns:
 - `investigate`: on `channel_created` for a prefix channel. Posts root cause, "Seen before" and the fix proposal with Approve / Deny. "Seen before" is counted by code from KB front matter (`connector/app/kb.py`), not by the model.
-- `verify`: after Approve and a 2xx from the fix call. Resumes the session from the volume `nucipal-agent-state-<channel id>`.
-- `ask` (feature A): on `@Nucipal` mention in a prefix channel. Posts "Looking...", then edits it with the answer. Needs an investigate session.
+- `verify`: after Approve and a 2xx from the fix call. Resumes the session from the volume `cinipal-agent-state-<channel id>`.
+- `ask` (feature A): on `@Cinipal` mention in a prefix channel. Posts "Looking...", then edits it with the answer. Needs an investigate session.
 - `runbook` (feature B): only if verify says `recovered`. Posts a draft with Approve / Edit / Discard. A save writes `runbooks/<id>.md` to the KB volume, moves the old version to `runbooks/history/`, and adds an incident note. A stale draft (sha check) writes nothing.
 - Judge button (feature D2, `connector/app/judge.py`): pinned message in `#incidents`. A press calls `POST /admin/fault/random` and links to the next new channel. The incident ends on resolve, archive, a failed investigate turn or the hang timeout. At the end the channel's fix buttons stop working.
 
@@ -94,9 +95,9 @@ Change all of these:
 
 - Survives restart and `make down` (volumes):
   - `connector-data` (`/data`): `events.jsonl` (read at `GET :8070/events?channel=<id>`), `runbook-drafts.json`, `judge-state.json`. Judge tests leave the judge state dirty; wipe it only with the connector stopped (`e2e/mk/tests-cd.mk`).
-  - `nucipal-kb`: read-write in the connector, read-only in agents. At each start the connector copies missing files from the repo's `kb/` and refreshes files nobody edited (`.seed-hashes.json`). Files a person edited are never overwritten.
+  - `cinipal-kb`: read-write in the connector, read-only in agents. At each start the connector copies missing files from the repo's `kb/` and refreshes files nobody edited (`.seed-hashes.json`). Files a person edited are never overwritten.
   - `standin-data`: `incidents.json`, `counter.json`.
-  - `nucipal-agent-state-<channel id>`: one per incident.
+  - `cinipal-agent-state-<channel id>`: one per incident.
 - Rebuilt from the event log at start: sessions and handled mentions.
 - Memory only: pending fix proposals. A connector restart makes old Approve buttons do nothing.
 
@@ -113,3 +114,15 @@ Change all of these:
 - Any non-bot user in the workspace can click Approve.
 - Other projects' containers run on this Docker (`otel-*`, `*__env-main-1`). Do not touch them.
 - In Claude Code's Bash tool, `grep` skips git-ignored files. Use `command grep`.
+
+## Autonomous build rules
+
+This is the Cinipal repository (renamed from Nucipal on 15 Dec 2026). Work follows `docs/plan/` (PLAN.md,
+TRACKER.md, tickets).
+- Agents may edit any file, run any command in this repo, start Docker, and commit. Commit one ticket per commit
+  on `main` after its tests pass, message `<ticket id>: <title>`. Never commit `.env` or other secrets.
+- A change to a locked file (`e2e/`, `agent/fixtures/`, `deploy/sim/`) is allowed when a ticket needs it: run
+  `make lock` and add a line to the tracker's activity log saying which file changed and why.
+- Use only synthetic data and the test Slack workspace. Do not touch other projects' containers on this Docker.
+- Agent turns and benchmarks run on the Cursor subscription (`AGENT_BACKEND=cursor`). Run benchmarks rarely and
+  only on the hard subset (20 to 30 scenarios), never the whole suite.

@@ -8,7 +8,7 @@ Not chosen: the clean-up command before a demo (`make demo-clean`), the showcase
 
 ## A. Ask the bot questions in the incident channel
 
-What the person sees: in an `inc-` channel, someone writes "@Nucipal why not just restart?". The bot answers in a thread under the question within about 30 s, with log lines as evidence.
+What the person sees: in an `inc-` channel, someone writes "@Cinipal why not just restart?". The bot answers in a thread under the question within about 30 s, with log lines as evidence.
 
 - Trigger: the `app_mention` event (already subscribed in the Slack app). Only in `inc-` channels. Elsewhere the bot replies once: "I work in incident channels."
 - The bot first posts "Looking..." in the thread, then updates that message with the answer.
@@ -54,7 +54,7 @@ What the judges get: access to the Slack test workspace. There they start a fake
 Milan decided on 28 Nov, 23:25: no web app. Slack is the only way in for the judges. The public link for the hackathon is the screen-recorded video. Risk, known to Milan: the rules ask for a public link with no login, and for the jury to click through alone; Slack needs a login and a video cannot be clicked. Check this with the organizers.
 
 ### Deploy
-- The whole system runs on a remote machine (a VM), not on the laptop. One command: `make deploy` copies the code and `.env` to the VM over SSH (alias `nucipal-vm`), starts Docker Compose there, and waits until all services are healthy.
+- The whole system runs on a remote machine (a VM), not on the laptop. One command: `make deploy` copies the code and `.env` to the VM over SSH (alias `cinipal-vm`), starts Docker Compose there, and waits until all services are healthy.
 - `.env` goes to the VM with file mode 600. Tokens never go into an image.
 - Pin all images (`grafana/otel-lgtm` by digest) and the Claude Code version, so the VM runs what the tests ran.
 - Every service restarts by itself (`restart: unless-stopped`). After a VM reboot, everything comes back.

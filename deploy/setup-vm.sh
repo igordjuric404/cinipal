@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Set up and start Nucipal on this VM. Run it in the unpacked code folder, with .env next to it:
-#   cd ~/nucipal && ./deploy/setup-vm.sh
+# Set up and start Cinipal on this VM. Run it in the unpacked code folder, with .env next to it:
+#   cd ~/cinipal && ./deploy/setup-vm.sh
 # Steps: install Docker (deploy/bootstrap.sh, with sudo), .env to mode 600, build the images
 # here, start everything (test hooks off, the person is invited, like `make up`), wait until
 # all 4 services are healthy and the connector is connected to Slack. The last line says "ready".
@@ -18,20 +18,20 @@ die() { log "ERROR: $*" >&2; exit 1; }
 as_root() { if [ "$(id -u)" = 0 ]; then "$@"; else sudo -n "$@"; fi; }
 
 [ -f "$DIR/.env" ] || die "no .env in $DIR. Copy it next to the code first."
-[ -f "$DIR/docker-compose.yml" ] || die "$DIR is not the Nucipal code folder"
+[ -f "$DIR/docker-compose.yml" ] || die "$DIR is not the Cinipal code folder"
 chmod 600 "$DIR/.env"
 for k in SLACK_TEAM_DOMAIN SLACK_BOT_TOKEN SLACK_APP_TOKEN STANDIN_SLACK_BOT_TOKEN CLAUDE_CODE_OAUTH_TOKEN; do
   grep -Eq "^${k}=.+" "$DIR/.env" || die ".env has no value for $k"
 done
 
 # ---------------------------------------------------------------- 1. Docker
-if [ "${NUCIPAL_SETUP_STEP:-1}" = 1 ]; then
+if [ "${CINIPAL_SETUP_STEP:-1}" = 1 ]; then
   log "step 1/4: Docker, compose and make (deploy/bootstrap.sh)"
   as_root bash "$DIR/deploy/bootstrap.sh" "$ME" || die "bootstrap failed (passwordless sudo is needed)"
   if ! docker info >/dev/null 2>&1; then
     # This login started before $ME joined the docker group. Go on in a fresh login.
     log "the docker group is new for $ME: going on in a fresh login"
-    exec sudo -n -u "$ME" -H env NUCIPAL_SETUP_STEP=2 bash "$DIR/deploy/setup-vm.sh"
+    exec sudo -n -u "$ME" -H env CINIPAL_SETUP_STEP=2 bash "$DIR/deploy/setup-vm.sh"
   fi
 fi
 docker info >/dev/null 2>&1 || die "user $ME cannot use Docker"
@@ -67,4 +67,4 @@ until healthy; do
 done
 docker compose --project-directory "$DIR" ps --format 'table {{.Service}}\t{{.Status}}\t{{.Ports}}'
 log "all 4 services healthy, connector connected to Slack, in $(( $(date +%s) - T0 )) s"
-echo "Nucipal is ready on $(hostname)"
+echo "Cinipal is ready on $(hostname)"

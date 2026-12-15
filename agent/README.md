@@ -1,6 +1,6 @@
 # agent
 
-Image `nucipal-agent:latest`. One container runs one incident turn of headless
+Image `cinipal-agent:latest`. One container runs one incident turn of headless
 Claude Code (`claude -p`). Contract: `docs/build-spec.md`, section 4.4.
 
 Status: runs (the e2e tests start it for every turn). Turns: `investigate`, `verify`, `ask`, `runbook`.
@@ -10,11 +10,11 @@ Setup and commands: `README.md` and `CLAUDE.md` at the repo root. The notes belo
 
 | File | What it is |
 |---|---|
-| `Dockerfile` | Build context is the repo root. `/kb` stays empty: the connector mounts the volume `nucipal-kb` there, read-only. |
+| `Dockerfile` | Build context is the repo root. `/kb` stays empty: the connector mounts the volume `cinipal-kb` there, read-only. |
 | `Dockerfile.dockerignore` | Sends only `kb/` and `agent/` to the build, so `.env` stays out. |
-| `bin/nucipal-agent` | Entry script. Argument `investigate` or `verify`, input JSON on stdin. |
-| `bin/nucipal-logs` | `nucipal-logs '<LogQL>' [--since 1h] [--limit 200]`. GET to `LOKI_URL`. |
-| `bin/nucipal-metrics` | `nucipal-metrics '<PromQL>' [--since 1h]`. GET to `PROM_URL`. |
+| `bin/cinipal-agent` | Entry script. Argument `investigate` or `verify`, input JSON on stdin. |
+| `bin/cinipal-logs` | `cinipal-logs '<LogQL>' [--since 1h] [--limit 200]`. GET to `LOKI_URL`. |
+| `bin/cinipal-metrics` | `cinipal-metrics '<PromQL>' [--since 1h]`. GET to `PROM_URL`. |
 | `prompt-*.md` | The prompt of each turn. The input JSON is added below it. |
 | `schema-*.json` | The `--json-schema` of each turn. |
 | `fixtures/replay-*.jsonl` | Recorded stream for `AGENT_MODE=replay`. |
@@ -30,7 +30,7 @@ docker compose -f agent/compose.yml --profile build build agent-image
 
 ## Run one turn by hand
 
-Run from the repo root. The demo stack must run, so the network `nucipal_default` exists.
+Run from the repo root. The demo stack must run, so the network `cinipal_default` exists.
 `LOKI_URL` and `PROM_URL` come from `demo/README.md`. The values below are a guess
 for the `grafana/otel-lgtm` image.
 
@@ -43,10 +43,10 @@ Investigate:
 
 ```bash
 echo '{"incident_id":"CTEST01","channel_name":"inc-1129-140210-stale-prices","alert_text":"[FIRING] StalePrices service=orders-sync severity=critical value=0.78","started_at":"2026-11-29T14:02:10Z"}' \
-| docker run --rm -i --name nucipal-agent-CTEST01-investigate --network nucipal_default \
+| docker run --rm -i --name cinipal-agent-CTEST01-investigate --network cinipal_default \
     -e CLAUDE_CODE_OAUTH_TOKEN -e AGENT_MODEL -e AGENT_MODE -e LOKI_URL -e PROM_URL -e GRAFANA_URL \
-    -v nucipal-agent-state-CTEST01:/state \
-    nucipal-agent:latest investigate | tee /tmp/investigate.jsonl
+    -v cinipal-agent-state-CTEST01:/state \
+    cinipal-agent:latest investigate | tee /tmp/investigate.jsonl
 ```
 
 Verify (same volume, session id from the last line of the investigate turn):
@@ -54,10 +54,10 @@ Verify (same volume, session id from the last line of the investigate turn):
 ```bash
 SID=$(tail -n 1 /tmp/investigate.jsonl | jq -r .session_id)
 echo "{\"incident_id\":\"CTEST01\",\"session_id\":\"$SID\",\"fix\":{\"action\":\"rebuild_price_cache\",\"executed_at\":\"$(date -u +%FT%TZ)\",\"approved_by\":\"U0TEST\"}}" \
-| docker run --rm -i --name nucipal-agent-CTEST01-verify --network nucipal_default \
+| docker run --rm -i --name cinipal-agent-CTEST01-verify --network cinipal_default \
     -e CLAUDE_CODE_OAUTH_TOKEN -e AGENT_MODEL -e AGENT_MODE -e LOKI_URL -e PROM_URL -e GRAFANA_URL \
-    -v nucipal-agent-state-CTEST01:/state \
-    nucipal-agent:latest verify
+    -v cinipal-agent-state-CTEST01:/state \
+    cinipal-agent:latest verify
 ```
 
 Replay: set `AGENT_MODE=replay`. No token and no network are needed.
@@ -68,12 +68,12 @@ Replay: set `AGENT_MODE=replay`. No token and no network are needed.
 2. `AGENT_MODE=replay`: prints `fixtures/replay-<turn>.jsonl` line by line, 0.5 s apart.
 3. Otherwise: unsets `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN`, sets
    `CLAUDE_CONFIG_DIR=/state/claude`, works in `/kb`, and runs:
-   `claude -p --output-format stream-json --verbose --model $AGENT_MODEL --permission-mode dontAsk --tools "Bash,Read,Grep,Glob" --allowedTools "Bash(nucipal-logs *)" "Bash(nucipal-metrics *)" "Read(//kb/**)" --json-schema <schema>`
+   `claude -p --output-format stream-json --verbose --model $AGENT_MODEL --permission-mode dontAsk --tools "Bash,Read,Grep,Glob" --allowedTools "Bash(cinipal-logs *)" "Bash(cinipal-metrics *)" "Read(//kb/**)" --json-schema <schema>`
    plus `--session-id <new uuid>` (investigate) or `--resume <session_id>` (verify).
    Never `--bare`. The prompt goes in on stdin. Time limit 300 s.
 4. Passes every stream line through to stdout.
-5. Prints one last line, `nucipal_result`, built from the `result` line's
-   `structured_output`. On any failure: `{"type":"nucipal_result","ok":false,"error":"..."}`.
+5. Prints one last line, `cinipal_result`, built from the `result` line's
+   `structured_output`. On any failure: `{"type":"cinipal_result","ok":false,"error":"..."}`.
    It also fails if the `init` line shows `apiKeySource` = `ANTHROPIC_API_KEY` or `apiKeyHelper`.
 
 ## Checked in the docs on 28 Nov 2026
