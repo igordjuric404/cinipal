@@ -46,14 +46,14 @@ then run `make plan`. Tickets that wait on an open decision are not listed as re
 
 ## Board
 
-**165 live tickets in 18 epics** (10 dropped). Requirements done: 0 of 632. todo: 165 · in-progress: 0 · review: 0 · blocked: 0 · needs-attention: 0 · done: 0 · dropped: 10
+**167 live tickets in 18 epics** (10 dropped). Requirements done: 0 of 632. todo: 167 · in-progress: 0 · review: 0 · blocked: 0 · needs-attention: 0 · done: 0 · dropped: 10
 
 | Epic | Title | Phase | Status | Tickets | todo | in progress | review | blocked | attention | done |
 |---|---|---|---|---|---|---|---|---|---|---|
-| [M01](tickets/M01-state-store/EPIC.md) | State store and durable runs | 1 | todo | 5 | 5 | 0 | 0 | 0 | 0 | 0 |
+| [M01](tickets/M01-state-store/EPIC.md) | State store and durable runs | 1 | todo | 6 | 6 | 0 | 0 | 0 | 0 | 0 |
 | [M02](tickets/M02-tool-layer/EPIC.md) | Tool layer and connector framework | 1 | todo | 15 | 14 | 0 | 0 | 0 | 0 | 0 |
 | [M03](tickets/M03-policy-engine/EPIC.md) | Policy engine and approval lifecycle | 1 | todo | 15 | 15 | 0 | 0 | 0 | 0 | 0 |
-| [M04](tickets/M04-web-app/EPIC.md) | Web app shell, sign-in, roles | 1 | todo | 14 | 13 | 0 | 0 | 0 | 0 | 0 |
+| [M04](tickets/M04-web-app/EPIC.md) | Web app shell, sign-in, roles | 1 | todo | 15 | 14 | 0 | 0 | 0 | 0 | 0 |
 | [M05](tickets/M05-alert-ingestion/EPIC.md) | Alert ingestion and triggers | 1 | todo | 5 | 5 | 0 | 0 | 0 | 0 | 0 |
 | [M06](tickets/M06-audit-redaction/EPIC.md) | Audit log and redaction before storage | 1 | todo | 9 | 9 | 0 | 0 | 0 | 0 | 0 |
 | [M07](tickets/M07-investigation-core/EPIC.md) | Investigation core v2 | 2 | todo | 10 | 10 | 0 | 0 | 0 | 0 | 0 |
@@ -97,8 +97,9 @@ See "Needs your attention" above and [DECISIONS.md](DECISIONS.md).
 | [M01-01](tickets/M01-state-store/M01-01-postgres-state-store.md) | Postgres state store with org-scoped schema and step ledger | P0 | M | todo | — | 3 |
 | [M01-02](tickets/M01-state-store/M01-02-durable-workflow-steps.md) | Durable investigation workflow and step records | P0 | M | todo | M01-01 | 2 |
 | [M01-03](tickets/M01-state-store/M01-03-per-call-retry-timeout.md) | Per-call retry and timeout for model and tool calls | P0 | S | todo | M01-02 | 1 |
-| [M01-04](tickets/M01-state-store/M01-04-durable-background-tasks.md) | Durable background tasks across restarts | P0 | M | todo | M01-01, M01-02 | 1 |
+| [M01-04](tickets/M01-state-store/M01-04-durable-background-tasks.md) | Durable background tasks across restarts | P0 | M | todo | M01-01, M01-02, M01-06 | 1 |
 | [M01-05](tickets/M01-state-store/M01-05-audit-events-split-history.md) | Audit events with event and proposal ids, split from history | P1 | M | todo | M01-01, M06-01 | 4 |
+| [M01-06](tickets/M01-state-store/M01-06-redacted-legacy-state-import.md) | Redacted legacy state import | P0 | S | todo | M01-01, M06-01, M06-02 | 0 |
 
 ### M02 Tool layer and connector framework
 
@@ -108,8 +109,8 @@ See "Needs your attention" above and [DECISIONS.md](DECISIONS.md).
 | [M02-02](tickets/M02-tool-layer/M02-02-secret-store.md) | Encrypted secret store | P0 | M | todo | M01-01 | 3 |
 | [M02-03](tickets/M02-tool-layer/M02-03-connection-model-verify.md) | Connection model, save-verify-rollback and health status | P0 | M | todo | M02-01, M02-02, M01-01 | 4 |
 | [M02-04](tickets/M02-tool-layer/M02-04-credential-injection.md) | Credential injection and write-credential isolation | P0 | M | todo | M02-02, M02-03 | 3 |
-| [M02-05](tickets/M02-tool-layer/M02-05-tool-server-boundary.md) | Tool server boundary and evidence ledger | P0 | M | todo | M02-01, M02-04 | 1 |
-| [M02-06](tickets/M02-tool-layer/M02-06-execution-gate.md) | Execution gate - permission re-check at approval and before run | P0 | M | todo | M02-01, M02-03, M02-05 | 4 |
+| [M02-05](tickets/M02-tool-layer/M02-05-tool-server-boundary.md) | Tool server boundary and evidence ledger | P0 | M | todo | M01-01, M02-01, M02-04, M06-02, M17-07 | 1 |
+| [M02-06](tickets/M02-tool-layer/M02-06-execution-gate.md) | Execution gate - permission re-check at approval and before run | P0 | M | todo | M02-01, M02-03, M02-05, M03-03, M03-05 | 4 |
 | [M02-07](tickets/M02-tool-layer/M02-07-query-guardrails.md) | Query guardrails and redaction refusal | P1 | S | todo | M02-05 | 2 |
 | [M02-08](tickets/M02-tool-layer/M02-08-permission-resolution.md) | Permission resolution - task and org levels | P1 | M | todo | M02-01, M02-06 | 2 |
 | [M02-09](tickets/M02-tool-layer/M02-09-connection-access.md) | Connection scope text and approver check | P1 | M | todo | M02-03, M02-06 | 2 |
@@ -126,12 +127,12 @@ See "Needs your attention" above and [DECISIONS.md](DECISIONS.md).
 |---|---|---|---|---|---|---|
 | [M03-01](tickets/M03-policy-engine/M03-01-tool-registry.md) | Tool registry and read/write classification | P0 | M | todo | M02-01 | 5 |
 | [M03-02](tickets/M03-policy-engine/M03-02-policy-table.md) | Policy table and effective permission | P0 | M | todo | M03-01 | 11 |
-| [M03-03](tickets/M03-policy-engine/M03-03-enforce-permissions.md) | Enforce permissions in code before request, approval and run | P0 | M | todo | M03-01, M03-02 | 12 |
+| [M03-03](tickets/M03-policy-engine/M03-03-enforce-permissions.md) | Enforce permissions in code before request, approval and run | P0 | M | todo | M03-01, M03-02, M02-03, M04-02, M04-06 | 12 |
 | [M03-04](tickets/M03-policy-engine/M03-04-connection-write-access.md) | Connection write access and write credential isolation | P0 | M | todo | M02-02, M02-03, M03-02 | 5 |
 | [M03-05](tickets/M03-policy-engine/M03-05-approval-request-record.md) | Durable approval request record | P0 | M | todo | M01-01, M03-01 | 4 |
 | [M03-06](tickets/M03-policy-engine/M03-06-approval-surfaces.md) | Approval surfaces: Slack card, web app, Teams hook | P0 | M | todo | M03-05, M04-01 | 4 |
 | [M03-07](tickets/M03-policy-engine/M03-07-expiry-and-states.md) | Approval expiry and action states | P0 | M | todo | M03-05 | 9 |
-| [M03-08](tickets/M03-policy-engine/M03-08-execution-outcomes.md) | Execution outcomes and retry rules | P0 | M | todo | M03-03, M03-04, M03-07 | 6 |
+| [M03-08](tickets/M03-policy-engine/M03-08-execution-outcomes.md) | Execution outcomes and retry rules | P0 | M | todo | M01-02, M02-06, M03-03, M03-04, M03-06, M03-07, M04-07, M05-01 | 6 |
 | [M03-09](tickets/M03-policy-engine/M03-09-action-history-records.md) | Action history records | P0 | M | todo | M01-01, M03-08, M06-01 | 6 |
 | [M03-10](tickets/M03-policy-engine/M03-10-admin-permission-controls.md) | Admin permission controls | P0 | M | todo | M03-01, M03-02, M03-03, M04-01 | 5 |
 | [M03-11](tickets/M03-policy-engine/M03-11-approver-rules.md) | Approver rules | P1 | M | todo | M03-03, M04-02, M04-06 | 9 |
@@ -152,22 +153,23 @@ See "Needs your attention" above and [DECISIONS.md](DECISIONS.md).
 | [M04-06](tickets/M04-web-app/M04-06-slack-actor-identity-checks.md) | Slack actor identity and inbound checks | P1 | M | todo | M01-01, M04-02 | 2 |
 | [M04-07](tickets/M04-web-app/M04-07-approval-authority.md) | Approval authority (who may approve, and with which rights) | P1 | S | todo | M03-03, M04-02, M04-06 | 2 |
 | [M04-08](tickets/M04-web-app/M04-08-team-knowledge-roles.md) | Knowledge roles and org-wide sources | P1 | M | todo | M04-02, M02-03 | 2 |
-| [M04-09](tickets/M04-web-app/M04-09-knowledge-endpoint-gating-retention.md) | Knowledge endpoint gating and retention statement | P1 | M | todo | M04-08, M06-01 | 5 |
+| [M04-09](tickets/M04-web-app/M04-09-knowledge-endpoint-gating-retention.md) | Knowledge endpoint gating and retention statement | P1 | M | todo | M04-08, M06-02, M01-02 | 5 |
 | [M04-10](tickets/M04-web-app/M04-10-investigations-list-visibility.md) | Investigations list, tabs and visibility | P1 | M | todo | M01-01, M04-02 | 3 |
 | [M04-11](tickets/M04-web-app/M04-11-investigation-run-view.md) | Investigation run view (theories, evidence trail, report with citations) | P1 | M | todo | M04-10, M02-05 | 2 |
 | [M04-12](tickets/M04-web-app/M04-12-investigation-start-paths.md) | Investigation start paths (composer and Deep Investigation) | P1 | S | todo | M04-11, M07-09 | 2 |
 | [M04-13](tickets/M04-web-app/M04-13-actions-page.md) | Actions page (Policies and Activity tabs, admin only) | P1 | M | todo | M03-10, M03-14, M06-02, M04-02 | 2 |
 | [M04-14](tickets/M04-web-app/M04-14-settings-and-usage-view.md) | Settings shell and personal usage view | P1 | S | todo | M02-03, M04-02, M04-03 | 2 |
+| [M04-15](tickets/M04-web-app/M04-15-admin-integration-setup.md) | Admin integration setup UI | P1 | M | todo | M04-14, M02-10, M09-02 | 0 |
 
 ### M05 Alert ingestion and triggers
 
 | Ticket | Title | Prio | Size | Status | Depends on | Reqs |
 |---|---|---|---|---|---|---|
-| [M05-01](tickets/M05-alert-ingestion/M05-01-generic-alert-webhook.md) | Generic alert webhook with bearer or token auth and a normalising template | P0 | M | todo | M01-01, M02-02 | 4 |
+| [M05-01](tickets/M05-alert-ingestion/M05-01-generic-alert-webhook.md) | Generic alert webhook with bearer or token auth and a normalising template | P0 | M | todo | M01-02, M04-06, M02-03, M02-05, M17-07 | 4 |
 | [M05-02](tickets/M05-alert-ingestion/M05-02-webhook-setup-tokens-health.md) | Webhook setup: token shown once, health check, auto-join webhook | P1 | M | todo | M05-01 | 3 |
 | [M05-03](tickets/M05-alert-ingestion/M05-03-alert-filters-channel-match.md) | Alert filters, wildcard channel match and on-demand investigation | P1 | M | todo | M05-01, M05-02 | 3 |
 | [M05-04](tickets/M05-alert-ingestion/M05-04-triage-verdicts-reuse.md) | Triage thread, verdicts and reuse of earlier findings | P1 | M | todo | M05-03 | 3 |
-| [M05-05](tickets/M05-alert-ingestion/M05-05-additional-alert-sources.md) | Additional alert sources: Sentry, pulled alerts, CloudWatch | P1 | M | todo | M05-01, M01-02, M02-03 | 3 |
+| [M05-05](tickets/M05-alert-ingestion/M05-05-additional-alert-sources.md) | Additional alert sources: Sentry, pulled alerts, CloudWatch | P1 | M | todo | M05-01, M01-02, M02-03, M09-02, M09-06, M09-12 | 3 |
 
 ### M06 Audit log and redaction before storage
 
@@ -189,7 +191,7 @@ See "Needs your attention" above and [DECISIONS.md](DECISIONS.md).
 |---|---|---|---|---|---|---|
 | [M07-01](tickets/M07-investigation-core/M07-01-hypothesis-ledger.md) | Hypothesis ledger: candidates, status, ruled-out evidence | P1 | M | todo | M01-01 | 3 |
 | [M07-02](tickets/M07-investigation-core/M07-02-parallel-tests-roles.md) | Parallel hypothesis tests and investigator roles | P1 | M | todo | M07-01, M02-05 | 2 |
-| [M07-03](tickets/M07-investigation-core/M07-03-verifier-gate.md) | Verifier gate: check, discard, reproduce | P1 | M | todo | M07-01, M07-02 | 3 |
+| [M07-03](tickets/M07-investigation-core/M07-03-verifier-gate.md) | Verifier gate: check, discard, reproduce | P1 | M | todo | M04-09, M06-02, M07-01, M07-02 | 3 |
 | [M07-04](tickets/M07-investigation-core/M07-04-causal-chain.md) | Causal chain and originating failure | P1 | M | todo | M07-01 | 3 |
 | [M07-05](tickets/M07-investigation-core/M07-05-citations-evidence-trail.md) | Typed citations and queryable evidence trail | P1 | M | todo | M02-05, M07-01 | 5 |
 | [M07-06](tickets/M07-investigation-core/M07-06-report-sections-confidence.md) | Report sections, confidence and low-confidence flag | P1 | M | todo | M07-03, M07-04, M07-05 | 5 |
@@ -209,9 +211,9 @@ See "Needs your attention" above and [DECISIONS.md](DECISIONS.md).
 | [M08-05](tickets/M08-triage-on-call/M08-05-triage-turn.md) | Triage turn, outcomes and alert context | P1 | M | todo | M08-04 | 5 |
 | [M08-06](tickets/M08-triage-on-call/M08-06-verdicts-and-thread-replies.md) | Alert-thread replies, verdicts and corrections | P1 | M | todo | M08-05, M05-04 | 8 |
 | [M08-07](tickets/M08-triage-on-call/M08-07-duplicates-and-reuse.md) | Duplicate fires and shared root-cause reuse | P1 | S | todo | M08-06, M05-04 | 4 |
-| [M08-08](tickets/M08-triage-on-call/M08-08-paging-adapters-and-digest.md) | Paging adapters, on-call roster and daily digest | P1 | M | todo | M01-01, M02-03, M03-03, M08-01 | 6 |
+| [M08-08](tickets/M08-triage-on-call/M08-08-paging-adapters-and-digest.md) | Paging adapters, on-call roster and daily digest | P1 | M | todo | M01-04, M02-03, M03-03, M08-01, M09-15 | 6 |
 | [M08-09](tickets/M08-triage-on-call/M08-09-decision-and-close-gate.md) | Decision record and close-or-escalate gate | P1 | M | todo | M08-05, M08-08 | 8 |
-| [M08-10](tickets/M08-triage-on-call/M08-10-shadow-mode.md) | Shadow mode: Would close and Would escalate | P1 | S | todo | M08-09 | 3 |
+| [M08-10](tickets/M08-triage-on-call/M08-10-shadow-mode.md) | Shadow mode: Would close and Would escalate | P1 | S | todo | M03-08, M08-09 | 3 |
 | [M08-11](tickets/M08-triage-on-call/M08-11-escalation-criteria.md) | Escalation criteria with revisions | P1 | S | todo | M08-09, M01-01 | 2 |
 | [M08-12](tickets/M08-triage-on-call/M08-12-explainability.md) | Explainability: confidence and evidence trail | P1 | S | todo | M08-09, M06-04, M07-06 | 3 |
 
@@ -220,18 +222,18 @@ See "Needs your attention" above and [DECISIONS.md](DECISIONS.md).
 | Ticket | Title | Prio | Size | Status | Depends on | Reqs |
 |---|---|---|---|---|---|---|
 | [M09-01](tickets/M09-core-integrations/M09-01-connection-registry.md) | Connection registry, secrets and environment scoping | P0 | M | todo | M01-01, M02-02, M02-03 | 4 |
-| [M09-02](tickets/M09-core-integrations/M09-02-grafana-loki-mimir.md) | Grafana, Loki and Mimir connection | P1 | M | todo | M09-01 | 3 |
+| [M09-02](tickets/M09-core-integrations/M09-02-grafana-loki-mimir.md) | Grafana, Loki and Mimir connection | P1 | M | todo | M09-01, M09-15 | 3 |
 | [M09-03](tickets/M09-core-integrations/M09-03-knowledge-source-sync.md) | Knowledge source sync engine | P1 | M | todo | M09-01 | 7 |
-| [M09-04](tickets/M09-core-integrations/M09-04-github-read-connector.md) | GitHub read-only connector and directory import | P1 | M | todo | M09-01, M09-03, M03-01 | 11 |
-| [M09-05](tickets/M09-core-integrations/M09-05-datadog-connection.md) | Datadog connection | P1 | S | todo | M09-01 | 3 |
-| [M09-06](tickets/M09-core-integrations/M09-06-sentry-read-connector.md) | Sentry read-only connection | P1 | S | todo | M09-01 | 2 |
-| [M09-07](tickets/M09-core-integrations/M09-07-elasticsearch-allowlist.md) | Elasticsearch and OpenSearch index allowlist | P1 | S | todo | M09-01 | 1 |
+| [M09-04](tickets/M09-core-integrations/M09-04-github-read-connector.md) | GitHub read-only connector and directory import | P1 | M | todo | M09-01, M09-03, M03-01, M09-15 | 11 |
+| [M09-05](tickets/M09-core-integrations/M09-05-datadog-connection.md) | Datadog connection | P1 | S | todo | M09-01, M09-15 | 3 |
+| [M09-06](tickets/M09-core-integrations/M09-06-sentry-read-connector.md) | Sentry read-only connection | P1 | S | todo | M09-01, M09-15 | 2 |
+| [M09-07](tickets/M09-core-integrations/M09-07-elasticsearch-allowlist.md) | Elasticsearch and OpenSearch index allowlist | P1 | S | todo | M09-01, M09-15 | 1 |
 | [M09-08](tickets/M09-core-integrations/M09-08-generic-mcp-client.md) | Generic MCP client and write classification | P1 | M | todo | M02-12, M03-01, M02-14 | 2 |
-| [M09-09](tickets/M09-core-integrations/M09-09-kubernetes-connection.md) | Kubernetes connection, RBAC and namespaces | P1 | M | todo | M09-01, M02-03, M02-05 | 7 |
+| [M09-09](tickets/M09-core-integrations/M09-09-kubernetes-connection.md) | Kubernetes connection, RBAC and namespaces | P1 | M | todo | M09-01, M02-03, M02-05, M09-15 | 7 |
 | [M09-10](tickets/M09-core-integrations/M09-10-kubernetes-verb-allowlist.md) | Kubernetes read-only verb and resource allowlist | P1 | S | todo | M09-09 | 3 |
-| [M09-11](tickets/M09-core-integrations/M09-11-aws-read-connection.md) | AWS read connection (cross-account role) | P1 | M | todo | M09-01 | 4 |
+| [M09-11](tickets/M09-core-integrations/M09-11-aws-read-connection.md) | AWS read connection (cross-account role) | P1 | M | todo | M09-01, M09-15 | 4 |
 | [M09-12](tickets/M09-core-integrations/M09-12-cloudwatch-limits.md) | CloudWatch queries with region and log group limits | P1 | S | todo | M09-11 | 2 |
-| [M09-13](tickets/M09-core-integrations/M09-13-aws-write-gates.md) | AWS write and destructive gates | P1 | M | todo | M09-11, M03-02, M03-03, M03-04 | 4 |
+| [M09-13](tickets/M09-core-integrations/M09-13-aws-write-gates.md) | AWS write and destructive gates | P1 | M | todo | M09-11, M03-08 | 4 |
 | [M09-14](tickets/M09-core-integrations/M09-14-egress-and-sizing.md) | Connector egress and sizing rules | P1 | S | dropped | M09-01 | 0 |
 | [M09-15](tickets/M09-core-integrations/M09-15-vendor-api-mocks.md) | Vendor API mocks built from official API specs | P1 | M | todo | M02-03 | 0 |
 

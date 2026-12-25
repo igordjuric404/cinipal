@@ -30,17 +30,19 @@ version exists.
   bodies against the spec, returns responses that validate against the spec's response schemas, supports the
   documented pagination and rate-limit headers (429 with `Retry-After`), and serves scenario data that matches
   the demo world (same services, times, ids as the injected fault).
-- Write calls (ack, resolve, PR, comment) change mock state and are visible to later reads, so approval → action
-  → verify can be tested end to end.
+- Write calls (ack, resolve, PR, comment) change mock state and are visible to later reads. Exercise this with
+  direct HTTP requests so no adapter or approval flow is needed to verify the mock.
 - Real local stand-ins instead of mocks: Tempo and Mimir (Grafana images), OpenSearch and Elasticsearch
   containers, kind for Kubernetes, LocalStack for the AWS calls used (CloudWatch, EC2/ECS describe, STS).
-- Contract test per mock: every route used by a connector is in the spec; every mock response validates.
+- Contract test per mock: every implemented route and response conforms to the pinned spec. Use direct HTTP
+  smoke checks for the local stand-ins.
 - `make mocks-up` / `make mocks-down`.
 
 ## Acceptance criteria
 
-- [ ] Each vendor connector in M09 and M08 has its tests running against its mock or local stand-in.
-- [ ] Every mock response used by a connector validates against the vendor spec (contract test in `tests/`).
+- [ ] The mock suite passes with no application adapters installed. Direct HTTP tests exercise the mock
+  routes and the supported endpoints on the local stand-ins.
+- [ ] Every implemented mock route and its responses validate against the pinned vendor spec.
 - [ ] Mocks enforce auth and return the documented error shapes for bad or missing credentials.
 - [ ] A write through a mock (for example PagerDuty resolve) is visible to the next read.
 - [ ] Spec files are pinned with source and date; a doc page lists which behaviour is guessed where the spec is silent.
@@ -48,7 +50,9 @@ version exists.
 ## Tests
 
 - Contract tests (fast, no network): spec validation of mock responses.
-- Connector tests against `make mocks-up`.
+- Direct HTTP self-tests against `make mocks-up`: success, auth failures, pagination, rate limits and
+  write-then-read where supported. Downstream M08 and M09 adapter tickets own their tests against the mocks
+  or stand-ins; those tests are not prerequisites for completing M09-15.
 
 ## Requirements covered
 

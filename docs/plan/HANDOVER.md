@@ -31,8 +31,10 @@ Resolve AI and Traversal, **without enterprise features** (decision D0). The res
 ## 3. The loop, per ticket
 
 Pick the next ticket: run `python3 -I scripts/plan.py --write` and take the first entry of "Ready to start" in
-`TRACKER.md` (P0 before P1, then build order). Suggested start: **M13-08** (backend layer + Codex for verification), then M13-07 (Cursor, built against recorded streams until the key exists), then M01-01 and the rest
-of Phase 1, and **M09-15** (vendor mocks) before any M09 or M08 integration ticket.
+`TRACKER.md` (P0 before P1, then ticket ID). Follow the [build order in PLAN.md](PLAN.md#order-and-parallel-tracks):
+M01 schema and M06 redaction before legacy import, M01 queue and recovery, then M04 identity, M02 connections and
+M17 egress for the M05 Grafana path. M13-08 → M13-07 is a parallel track. Prove M03 on the demo before real
+writes; finish M09-15 before vendor adapters and M08 shadow verification before live paging.
 
 1. Set `status: in-progress` in the ticket file.
 2. **Write the implementation spec yourself.** Read the ticket, the requirement lines it cites (grep the REQ id in

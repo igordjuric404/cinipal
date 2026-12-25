@@ -39,9 +39,9 @@ Build order. All 64 requirements are P1. None are P0, so no ticket is marked P0.
 | M08-05 | Triage turn, outcomes and alert context | P1 | M | M08-04, M07, M10 | 5 | 5 |
 | M08-06 | Alert-thread replies, verdicts and corrections | P1 | M | M08-05, M05, M07 | 8 | 6 |
 | M08-07 | Duplicate fires and shared root-cause reuse | P1 | S | M08-06, M05 | 4 | 7 |
-| M08-08 | Paging adapters, on-call roster and digest | P1 | M | M01, M02, M03, M08-01 | 6 | 8 |
+| M08-08 | Paging adapters, on-call roster and digest | P1 | M | M01-04, M02-03, M03-03, M08-01, M09-15 | 6 | 8 |
 | M08-09 | Decision record and close-or-escalate gate | P1 | M | M08-05, M08-08 | 8 | 9 |
-| M08-10 | Shadow mode: Would close and Would escalate | P1 | S | M08-09 | 3 | 10 |
+| M08-10 | Shadow mode: Would close and Would escalate | P1 | S | M03-08, M08-09 | 3 | 10 |
 | M08-11 | Escalation criteria with revisions | P1 | S | M08-09, M01 | 2 | 11 |
 | M08-12 | Explainability: confidence and evidence trail | P1 | S | M08-09, M06, M07 | 3 | 12 |
 

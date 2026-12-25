@@ -5,7 +5,7 @@ epic: M04
 priority: P1
 status: todo
 size: M
-depends_on: [M04-08, M06-01]
+depends_on: [M04-08, M06-02, M01-02]
 reqs: [REQ-KNW-082, REQ-KNW-188, REQ-KNW-189, REQ-KNW-173, REQ-KNW-200]
 ---
 
@@ -29,11 +29,8 @@ statement for learned knowledge in the product and the contract.
   higher, M04-02). Writes require `knowledge.write` and the rights of M04-08. Org scoping on every query.
 - Route-table test: every route whose path starts with `/api/v1/knowledge` or `/knowledge` must declare a permission; the
   test fails if one does not.
-- Retention settings in `org_settings`: `telemetry_retention_days` (default 0 = delete raw evidence when the
-  investigation ends), `session_state_retention_days` (default 7), `learned_knowledge_retention` (`keep` | `expire_after_days`).
-- Retention job `control/jobs/retention.py` (runs on the M01 job queue): deletes raw tool outputs and evidence
-  excerpts past retention, keeps the summary, root cause, citations' metadata and the query text. Deletes
-  `/state/claude` session tool outputs for ended investigations past retention. Writes one audit event per run (M06).
+- Retention settings in `org_settings`: `session_state_retention_days` (default 7, for other session state), `learned_knowledge_retention` (`keep` | `expire_after_days`).
+- Retention job `control/jobs/retention.py` (runs on the M01 job queue): 24 hours after investigation close, delete raw evidence copies, including full tool outputs and excerpts in Postgres and agent volumes such as `/state/claude`. Keep redacted citation summaries, root cause and query metadata separately from 30-day audit and Action History records. Write one content-free audit event per run (M06).
 - Stored `events.jsonl` replaced in the web path by `investigation_events` with `payload_kind` (`summary` | `raw`);
   raw rows are the ones the retention job removes.
 - Retention statement: `docs/product/retention-statement.md` plus a visible line in Settings (M04-14) and in the
@@ -44,8 +41,8 @@ statement for learned knowledge in the product and the contract.
 - [ ] Every knowledge route returns 401 without a key or session and 403 for a caller without the permission (tests for each route).
 - [ ] A knowledge query from org A never returns org B's files (cross-org probe test).
 - [ ] The route-table test fails when a new `/api/v1/knowledge` route has no permission declared.
-- [ ] With `telemetry_retention_days = 0`, raw evidence rows for an ended investigation are removed by the next retention run; the summary and citation metadata remain.
-- [ ] Session tool outputs older than `session_state_retention_days` are removed; the session row stays.
+- [ ] A fake-clock test verifies that raw evidence copies in Postgres and the agent volume are purged at the 24-hour deadline after close, while active investigations, citation summaries and audit records are unaffected.
+- [ ] Other session state older than `session_state_retention_days` is removed; the session row stays.
 - [ ] A retention run writes one audit event with counts and no content.
 - [ ] A retention statement exists in `docs/product/retention-statement.md` and the Settings page shows it (text match test).
 - [ ] The statement names the learned-knowledge setting and the default.
@@ -74,9 +71,7 @@ statement for learned knowledge in the product and the contract.
   test, so M10 cannot ship an ungated route. Ask M10 to add the permission declaration when it adds each endpoint.
 - Cross-epic: REQ-KNW-173 and REQ-KNW-200 are also M20 (retention controls) and M06 (redaction before storage). The
   job and the statement here are the M4 minimum; M20 adds configurable policies and export.
-- Waits on decision D11 ([DECISIONS.md](../../DECISIONS.md)): Default `telemetry_retention_days = 0` deletes raw evidence as soon as an investigation ends. Does the
-  product owner want a longer default so the run view can reopen evidence (M04-11 needs it)? The run view needs raw
-  evidence to re-open a query; with 0 it would show summaries only.
+- D11 sets the raw evidence deadline at 24 hours after close; M04-11 shows the retained summaries and metadata after that.
 - Waits on decision D11 ([DECISIONS.md](../../DECISIONS.md)): The retention statement's wording and the default for learned knowledge are a product decision; this
   ticket drafts them for review.
 - Soft link: M10-01 (knowledge endpoints the gate covers; M10 must declare a permission on each route it adds); until then the route test covers no knowledge routes.

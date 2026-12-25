@@ -5,7 +5,7 @@ epic: M09
 priority: P1
 status: todo
 size: M
-depends_on: [M09-01, M09-03, M03-01]
+depends_on: [M09-01, M09-03, M03-01, M09-15]
 reqs: [REQ-DEP-130, REQ-DEP-210, REQ-DEP-211, REQ-DEP-212, REQ-DEP-220, REQ-INT-054, REQ-INT-055, REQ-INT-072, REQ-INT-101, REQ-INT-226, REQ-KNW-022]
 ---
 

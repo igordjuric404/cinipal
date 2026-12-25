@@ -5,7 +5,7 @@ epic: M03
 priority: P0
 status: todo
 size: M
-depends_on: [M03-01, M03-02]
+depends_on: [M03-01, M03-02, M02-03, M04-02, M04-06]
 reqs: [REQ-GOV-005, REQ-WF-068, REQ-GOV-278, REQ-ADM-015, REQ-DEP-182, REQ-DEP-183, REQ-DEP-203, REQ-ENG-089, REQ-GOV-043, REQ-GOV-044, REQ-GOV-257, REQ-WF-085]
 ---
 
@@ -22,13 +22,13 @@ Put one permission check in code at each of the three points where an action can
 
 ## Scope
 
-- New module `connector/app/policy.py` with `check(stage, tool, org_id, task_id, actor)` where `stage` is `request` | `approve` | `run`. It returns `allow`, `needs_approval`, or `deny` with a reason, using M03-02's `effective_permission`.
+- New module `connector/app/policy.py` with `check(stage, tool, org_id, task_id, actor)` where `stage` is `request` | `approve` | `run`. This is the only write decision authority. It returns `allow`, `needs_approval`, or `deny` with a reason, using M03-02's `effective_permission`, current M04 identity and roles, and current M02 connection and credential state. No cached approval or connection switch can override denial.
 - `request` stage (in `run_incident`, before `fix_proposed`): `blocked` means no proposal row, no `fix_proposed` event, no buttons, and the action is not in the agent's view (GOV-005). `needs_approval` creates the request (M03-05). `always_allow` is allowed only when the policy row says so and the tool kind is write (M03-11 handles the admin path).
 - `approve` stage (in `on_click`, after the bot check): re-run `check`. If the result is `blocked` or the approver lacks rights, record `fix_denied` or `approval_refused` and keep the request pending (GOV-051 in M03-11).
 - `run` stage (top of `execute`, before the HTTP call): re-run `check` from the stored permission and the current policy. A `blocked` result stops the run and records `action_blocked`.
 - Agent side: `agent/prompt-investigate.md` and `agent/schema-investigate.json` may still mention blocked actions, but the registry is the source of truth. Do not add a kind id to `connector/` or `agent/prompt-*.md` (see `tests/test_consistency.py`).
 - Every check result is logged as an event with `org_id`, tool, stage and reason.
-- Rule 2 of the target architecture: every tool call goes through one place. This ticket adds the check there; the single call site is M02's tool server once it exists.
+- The M02 tool server stays read-only. Proposal, approval and dispatch entry points call this same M03 policy function for writes.
 
 ## Acceptance criteria
 

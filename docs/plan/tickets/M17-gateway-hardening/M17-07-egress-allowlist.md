@@ -11,7 +11,7 @@ reqs: [REQ-INT-016]
 
 ## Goal
 
-Make the gateway's outbound HTTP client refuse any request to a domain that is not on the admin-set allowlist. The empty-list default follows REQ-INT-016 (allow all).
+Make the gateway's outbound HTTP client refuse destinations by default. D18 supersedes the empty-list behavior in REQ-INT-016.
 
 ## Current state
 
@@ -21,7 +21,7 @@ Make the gateway's outbound HTTP client refuse any request to a domain that is n
 
 ## Scope
 
-- Config key `domainAllowList` (list of host patterns) in a gateway env default. Empty list allows all domains (REQ-INT-016).
+- Config key `domainAllowList` holds host patterns. An empty or omitted list denies requests unless an admin explicitly enables the D18 allow-all flag.
 - One HTTP client wrapper `gateway/http.py` (or the M02 tool layer's client) that checks the host against the list before the socket opens. A host not matched is an error with a clear message, and an event is written.
 - Admin-set destinations: the list is written only by an admin through the M04 settings or the declarative file; agents cannot change it.
 - Matching: exact host, or `*.suffix` pattern. IP literals and private ranges are refused unless listed.
@@ -29,7 +29,7 @@ Make the gateway's outbound HTTP client refuse any request to a domain that is n
 ## Acceptance criteria
 
 - [ ] REQ-INT-016: with a non-empty list, a request to an unlisted domain is rejected before any socket is opened (unit test with a fake transport that records calls).
-- [ ] REQ-INT-016: with an empty list, the request goes through (unit test).
+- [ ] An empty or omitted list makes no transport call by default; the explicit admin allow-all flag opts in to the legacy behavior (unit tests).
 - [ ] IP literals and private ranges are refused unless listed (unit test).
 - [ ] Each refusal writes an event with the host (no URL query string, no token).
 
