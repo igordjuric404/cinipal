@@ -41,6 +41,7 @@ append-only row to `audit_events` (`app/audit.py`): identity fields and referenc
 | `app/flow.py` | The incident flow and the click handling. |
 | `app/agent.py` | `docker run` for one turn, stdout reader, time limit. |
 | `app/messages.py` | Pure text and block builders. No Slack calls. Easy to test. |
+| `app/outbound.py` | HTTP client for integration calls (`orders-sync`). Each call writes one `integration_call` row to `audit_events`. |
 | `app/eventlog.py` | JSON-lines event log with an index in memory. |
 | `app/kb.py` | Knowledge base: seeding the volume, front matter, "seen before" count, runbook and note writes. |
 | `app/runbook.py` | Feature B: the runbook draft turn, its buttons, the edit modal, saved drafts. |
