@@ -21,7 +21,13 @@ from typing import Any, Callable
 from slack_sdk import WebClient
 
 from connectors.demo import ensure_builtin_connections_for_store
-from tools.registry import ToolBlockedError, demo_connection_id, registry_for_store, seed_builtin_tools
+from tools.registry import (
+    ToolBlockedError,
+    ToolPermission,
+    demo_connection_id,
+    registry_for_store,
+    seed_builtin_tools,
+)
 
 from . import audit, budget, caps, causal, kb, limits, metering
 from . import messages as M
@@ -31,6 +37,7 @@ from .eventlog import EventLog
 from .feedback import FeedbackHandler
 from .issues import Issues
 from .outbound import OutboundClient
+from .policy import policy_store_for_store, seed_default_policies
 from .runbook import Runbooks
 from .store import DEFAULT_ORG_ID, InvalidSessionTransitionError
 from .store import action_history as store_action_history
@@ -116,6 +123,7 @@ class Flow:
         paging_adapter=None,
         clock: Callable[[], datetime] | None = None,
         tool_registry=None,
+        policy_store=None,
     ):
         self.client = client
         self.bot_user_id = bot_user_id
@@ -132,6 +140,9 @@ class Flow:
         if tool_registry is None:
             ensure_builtin_connections_for_store(self.store, org_id)
             seed_builtin_tools(self.tool_registry, org_id)
+        self.policy_store = policy_store or policy_store_for_store(self.store)
+        if policy_store is None:
+            seed_default_policies(self.policy_store, org_id, registry=self.tool_registry)
         self.lock = threading.Lock()
         self.seen_channels: set[str] = set()
         self.investigations: dict[tuple[str, str], str] = {}  # (channel id, thread_ts) -> investigation id
@@ -212,6 +223,7 @@ class Flow:
             "fix": fix,
             "plan": M.fix_plan(fix),
             "investigation_id": row["investigation_id"],
+            "frozen_permission": row.get("frozen_permission"),
         }
 
     def ensure_investigation(
@@ -1117,9 +1129,10 @@ class Flow:
             target_warning = rc_info.get("fix_target_mismatch")
             plan = M.fix_plan(fix)
             blocked_error = None
+            frozen_perm = None
             if plan["runnable"]:
                 try:
-                    self._request_action_for_plan(plan)
+                    frozen_perm = self._request_action_for_plan(plan)
                 except ToolBlockedError as e:
                     blocked_error = str(e)
             ts = None
@@ -1142,6 +1155,7 @@ class Flow:
                         self.proposals[proposal_id] = {
                             "state": prop_state, "channel": cid, "ts": ts or "", "fix": fix, "plan": plan,
                             "investigation_id": inv_id,
+                            "frozen_permission": frozen_perm.value if frozen_perm is not None else None,
                         }
                     store_proposals.create_proposal(
                         self.store,
@@ -1155,6 +1169,7 @@ class Flow:
                         params=plan["params"],
                         reason=str(fix.get("reason") or ""),
                         state=prop_state,
+                        frozen_permission=frozen_perm.value if frozen_perm is not None else None,
                     )
                     if late and ts:
                         self.update_quiet(
@@ -1304,13 +1319,22 @@ class Flow:
             self.update_quiet(cid, p["ts"], M.fix_proposal_message(p["fix"], pid, f"*{text}*"))
         self.events.add(cid, "proposals_ended", {"reset": reset, "pending_proposals": len(stale)})
 
-    def _request_action_for_plan(self, plan: dict):
-        """Check the registry permission for the demo write tool behind this fix plan."""
+    def _request_action_for_plan(self, plan: dict, *, task_id: str | None = None) -> ToolPermission:
+        """Check registry and policy effective permission for the demo write tool behind this fix plan."""
         connection_id = demo_connection_id(plan.get("service"))
         row = None
         if connection_id:
             row = self.tool_registry.find_by_name(self.org_id, connection_id, str(plan.get("action") or ""))
-        return self.tool_registry.request_action(row.id if row else None, org_id=self.org_id)
+        self.tool_registry.request_action(row.id if row else None, org_id=self.org_id)
+        perm = self.policy_store.effective_permission(
+            row if row is not None else str(plan.get("action") or ""),
+            task_id=task_id,
+            org_id=self.org_id,
+            registry=self.tool_registry,
+        )
+        if perm is ToolPermission.BLOCKED:
+            raise ToolBlockedError(row.id if row else plan.get("action"), self.org_id)
+        return perm
 
     def _ended_text(self, p: dict) -> str | None:
         """Call with self.lock held. The text when the proposal belongs to an ended judge

@@ -22,6 +22,7 @@ from .eventlog import EventLog
 from .flow import Flow
 from .judge import START_ACTION, JudgeButton
 from .messages import redact
+from .policy import policy_store_for_store, seed_default_policies
 from .sandbox import SandboxManager
 from .store import DEFAULT_ORG_ID, PostgresStore, database_url_from_env, migrate
 from .store import feedback as store_feedback
@@ -72,9 +73,12 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
     tool_registry = registry_for_store(store)
     ensure_builtin_connections_for_store(store, org_id)
     seed_builtin_tools(tool_registry, org_id)
+    policy_store = policy_store_for_store(store)
+    seed_default_policies(policy_store, org_id, registry=tool_registry)
     flow = Flow(
         app.client, auth["user_id"], auth.get("bot_id", ""), events,
-        store=store, org_id=org_id, actor_client=actor_client, tool_registry=tool_registry,
+        store=store, org_id=org_id, actor_client=actor_client,
+        tool_registry=tool_registry, policy_store=policy_store,
     )
     # Feature D2: the judge button in #incidents (connector/app/judge.py).
     # At every end of a judge incident, the fix buttons of its channel stop working; a failed
