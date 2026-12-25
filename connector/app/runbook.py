@@ -7,7 +7,7 @@ Approve, Edit, Discard. Only a click by a person writes to the knowledge base (k
 - Edit: a Slack modal with the draft; its submit saves the edited text.
 - Discard: save nothing.
 A draft is decided once. Clicks by bots, later clicks and unknown draft ids save nothing.
-Drafts are kept in a JSON file next to the event log, so they survive a restart.
+A draft is a row in the knowledge store and a `runbook` task (tasks.py), so it survives a restart.
 """
 
 import json
@@ -20,7 +20,7 @@ from datetime import datetime, timezone
 
 from slack_sdk.errors import SlackApiError
 
-from . import kb
+from . import kb, legacy_import
 from .messages import progress_from_line, redact
 from .store import DEFAULT_ORG_ID, MemoryStore
 from .store import knowledge
@@ -176,7 +176,17 @@ class DraftStore:
         self.org_id = org_id
         self.legacy_path = legacy_path
         self.lock = threading.RLock()
-        self.legacy_imported = self._import_legacy() if legacy_path else 0
+        self.imported: list[dict] = []  # drafts that came from the JSON file in this start
+        if legacy_path:
+            try:
+                legacy_import.cutover_legacy_drafts(self.store, org_id, legacy_path,
+                                                    persist_and_verify_fn=self._persist_legacy)
+            except Exception as e:  # incident response must still start; the next start tries again
+                print(f"runbook drafts: legacy import failed: {redact(e)}", flush=True)
+
+    @property
+    def legacy_imported(self) -> int:
+        return len(self.imported)
 
     def _path(self, draft_id: str) -> str:
         safe = re.sub(r"[^A-Za-z0-9._-]+", "-", str(draft_id or "")).strip(".-") or "unknown"
@@ -209,30 +219,14 @@ class DraftStore:
             created_by=d.get("created_by"),
         )
 
-    def _import_legacy(self) -> int:
-        """Import the pre-M10 JSON draft file once, keeping open drafts, then move it aside."""
-        path = self.legacy_path
-        if not path or not os.path.isfile(path):
-            return 0
-        try:
-            with open(path, encoding="utf-8") as f:
-                data = json.load(f)
-        except (OSError, ValueError) as e:
-            print(f"runbook drafts: could not read legacy {path}: {e}", flush=True)
-            return 0
-        drafts = [v for v in data.values() if isinstance(v, dict) and v.get("id")] if isinstance(data, dict) else []
-        imported = 0
+    def _persist_legacy(self, _store, _org_id: str, prepared) -> tuple[int, int]:
+        """Store the redacted open drafts of the old JSON file. Returns (new, readable now)."""
         with self.lock:
-            for d in drafts:
+            for d in prepared.items:
                 if self.get(d["id"]) is None:
                     self._write_row(d)
-                    imported += 1
-        if isinstance(data, dict):
-            try:
-                os.replace(path, f"{path}.imported")
-            except OSError as e:
-                print(f"runbook drafts: legacy import done, but {path} could not be moved aside: {e}", flush=True)
-        return imported
+                    self.imported.append(d)
+            return len(self.imported), sum(self.get(d["id"]) is not None for d in prepared.items)
 
     @property
     def drafts(self) -> dict[str, dict]:
@@ -286,6 +280,9 @@ class Runbooks:
         self.store = DraftStore(flow.store, flow.org_id, legacy_path=legacy_path)
         print(f"runbook drafts: {len(self.store.drafts)} loaded "
               f"({self.store.legacy_imported} imported from the legacy file)", flush=True)
+        for d in self.store.imported:
+            flow.tasks.start_runbook(d.get("channel") or "", d["id"], state="standby",
+                                     session_id=d.get("session_id"))
 
     # ---------- the runbook turn ----------
 
@@ -316,15 +313,26 @@ class Runbooks:
                         break
         return facts
 
-    def draft(self, cid: str, fix: dict, approver: str) -> None:
+    def draft(self, cid: str, fix: dict, approver: str, *, draft_key: str = "",
+              workflow_id: str | None = None) -> None:
         """Run the runbook turn and post the draft. Runs in the thread of the click, after the
-        verify turn. Never logs an `error` event: a failed draft is `runbook_failed`."""
+        verify turn. Never logs an `error` event: a failed draft is `runbook_failed`.
+
+        The same `draft_key` always names the same draft, so a run after a crash finds the
+        draft that the first run wrote."""
+        draft_id = "rb-" + (uuid.uuid5(uuid.NAMESPACE_OID, draft_key) if draft_key else uuid.uuid4()).hex[:12]
         try:
-            self._draft(cid, fix, approver)
+            self.flow.tasks.start_runbook(cid, draft_id, workflow_id)
+            d = self.store.get(draft_id) or self._write_draft(cid, fix, approver, draft_id)
+            if d and d["state"] == "open":
+                self._post_draft(d)
+                self.flow.tasks.move_runbook(draft_id, "standby")
         except Exception as e:
+            self.flow.tasks.move_runbook(draft_id, "failed", error=str(e))
             self.flow.events.add(cid, "runbook_failed", {"error": f"the runbook step crashed: {redact(e)}"[:500]})
 
-    def _draft(self, cid: str, fix: dict, approver: str) -> None:
+    def _write_draft(self, cid: str, fix: dict, approver: str, draft_id: str) -> dict | None:
+        """Run the turn and save its draft. None (after a message) when there is no draft."""
         flow = self.flow
         name = flow.channel_name(cid) or cid
         facts = self.incident_facts(cid)
@@ -354,14 +362,13 @@ class Runbooks:
                 state["last"] = time.time()
                 flow.update_quiet(cid, state["ts"], status_message(f"Writing the runbook draft. {text}"))
 
-        # Start the turn first (the channel queue), then show the status line.
-        future = flow.submit_agent(cid, "runbook", make_input, on_line, timeout=RUNBOOK_TIMEOUT)
+        # The status line comes first: inside a task the turn runs before submit_agent returns.
         flow.events.add(cid, "runbook_turn_queued", {"runbook_id": rid, "runbook_exists": exists, "cited": cited})
         try:
             state["ts"] = flow.post(cid, status_message("Writing a runbook draft from this incident..."))
         except Exception as e:
             print(f"runbook status post failed: {redact(e)}", flush=True)
-        res = future.result()
+        res = flow.submit_agent(cid, "runbook", make_input, on_line, timeout=RUNBOOK_TIMEOUT).result()
 
         problem = None
         out = res.get("result") or {}
@@ -373,6 +380,7 @@ class Runbooks:
         elif not text.strip():
             problem = "the agent gave an empty draft"
         if problem:
+            flow.tasks.move_runbook(draft_id, "failed", error=problem)
             flow.events.add(cid, "runbook_failed", {"error": redact(problem)[:1000]})
             msg = status_message(f"No runbook draft: {escape(redact(problem))}. Nothing was saved.")
             if state["ts"]:
@@ -382,7 +390,7 @@ class Runbooks:
                     flow.post(cid, msg)
                 except Exception as e:
                     print(f"runbook failure post failed: {redact(e)}", flush=True)
-            return
+            return None
 
         if rid:  # an update of the runbook the agent read in this turn
             final_id, kind, base = rid, "update", state["base"]
@@ -393,11 +401,12 @@ class Runbooks:
         result, rec, approved = facts["result"], facts["recovery"], facts["approved"]
         rc = result.get("root_cause") or {}
         d = {
-            "id": "rb-" + uuid.uuid4().hex[:12],
+            "id": draft_id,
             "channel": cid, "channel_name": name, "message_ts": state["ts"], "state": "open",
             "runbook_id": final_id, "kind": kind, "base_sha": base,
             "what_changed": redact(str(out.get("what_changed") or "")).strip()[:600],
             "text": text, "cut": cut, "created_at": now_iso(), "session_id": res.get("session_id"),
+            "cited_runbook_id": cited, "agent_runbook_id": out.get("runbook_id"), "agent_kind": out.get("kind"),
             "incident": {
                 "summary": rc.get("summary"), "component": rc.get("component"), "trigger": rc.get("trigger_component"),
                 "fix_action": fix.get("action"), "fix_target": fix.get("target"), "fix_approved_by": approver,
@@ -405,17 +414,21 @@ class Runbooks:
             },
         }
         self.store.put(d)
+        return d
+
+    def _post_draft(self, d: dict) -> None:
+        flow, cid = self.flow, d["channel"]
         msg = draft_message(d)
-        if state["ts"]:
-            flow.update(cid, state["ts"], msg)
+        if d["message_ts"]:
+            flow.update(cid, d["message_ts"], msg)
         else:
             ts = flow.post(cid, msg)
             d = self.store.update(d["id"], message_ts=ts) or d
         flow.events.add(cid, "runbook_drafted", {
-            "draft_id": d["id"], "runbook_id": final_id, "kind": d["kind"], "message_ts": d["message_ts"],
-            "base_sha": base, "cited_runbook_id": cited,
-            "chars": len(text), "cut": cut, "agent_runbook_id": out.get("runbook_id"),
-            "agent_kind": out.get("kind"), "what_changed": d["what_changed"], "session_id": res.get("session_id"),
+            "draft_id": d["id"], "runbook_id": d["runbook_id"], "kind": d["kind"], "message_ts": d["message_ts"],
+            "base_sha": d["base_sha"], "cited_runbook_id": d["cited_runbook_id"],
+            "chars": len(d["text"]), "cut": d["cut"], "agent_runbook_id": d["agent_runbook_id"],
+            "agent_kind": d["agent_kind"], "what_changed": d["what_changed"], "session_id": d["session_id"],
         })
 
     # ---------- clicks ----------
@@ -519,6 +532,7 @@ class Runbooks:
 
     def save(self, d: dict, user: dict, user_id: str, text: str, edited: bool, source: str) -> None:
         flow, cid = self.flow, d["channel"]
+        flow.tasks.move_runbook(d["id"], "running")
         now = datetime.now(timezone.utc)
         at = now.strftime("%Y-%m-%dT%H:%M:%SZ")
         name = clean_name((user.get("profile") or {}).get("real_name") or user.get("real_name") or user.get("name")) or user_id
@@ -534,6 +548,7 @@ class Runbooks:
             return self.stale(d, user_id, edited, source)
         except Exception as e:
             self.store.update(d["id"], state="open")
+            flow.tasks.move_runbook(d["id"], "standby")
             flow.events.add(cid, "runbook_save_failed", {"draft_id": d["id"], "error": redact(e)[:500]})
             try:
                 flow.post(cid, status_message(f"I could not save the runbook: {escape(redact(e)[:300])}. "
@@ -552,6 +567,7 @@ class Runbooks:
             note_error = redact(e)[:300]
         self.store.update(d["id"], state="saved", saved_by=user_id, saved_at=at, edited=edited,
                           path=saved["path"], history=saved["history"], note=note)
+        flow.tasks.move_runbook(d["id"], "done", outcome="saved")
         flow.events.add(cid, "runbook_saved", {
             "draft_id": d["id"], "user_id": user_id, "source": source, "edited": edited, "path": saved["path"],
             "history": saved["history"], "note": note, "note_error": note_error, "approved_at": at})
@@ -571,6 +587,7 @@ class Runbooks:
         is closed (no buttons), and the channel is told to ask for a new draft."""
         flow, cid = self.flow, d["channel"]
         self.store.update(d["id"], state="stale", decided_by=user_id, decided_at=now_iso())
+        flow.tasks.move_runbook(d["id"], "done", outcome="stale")
         flow.events.add(cid, "runbook_stale", {
             "draft_id": d["id"], "user_id": user_id, "source": source, "edited": edited,
             "runbook_id": d["runbook_id"], "base_sha": d.get("base_sha"),
@@ -581,6 +598,12 @@ class Runbooks:
             flow.post(cid, (STALE_TEXT, [_section("runbook_stale", f":warning: {STALE_TEXT}")]))
         except Exception as e:
             print(f"runbook stale post failed: {redact(e)}", flush=True)
+
+    def save_interrupted(self, d: dict) -> None:
+        """A restart hit while the runbook was being saved: a person has to look, nothing is saved again."""
+        path = kb.runbook_rel(d["runbook_id"])
+        self.flow.fail(d["channel"], f"A restart interrupted the save of `{path}`. Check whether it was saved.",
+                       "reconcile_required")
 
     def submit_failed(self, d: dict, user_id: str, why: str) -> None:
         """A submitted edit that cannot be saved is said in the channel, never dropped."""
@@ -598,6 +621,7 @@ class Runbooks:
     def discard(self, d: dict, user_id: str, source: str) -> None:
         flow, cid = self.flow, d["channel"]
         self.store.update(d["id"], decided_by=user_id, decided_at=now_iso())
+        flow.tasks.move_runbook(d["id"], "done", outcome="discarded")
         flow.events.add(cid, "runbook_discarded", {"draft_id": d["id"], "user_id": user_id, "source": source})
         if d.get("message_ts"):
             flow.update_quiet(cid, d["message_ts"],
