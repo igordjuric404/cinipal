@@ -1,0 +1,50 @@
+{
+  "id": "stale-price-import",
+  "source": "synthetic-demo",
+  "alert": {
+    "rule_name": "StalePrices",
+    "labels": {
+      "service": "orders-sync",
+      "component": "price-cache"
+    },
+    "fired_at": "2026-12-25T12:00:00Z"
+  },
+  "window": {
+    "start": "2026-12-25T11:55:00Z",
+    "end": "2026-12-25T12:15:00Z"
+  },
+  "reference": {
+    "root_cause": {
+      "component": "price-cache",
+      "trigger": "price-import",
+      "summary": "Stale price cache after failed price-import batch."
+    },
+    "chain": [
+      {
+        "claim": "StalePrices alert fired for orders-sync.",
+        "evidence_ref": "grafana://alerts/StalePrices"
+      },
+      {
+        "claim": "Stale price cache after failed price-import batch.",
+        "evidence_ref": "loki://orders-sync/component=price-cache"
+      }
+    ]
+  },
+  "fix": {
+    "action": "rebuild_price_cache",
+    "params": {}
+  },
+  "record_ref": "kb/incidents/stale-price-import.md",
+  "reviewers": [
+    {
+      "name": "Igor Djuric",
+      "role": "staff-sre"
+    },
+    {
+      "name": "Cinipal Eval Lead",
+      "role": "domain-reviewer"
+    }
+  ],
+  "status": "approved",
+  "redaction_checked": true
+}

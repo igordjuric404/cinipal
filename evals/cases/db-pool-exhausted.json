@@ -1,0 +1,52 @@
+{
+  "id": "db-pool-exhausted",
+  "source": "synthetic-demo",
+  "alert": {
+    "rule_name": "OrdersSyncErrors",
+    "labels": {
+      "service": "orders-sync",
+      "component": "database"
+    },
+    "fired_at": "2026-12-25T12:00:00Z"
+  },
+  "window": {
+    "start": "2026-12-25T11:55:00Z",
+    "end": "2026-12-25T12:15:00Z"
+  },
+  "reference": {
+    "root_cause": {
+      "component": "database",
+      "trigger": null,
+      "summary": "Database worker connection pool exhausted under orders-sync load."
+    },
+    "chain": [
+      {
+        "claim": "OrdersSyncErrors alert fired for orders-sync.",
+        "evidence_ref": "grafana://alerts/OrdersSyncErrors"
+      },
+      {
+        "claim": "Database worker connection pool exhausted under orders-sync load.",
+        "evidence_ref": "loki://orders-sync/component=database"
+      }
+    ]
+  },
+  "fix": {
+    "action": "restart_worker_pool",
+    "params": {
+      "pool": "orders-writer-42"
+    }
+  },
+  "record_ref": "kb/incidents/db-pool-exhausted.md",
+  "reviewers": [
+    {
+      "name": "Igor Djuric",
+      "role": "staff-sre"
+    },
+    {
+      "name": "Cinipal Eval Lead",
+      "role": "domain-reviewer"
+    }
+  ],
+  "status": "approved",
+  "redaction_checked": true
+}

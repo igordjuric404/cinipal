@@ -1,0 +1,52 @@
+{
+  "id": "supplier-rate-limit",
+  "source": "synthetic-demo",
+  "alert": {
+    "rule_name": "StalePrices",
+    "labels": {
+      "service": "orders-sync",
+      "component": "supplier-sync"
+    },
+    "fired_at": "2026-12-25T12:00:00Z"
+  },
+  "window": {
+    "start": "2026-12-25T11:55:00Z",
+    "end": "2026-12-25T12:15:00Z"
+  },
+  "reference": {
+    "root_cause": {
+      "component": "supplier-sync",
+      "trigger": null,
+      "summary": "Upstream supplier API rate-limiting supplier-sync requests."
+    },
+    "chain": [
+      {
+        "claim": "StalePrices alert fired for orders-sync.",
+        "evidence_ref": "grafana://alerts/StalePrices"
+      },
+      {
+        "claim": "Upstream supplier API rate-limiting supplier-sync requests.",
+        "evidence_ref": "loki://orders-sync/component=supplier-sync"
+      }
+    ]
+  },
+  "fix": {
+    "action": "lower_sync_rate",
+    "params": {
+      "supplier": "nordwind-feeds-42"
+    }
+  },
+  "record_ref": "kb/incidents/supplier-rate-limit.md",
+  "reviewers": [
+    {
+      "name": "Igor Djuric",
+      "role": "staff-sre"
+    },
+    {
+      "name": "Cinipal Eval Lead",
+      "role": "domain-reviewer"
+    }
+  ],
+  "status": "approved",
+  "redaction_checked": true
+}

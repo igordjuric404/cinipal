@@ -1,0 +1,52 @@
+{
+  "id": "queue-consumer-stuck",
+  "source": "synthetic-demo",
+  "alert": {
+    "rule_name": "OrderQueueBacklog",
+    "labels": {
+      "service": "orders-sync",
+      "component": "order-queue"
+    },
+    "fired_at": "2026-12-25T12:00:00Z"
+  },
+  "window": {
+    "start": "2026-12-25T11:55:00Z",
+    "end": "2026-12-25T12:15:00Z"
+  },
+  "reference": {
+    "root_cause": {
+      "component": "order-queue",
+      "trigger": null,
+      "summary": "Stuck order-queue consumer causing growing backlog."
+    },
+    "chain": [
+      {
+        "claim": "OrderQueueBacklog alert fired for orders-sync.",
+        "evidence_ref": "grafana://alerts/OrderQueueBacklog"
+      },
+      {
+        "claim": "Stuck order-queue consumer causing growing backlog.",
+        "evidence_ref": "loki://orders-sync/component=order-queue"
+      }
+    ]
+  },
+  "fix": {
+    "action": "restart_consumer",
+    "params": {
+      "consumer": "orders-consumer-42"
+    }
+  },
+  "record_ref": "kb/incidents/queue-consumer-stuck.md",
+  "reviewers": [
+    {
+      "name": "Igor Djuric",
+      "role": "staff-sre"
+    },
+    {
+      "name": "Cinipal Eval Lead",
+      "role": "domain-reviewer"
+    }
+  ],
+  "status": "approved",
+  "redaction_checked": true
+}

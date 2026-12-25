@@ -1,0 +1,119 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://cinipal.local/schemas/eval-case.schema.json",
+  "title": "Cinipal Eval Case",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "source",
+    "alert",
+    "window",
+    "reference",
+    "fix",
+    "record_ref",
+    "reviewers",
+    "status",
+    "redaction_checked"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[a-z0-9][a-z0-9_-]*$"
+    },
+    "source": {
+      "type": "string",
+      "enum": ["synthetic-demo", "production-incident"]
+    },
+    "alert": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rule_name", "labels", "fired_at"],
+      "properties": {
+        "rule_name": { "type": "string", "minLength": 1 },
+        "labels": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        },
+        "fired_at": { "type": "string", "minLength": 1 }
+      }
+    },
+    "window": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["start", "end"],
+      "properties": {
+        "start": { "type": "string", "minLength": 1 },
+        "end": { "type": "string", "minLength": 1 }
+      }
+    },
+    "reference": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["root_cause", "chain"],
+      "properties": {
+        "root_cause": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["component", "trigger", "summary"],
+          "properties": {
+            "component": { "type": "string", "minLength": 1 },
+            "trigger": { "type": ["string", "null"] },
+            "summary": { "type": "string", "minLength": 1 }
+          }
+        },
+        "chain": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["claim", "evidence_ref"],
+            "properties": {
+              "claim": { "type": "string", "minLength": 1 },
+              "evidence_ref": { "type": "string", "minLength": 1 }
+            }
+          }
+        }
+      }
+    },
+    "fix": {
+      "oneOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["action", "params"],
+          "properties": {
+            "action": { "type": "string", "minLength": 1 },
+            "params": { "type": "object" }
+          }
+        }
+      ]
+    },
+    "record_ref": {
+      "type": "string",
+      "minLength": 1
+    },
+    "reviewers": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "role"],
+        "properties": {
+          "name": { "type": "string", "minLength": 1 },
+          "role": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "status": {
+      "type": "string",
+      "enum": ["draft", "approved"]
+    },
+    "redaction_checked": {
+      "type": "boolean"
+    }
+  }
+}
