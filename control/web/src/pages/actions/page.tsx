@@ -16,8 +16,12 @@ function ActionsPage() {
     if (tab === "policies") {
       next.delete("tab");
       next.delete("action");
+      next.delete("integration");
       next.delete("connection");
       next.delete("status");
+      next.delete("requester");
+      next.delete("start");
+      next.delete("end");
     } else {
       next.set("tab", tab);
     }

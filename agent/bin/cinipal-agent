@@ -6,9 +6,12 @@
 set -uo pipefail
 
 APP=/opt/cinipal
+CODEX_MODEL="gpt-6-luna"
+backend="${AGENT_BACKEND:-claude}"
 turn="${1:-}"
 done_printed=0
 stream="$(mktemp)"
+codex_out="$(mktemp)"
 
 fail() {
   if [ "$done_printed" = 0 ]; then
@@ -25,7 +28,7 @@ on_exit() {
     done_printed=1
     jq -cn --arg e "entry script stopped (exit $rc)" '{type: "cinipal_result", ok: false, error: $e}'
   fi
-  rm -f "$stream"
+  rm -f "$stream" "$codex_out"
 }
 trap on_exit EXIT
 
@@ -33,7 +36,8 @@ case "$turn" in
   investigate|verify) limit=300 ;;
   ask) limit=150 ;;  # a person waits in the channel
   runbook) limit=200 ;;  # the draft after "Recovered" (feature B)
-  *) fail "turn must be investigate, verify, ask or runbook" ;;
+  review) limit=120 ;;  # post-incident self-assessment (M13-05)
+  *) fail "turn must be investigate, verify, ask, runbook or review" ;;
 esac
 
 input="$(cat)"
@@ -63,11 +67,12 @@ finish() {
     fail "claude gave no structured_output"
   fi
 
-  out="$(printf '%s' "$res" | jq -c --arg turn "$turn" --arg sid "$sid" --arg init_model "$init_model" \
+  out="$(printf '%s' "$res" | jq -c --arg turn "$turn" --arg sid "$sid" --arg init_model "$init_model" --arg backend "$backend" \
     '{
       type: "cinipal_result",
       ok: true,
       turn: $turn,
+      backend: $backend,
       session_id: $sid,
       auth: "subscription",
       usage: {
@@ -87,6 +92,35 @@ finish() {
   exit 0
 }
 
+finish_codex() {
+  local sid out
+  [ -s "$codex_out" ] || fail "codex produced no structured output"
+  jq -e 'type == "object"' "$codex_out" >/dev/null 2>&1 || fail "codex output is not a JSON object"
+  sid="$(jq -rR 'fromjson? | .thread_id // empty' "$stream" | head -n 1)"
+  out="$(jq -c --arg turn "$turn" --arg sid "$sid" --arg model "$CODEX_MODEL" \
+    '{
+      type: "cinipal_result",
+      ok: true,
+      turn: $turn,
+      backend: "codex",
+      session_id: $sid,
+      auth: "subscription",
+      usage: {
+        input_tokens: 0,
+        output_tokens: 0,
+        cache_read_input_tokens: 0,
+        cache_creation_input_tokens: 0
+      },
+      duration_ms: null,
+      num_turns: 1,
+      model: $model,
+      result: .
+    }' "$codex_out")" || fail "could not build the codex result line"
+  done_printed=1
+  printf '%s\n' "$out"
+  exit 0
+}
+
 # Replay mode: print the recorded lines with short pauses. Never call claude.
 if [ "${AGENT_MODE:-real}" = "replay" ]; then
   fixture="$APP/fixtures/replay-$turn.jsonl"
@@ -99,74 +133,178 @@ if [ "${AGENT_MODE:-real}" = "replay" ]; then
   finish
 fi
 
-# Real mode: subscription token only. No API key, never --bare.
-unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_USE_FOUNDRY
-export CLAUDE_CONFIG_DIR=/state/claude
-# Not set: CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1. Claude Code 2.1.332 then refuses to start
-# without bubblewrap ("bubblewrap is required for subprocess env scrubbing"), and this image
-# has none. The deny rules below and the connector's redaction keep the token out of Slack.
-mkdir -p "$CLAUDE_CONFIG_DIR" || fail "cannot create $CLAUDE_CONFIG_DIR"
-[ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] || fail "CLAUDE_CODE_OAUTH_TOKEN is not set"
-
-uuid_re='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
-if [ "$turn" = investigate ]; then
-  sid="$(cat /proc/sys/kernel/random/uuid)"
-  session_args=(--session-id "$sid")
-else
-  sid="$(printf '%s' "$input" | jq -r '.session_id // empty')"
-  [[ "$sid" =~ $uuid_re ]] || fail "$turn input has no valid session_id"
-  session_args=(--resume "$sid")
-fi
-
-prompt="$(cat "$APP/prompt-$turn.md")"
-if [ "$turn" = ask ]; then
-  # The question as plain text too, not only inside the JSON (no escaping).
-  question="$(printf '%s' "$input" | jq -r '.question // empty')"
-  [ -n "$question" ] || fail "ask input has no question"
-  prompt="$prompt
+build_prompt() {
+  local prompt question
+  prompt="$(cat "$APP/prompt-$turn.md")"
+  if [ "$turn" = ask ]; then
+    # The question as plain text too, not only inside the JSON (no escaping).
+    question="$(printf '%s' "$input" | jq -r '.question // empty')"
+    [ -n "$question" ] || fail "ask input has no question"
+    prompt="$prompt
 
 ## Question
 
 $question
 "
-fi
-prompt="$prompt
+  fi
+  prompt="$prompt
 ## Input
 
 $(printf '%s' "$input" | jq .)"
+  printf '%s' "$prompt"
+}
 
-# Token safety: channel text reaches the ask turn, and this process env holds the Claude token.
-# Deny rules win over allow rules and over the built-in read-only commands (cat, sed, find ...).
-# Syntax (Claude Code permissions docs): `//path` is an absolute path (gitignore rules); a
-# Read deny also covers Grep, Glob and the file commands Claude Code knows in Bash (cat, head,
-# tail, sed); a Bash rule matches each part of a compound command; `cmd *` also matches the
-# bare `cmd`. Not denied: /kb, the helpers, and /state/claude/projects/ (Claude Code keeps
-# its session files and long tool outputs there and may read them back).
-deny=(
-  "Read(//proc/**)"
-  "Read(//state/claude/*.json)" "Read(//state/claude/.*)" "Read(//state/claude/backups/**)"
-  "Read(//state/claude/shell-snapshots/**)" "Read(//state/claude/session-env/**)" "Read(//state/claude/debug/**)"
-  "Bash(env *)" "Bash(printenv *)" "Bash(set)" "Bash(export *)" "Bash(declare *)" "Bash(typeset *)"
-  "Bash(*/proc/*)" "Bash(*/proc)" "Bash(*OAUTH*)" "Bash(*ENVIRON*)" "Bash(*\$ENV*)" "Bash(jq *env*)"
-  "Bash(xxd *)" "Bash(base64 *)" "Bash(od *)" "Bash(hexdump *)" "Bash(strings *)"
-  "Bash(python*)" "Bash(perl*)" "Bash(curl *)" "Bash(wget *)"
-)
+run_claude() {
+  # Real mode: subscription token only. No API key, never --bare.
+  unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_USE_FOUNDRY
+  export CLAUDE_CONFIG_DIR=/state/claude
+  # Not set: CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1. Claude Code 2.1.332 then refuses to start
+  # without bubblewrap ("bubblewrap is required for subprocess env scrubbing"), and this image
+  # has none. The deny rules below and the connector's redaction keep the token out of Slack.
+  mkdir -p "$CLAUDE_CONFIG_DIR" || fail "cannot create $CLAUDE_CONFIG_DIR"
+  [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] || fail "CLAUDE_CODE_OAUTH_TOKEN is not set"
 
-args=(
-  -p
-  --output-format stream-json --verbose
-  --model "${AGENT_MODEL:-sonnet}"
-  --permission-mode dontAsk
-  --tools "Bash,Read,Grep,Glob"
-  --allowedTools "Bash(cinipal-logs *)" "Bash(cinipal-metrics *)" "Read(//kb/**)"
-  --disallowedTools "${deny[@]}"
-  --json-schema "$(cat "$APP/schema-$turn.json")"
-  "${session_args[@]}"
-)
+  local uuid_re sid prompt rc
+  uuid_re='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+  local session_args=()
+  if [ "$turn" = investigate ]; then
+    sid="$(cat /proc/sys/kernel/random/uuid)"
+    session_args=(--session-id "$sid")
+  else
+    sid="$(printf '%s' "$input" | jq -r '.session_id // empty')"
+    [[ "$sid" =~ $uuid_re ]] || fail "$turn input has no valid session_id"
+    session_args=(--resume "$sid")
+  fi
 
-# The working folder is /kb, so Read, Grep and Glob there need no approval.
-cd /kb || fail "cannot enter /kb"
-printf '%s' "$prompt" | timeout "$limit" claude "${args[@]}" | tee -a "$stream"
-rc=${PIPESTATUS[1]}
-[ "$rc" = 124 ] && fail "claude timed out after $limit seconds"
-finish
+  prompt="$(build_prompt)"
+
+  # Token safety: channel text reaches the ask turn, and this process env holds the Claude token.
+  # Deny rules win over allow rules and over the built-in read-only commands (cat, sed, find ...).
+  local deny=(
+    "Read(//proc/**)"
+    "Read(//state/claude/*.json)" "Read(//state/claude/.*)" "Read(//state/claude/backups/**)"
+    "Read(//state/claude/shell-snapshots/**)" "Read(//state/claude/session-env/**)" "Read(//state/claude/debug/**)"
+    "Bash(env *)" "Bash(printenv *)" "Bash(set)" "Bash(export *)" "Bash(declare *)" "Bash(typeset *)"
+    "Bash(*/proc/*)" "Bash(*/proc)" "Bash(*OAUTH*)" "Bash(*ENVIRON*)" "Bash(*\$ENV*)" "Bash(jq *env*)"
+    "Bash(xxd *)" "Bash(base64 *)" "Bash(od *)" "Bash(hexdump *)" "Bash(strings *)"
+    "Bash(python*)" "Bash(perl*)" "Bash(curl *)" "Bash(wget *)"
+  )
+
+  local args=(
+    -p
+    --output-format stream-json --verbose
+    --model "${AGENT_MODEL:-sonnet}"
+    --permission-mode dontAsk
+    --tools "Bash,Read,Grep,Glob"
+    --allowedTools "Bash(cinipal-logs *)" "Bash(cinipal-metrics *)" "Read(//kb/**)"
+    --disallowedTools "${deny[@]}"
+    --json-schema "$(cat "$APP/schema-$turn.json")"
+    "${session_args[@]}"
+  )
+
+  # The working folder is /kb, so Read, Grep and Glob there need no approval.
+  cd /kb || fail "cannot enter /kb"
+  printf '%s' "$prompt" | timeout "$limit" claude "${args[@]}" | tee -a "$stream"
+  rc=${PIPESTATUS[1]}
+  [ "$rc" = 124 ] && fail "claude timed out after $limit seconds"
+  finish
+}
+
+run_codex() {
+  local prompt rc
+  if [ -n "${AGENT_MODEL:-}" ] && [ "${AGENT_MODEL}" != "$CODEX_MODEL" ]; then
+    printf '{"type":"system","subtype":"notice","message":"AGENT_MODEL=%s ignored for codex; using %s"}\n' \
+      "${AGENT_MODEL}" "$CODEX_MODEL" >&2
+  fi
+  prompt="$(build_prompt)"
+  cd /kb || fail "cannot enter /kb"
+  printf '%s' "$prompt" | timeout "$limit" codex exec \
+    -m "$CODEX_MODEL" \
+    --json \
+    --ephemeral \
+    --skip-git-repo-check \
+    -s read-only \
+    -C /kb \
+    --output-schema "$APP/schema-$turn.json" \
+    -o "$codex_out" | tee -a "$stream"
+  rc=${PIPESTATUS[1]}
+  [ "$rc" = 124 ] && fail "codex timed out after $limit seconds"
+  [ "$rc" = 0 ] || fail "codex exited with code $rc"
+  finish_codex
+}
+
+run_cursor() {
+  [ -n "${CURSOR_API_KEY:-}" ] || fail "CURSOR_API_KEY is not set"
+
+  local model="${AGENT_MODEL:-composer-1}"
+  local sid=""
+  local session_args=()
+  if [ "$turn" != investigate ]; then
+    sid="$(printf '%s' "$input" | jq -r '.session_id // empty')"
+    [ -n "$sid" ] || fail "$turn input has no session_id"
+    session_args=(--resume "$sid")
+  fi
+
+  local prompt schema_text rc validated vrc repair_stream repair_prompt repair_sid
+  schema_text="$(cat "$APP/schema-$turn.json")"
+  prompt="$(build_prompt)
+
+## Output JSON Schema
+
+Respond with a single JSON object matching this exact JSON Schema as the final content of your message:
+
+\`\`\`json
+$schema_text
+\`\`\`"
+
+  local args=(
+    -p
+    --output-format stream-json
+    --model "$model"
+    --workspace /kb
+    "${session_args[@]}"
+  )
+
+  cd /kb || fail "cannot enter /kb"
+  printf '%s' "$prompt" | timeout "$limit" cursor-agent "${args[@]}" | tee -a "$stream"
+  rc=${PIPESTATUS[1]}
+  [ "$rc" = 124 ] && fail "cursor-agent timed out after $limit seconds"
+
+  validated="$(cinipal-cursor-validate --stream "$stream" --schema "$APP/schema-$turn.json" --turn "$turn" --model "$model" --session-id "$sid")"
+  vrc=$?
+  if [ "$vrc" = 0 ]; then
+    done_printed=1
+    printf '%s\n' "$validated"
+    exit 0
+  fi
+
+  # One schema-repair attempt by resuming the same Cursor chat with the validation error.
+  repair_sid="$(printf '%s' "$validated" | jq -r '.session_id // empty')"
+  [ -n "$repair_sid" ] || repair_sid="$sid"
+  if [ "$vrc" = 1 ] && [ -n "$repair_sid" ]; then
+    local err_text
+    err_text="$(printf '%s' "$validated" | jq -r '.error // "invalid JSON"')"
+    repair_prompt="Your previous output did not satisfy the required JSON Schema ($err_text). Return ONLY a valid JSON object matching the schema."
+    repair_stream="$(mktemp)"
+    printf '%s' "$repair_prompt" | timeout 90 cursor-agent -p --output-format stream-json --model "$model" --workspace /kb --resume "$repair_sid" | tee -a "$repair_stream"
+    validated="$(cinipal-cursor-validate --stream "$repair_stream" --schema "$APP/schema-$turn.json" --turn "$turn" --model "$model" --session-id "$repair_sid")"
+    vrc=$?
+    rm -f "$repair_stream"
+    if [ "$vrc" = 0 ]; then
+      done_printed=1
+      printf '%s\n' "$validated"
+      exit 0
+    fi
+  fi
+
+  done_printed=1
+  printf '%s\n' "$validated"
+  exit 1
+}
+
+case "$backend" in
+  claude) run_claude ;;
+  codex) run_codex ;;
+  cursor) run_cursor ;;
+  *) fail "unknown AGENT_BACKEND '$backend' (expected claude, codex, or cursor)" ;;
+esac

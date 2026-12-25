@@ -1,7 +1,15 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import { describe, expect, it } from "vitest";
-import { type ActionActivity, type ActionPolicy, listActivity, listPolicies } from "../../api/actions";
+import {
+  ACTIVITY_STATUSES,
+  ACTIVITY_STATUS_LABELS,
+  type ActionActivity,
+  type ActionPolicy,
+  exportActivityCsv,
+  listActivity,
+  listPolicies,
+} from "../../api/actions";
 import { ApiError } from "../../api/client";
 import { ACCOUNTS, signInAs } from "../../mocks/accounts";
 import { db } from "../../mocks/db";
@@ -99,32 +107,51 @@ describe("Actions page (M04-13)", () => {
     expect(select.value).toBe("needs_approval");
   });
 
-  it("switches to the Activity tab and shows status, approver and denial reason", async () => {
+  it("switches to the Activity tab and shows the six columns and seven spec statuses", async () => {
     const { user } = renderApp("/actions", "admin");
     await screen.findByRole("table");
     await user.click(screen.getByRole("tab", { name: "Activity" }));
 
     const table = await screen.findByRole("table");
+    const headers = within(table)
+      .getAllByRole("columnheader")
+      .map((th) => th.textContent);
+    expect(headers).toEqual(["Time (UTC)", "Integration", "Action", "Investigation", "Requested by", "Status"]);
+
     const rows = within(table).getAllByRole("row").slice(1);
     expect(rows).toHaveLength(db.activity.length);
 
+    const statusSelect = screen.getByLabelText("Filter by status") as HTMLSelectElement;
+    const statusOptions = Array.from(statusSelect.options)
+      .slice(1)
+      .map((opt) => opt.textContent);
+    expect(statusOptions).toEqual(ACTIVITY_STATUSES.map((s) => ACTIVITY_STATUS_LABELS[s]));
+    expect(statusOptions).toEqual([
+      "Needs approval",
+      "Running",
+      "Executed",
+      "Failed",
+      "Blocked",
+      "Dismissed",
+      "Expired",
+    ]);
+
     expect(within(table).getAllByText(ACCOUNTS.admin.email).length).toBeGreaterThan(0);
-    expect(within(table).getByText("Missing required action rights")).toBeVisible();
-    expect(within(table).getByRole("link", { name: "inv-1007" })).toHaveAttribute("href", "/investigations/inv-1007");
+    expect(within(table).getAllByRole("link", { name: "inv-1007" })[0]).toHaveAttribute("href", "/investigations/inv-1007");
   });
 
-  it("filters Activity by action, connection and status and clears filters", async () => {
+  it("filters Activity by status, requester, integration and action, enforces 90-day range, and exports matching CSV", async () => {
     const { user } = renderApp("/actions?tab=activity", "admin");
     await screen.findByRole("table");
 
-    await user.selectOptions(screen.getByLabelText("Filter by status"), "denied");
+    await user.selectOptions(screen.getByLabelText("Filter by status"), "blocked");
     await waitFor(() => {
       const rows = within(screen.getByRole("table")).getAllByRole("row").slice(1);
       expect(rows).toHaveLength(1);
-      expect(within(rows[0]!).getByText("Missing required action rights")).toBeVisible();
+      expect(within(rows[0]!).getByText("Blocked")).toBeVisible();
     });
 
-    await user.selectOptions(screen.getByLabelText("Filter by connection"), "payment-webhook");
+    await user.selectOptions(screen.getByLabelText("Filter by integration"), "payment-webhook");
     expect(await screen.findByText("No matching action activity")).toBeVisible();
 
     await user.click(screen.getByRole("button", { name: "Clear filters" }));
@@ -133,12 +160,33 @@ describe("Actions page (M04-13)", () => {
       expect(rows).toHaveLength(db.activity.length);
     });
 
-    await user.selectOptions(screen.getByLabelText("Filter by action"), "reload_signing_key");
+    await user.selectOptions(screen.getByLabelText("Filter by requester"), ACCOUNTS.admin.email);
     await waitFor(() => {
       const rows = within(screen.getByRole("table")).getAllByRole("row").slice(1);
-      expect(rows).toHaveLength(1);
-      expect(within(rows[0]!).getByText("Expired")).toBeVisible();
+      expect(rows).toHaveLength(2);
     });
+
+    // CSV export returns the exact same rows as the filtered tab, with Approver and Outcome.
+    signInAs("admin");
+    const filteredTab = await listActivity({ requester: ACCOUNTS.admin.email });
+    const csv = await exportActivityCsv({ requester: ACCOUNTS.admin.email });
+    const csvLines = csv.trim().split(/\r?\n/);
+    expect(csvLines[0]).toBe("Time (UTC),Integration,Action,Investigation,Requested by,Status,Approver,Outcome");
+    expect(csvLines.slice(1)).toHaveLength(filteredTab.items.length);
+    expect(csv).toContain(`${ACCOUNTS.admin.email},applied`);
+
+    // Range over 90 days is refused with 400.
+    expect(await statusOf(listActivity({ start: "2026-01-01", end: "2026-05-01" }))).toBe(400);
+    expect(await statusOf(exportActivityCsv({ start: "2026-01-01", end: "2026-05-01" }))).toBe(400);
+
+    // Date range > 90 days surfaces the 400 error in the Activity tab UI.
+    fireEvent.change(screen.getByLabelText("Start date"), { target: { value: "2026-01-01" } });
+    fireEvent.change(screen.getByLabelText("End date"), { target: { value: "2026-05-01" } });
+    expect(await screen.findByRole("alert")).toHaveTextContent(/90 days/);
+
+    // Member is refused CSV export with 403.
+    signInAs("member");
+    expect(await statusOf(exportActivityCsv())).toBe(403);
   });
 
   it("never leaks raw tool arguments or planted secrets in Activity responses or DOM", async () => {

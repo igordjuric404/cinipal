@@ -1,0 +1,3 @@
+{"type":"system","subtype":"init","session_id":"cursor-chat-bad","model":"grok-code-fast-1"}
+{"type":"assistant","message":{"content":"{\"root_cause\":{\"summary\":\"Missing required fields\"}}"}}
+{"type":"result","subtype":"success","session_id":"cursor-chat-bad","duration_ms":1100,"usage":{"input_tokens":500,"output_tokens":40}}

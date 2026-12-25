@@ -5,37 +5,42 @@ notifications; `blocks` is what people see.
 """
 
 import base64
+import json
 import os
 import re
 
+from tools.registry import demo_fix_action_view
+
 MAX_SECTION = 2900  # Slack limit for a section text is 3000 characters.
 
-# The fixed list of fix actions, in plain code. The agent only picks a name and a
-# parameter value; this table decides what an Approve click runs:
+# The fixed list of fix actions, generated as a view of the canonical demo tool
+# records in tools.registry. The agent only picks a name and a parameter value;
+# this table decides what an Approve click runs:
 #   POST <ORDERS_SYNC_URL>/admin/fix/<path> with the JSON body {<param>: <value>} (or {}).
 # `service` is the service the action changes (the demo container serves both).
 # An action that is not in this table (for example `none` or `restart_service`) gets
 # no buttons: a person must decide.
-FIX_ACTIONS = {
-    "rebuild_price_cache": {"path": "rebuild-price-cache", "param": None, "service": "orders-sync"},
-    "lower_sync_rate": {"path": "lower-sync-rate", "param": "supplier", "service": "orders-sync"},
-    "restart_worker_pool": {"path": "restart-worker-pool", "param": "pool", "service": "orders-sync"},
-    "disable_flag": {"path": "disable-flag", "param": "flag", "service": "orders-sync"},
-    "restart_consumer": {"path": "restart-consumer", "param": "consumer", "service": "orders-sync"},
-    "reload_signing_key": {"path": "reload-signing-key", "param": "key_id", "service": "payment-webhook"},
-}
+FIX_ACTIONS = demo_fix_action_view()
 PARAM_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")  # whole value only: use fullmatch
 
 # The link to the provisioned Grafana dashboard (demo/grafana/dashboards/) in the root cause message.
 GRAFANA_PUBLIC_URL = (os.environ.get("GRAFANA_PUBLIC_URL") or "http://localhost:3000").rstrip("/")
 DASHBOARD_PATH = "/d/acme-overview"
 
-_TOKEN_RE = re.compile(r"(xox[abpre]-[A-Za-z0-9-]+|xapp-[A-Za-z0-9-]+|sk-ant-[A-Za-z0-9_-]+)")
+_TOKEN_RE = re.compile(
+    r"(xox[abpre]-[A-Za-z0-9-]+|xapp-[A-Za-z0-9-]+|sk-ant-[A-Za-z0-9_-]+"
+    r"|sk-proj-[A-Za-z0-9_-]+|sk-svcacct-[A-Za-z0-9_-]+|sk-[A-Za-z0-9]{20,}"
+    r"|key_[A-Za-z0-9_-]{16,}|crsr_[A-Za-z0-9_-]{16,}"
+    r"|eyJ[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,})"
+)
 _SECRET_KEYS = (
     "SLACK_BOT_TOKEN",
     "SLACK_APP_TOKEN",
     "STANDIN_SLACK_BOT_TOKEN",
     "CLAUDE_CODE_OAUTH_TOKEN",
+    "CURSOR_API_KEY",
+    "OPENAI_API_KEY",
+    "CODEX_AUTH_TOKEN",
     "CINIPAL_CONNECTOR_SERVICE_KEY",
     "E2E_TEST_TOKEN",
 )
@@ -192,9 +197,167 @@ def ack_message() -> tuple[str, list]:
     return text, [_section("cinipal_ack", text)]
 
 
+SETTING_PROACTIVE_ACTION = "setting_proactive"
+SETTING_PIN_ACTION = "setting_pin"
+
+FEEDBACK_UP_ACTION = "feedback_up"
+FEEDBACK_DOWN_ACTION = "feedback_down"
+FEEDBACK_BLOCK_ID = "cinipal_feedback"
+FEEDBACK_MODAL_CALLBACK = "feedback_modal"
+FEEDBACK_DESC_BLOCK = "feedback_description_block"
+FEEDBACK_DESC_ACTION = "feedback_description"
+
+
+def feedback_value(investigation_id: str | None = None, session_id: str | None = None) -> str:
+    """Encode investigation and session identifiers for feedback button values."""
+    return json.dumps(
+        {
+            "investigation_id": str(investigation_id or ""),
+            "session_id": str(session_id or ""),
+        },
+        separators=(",", ":"),
+    )
+
+
+def parse_feedback_value(value: str | None) -> tuple[str, str | None]:
+    """Decode (investigation_id, session_id) from a feedback button value or modal metadata."""
+    raw = str(value or "").strip()
+    if not raw:
+        return "", None
+    if raw.startswith("{"):
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            return "", None
+        if isinstance(data, dict):
+            inv_id = str(data.get("investigation_id") or "").strip()
+            sess_id = str(data.get("session_id") or "").strip() or None
+            return inv_id, sess_id
+        return "", None
+    return raw, None
+
+
+def feedback_actions_block(
+    investigation_id: str | None = None,
+    session_id: str | None = None,
+) -> dict:
+    """Slack actions block with thumbs up and thumbs down feedback buttons."""
+    val = feedback_value(investigation_id, session_id)
+    return {
+        "type": "actions",
+        "block_id": FEEDBACK_BLOCK_ID,
+        "elements": [
+            {
+                "type": "button",
+                "action_id": FEEDBACK_UP_ACTION,
+                "text": {"type": "plain_text", "text": ":+1: Thumbs up", "emoji": True},
+                "value": val,
+            },
+            {
+                "type": "button",
+                "action_id": FEEDBACK_DOWN_ACTION,
+                "text": {"type": "plain_text", "text": ":-1: Thumbs down", "emoji": True},
+                "value": val,
+            },
+        ],
+    }
+
+
+def feedback_modal_view(
+    investigation_id: str,
+    *,
+    session_id: str | None = None,
+    channel_id: str = "",
+    message_ts: str = "",
+    initial_description: str = "",
+) -> dict:
+    """Modal opened on thumbs down; requires a non-empty written description."""
+    metadata = json.dumps(
+        {
+            "investigation_id": str(investigation_id or ""),
+            "session_id": str(session_id or ""),
+            "channel_id": str(channel_id or ""),
+            "message_ts": str(message_ts or ""),
+        },
+        separators=(",", ":"),
+    )
+    element: dict = {
+        "type": "plain_text_input",
+        "action_id": FEEDBACK_DESC_ACTION,
+        "multiline": True,
+        "placeholder": {"type": "plain_text", "text": "Describe what was wrong or missing."},
+        "max_length": 2000,
+    }
+    if initial_description:
+        element["initial_value"] = initial_description[:2000]
+    return {
+        "type": "modal",
+        "callback_id": FEEDBACK_MODAL_CALLBACK,
+        "private_metadata": metadata,
+        "title": {"type": "plain_text", "text": "What went wrong?"},
+        "submit": {"type": "plain_text", "text": "Submit"},
+        "close": {"type": "plain_text", "text": "Cancel"},
+        "blocks": [
+            {
+                "type": "context",
+                "elements": [
+                    {
+                        "type": "mrkdwn",
+                        "text": (
+                            "Tell us what was wrong with this investigation or answer. "
+                            "A written description is required for thumbs down."
+                        ),
+                    }
+                ],
+            },
+            {
+                "type": "input",
+                "block_id": FEEDBACK_DESC_BLOCK,
+                "optional": False,
+                "label": {"type": "plain_text", "text": "Description"},
+                "element": element,
+            },
+        ],
+    }
+
+
 def status_message(line: str) -> tuple[str, list]:
     text = f":hourglass_flowing_sand: {line}"
     return text, [_section("cinipal_status", text)]
+
+
+def summary_message(
+    line: str,
+    *,
+    proactive_posting: bool = True,
+    pin_summary: bool = False,
+) -> tuple[str, list]:
+    """Single living agent summary message for an incident channel, with setting buttons."""
+    text = f":hourglass_flowing_sand: {line}"
+    proactive_label = f"Proactive posting: {'on' if proactive_posting else 'off'}"
+    pin_label = f"Pin summary: {'on' if pin_summary else 'off'}"
+    blocks = [
+        _section("cinipal_status", text),
+        {
+            "type": "actions",
+            "block_id": "cinipal_summary_controls",
+            "elements": [
+                {
+                    "type": "button",
+                    "action_id": SETTING_PROACTIVE_ACTION,
+                    "text": {"type": "plain_text", "text": proactive_label},
+                    "value": "off" if proactive_posting else "on",
+                },
+                {
+                    "type": "button",
+                    "action_id": SETTING_PIN_ACTION,
+                    "text": {"type": "plain_text", "text": pin_label},
+                    "value": "off" if pin_summary else "on",
+                },
+            ],
+        },
+    ]
+    return text, blocks
 
 
 def error_message(what: str, detail: str) -> tuple[str, list]:
@@ -212,7 +375,43 @@ def _first_sentence(text: str) -> str:
     return m.group(1) if m else text
 
 
-def root_cause_message(result: dict, seen: dict | None = None) -> tuple[str, list]:
+def _ruled_out_entries(result: dict) -> list[dict]:
+    """Extract ruled-out entries from either `ruled_out` or `hypotheses` (status == 'ruled_out')."""
+    entries: list[dict] = []
+    raw_ruled = result.get("ruled_out") or []
+    if isinstance(raw_ruled, list) and raw_ruled:
+        for r in raw_ruled:
+            if not isinstance(r, dict):
+                continue
+            refs = r.get("evidence_refs") if isinstance(r.get("evidence_refs"), list) else []
+            entries.append({
+                "component": r.get("component") or "?",
+                "why": r.get("why") or "",
+                "evidence_refs": [str(x).strip() for x in refs if str(x or "").strip()],
+            })
+        return entries
+
+    raw_hyps = result.get("hypotheses") or []
+    if isinstance(raw_hyps, list):
+        for h in raw_hyps:
+            if not isinstance(h, dict) or h.get("status") != "ruled_out":
+                continue
+            refs = h.get("evidence_refs") if isinstance(h.get("evidence_refs"), list) else []
+            entries.append({
+                "component": h.get("component") or h.get("candidate_component") or "?",
+                "why": h.get("reason") or h.get("status_reason") or h.get("statement") or "",
+                "evidence_refs": [str(x).strip() for x in refs if str(x or "").strip()],
+            })
+    return entries
+
+
+def root_cause_message(
+    result: dict,
+    seen: dict | None = None,
+    *,
+    investigation_id: str | None = None,
+    session_id: str | None = None,
+) -> tuple[str, list]:
     """`seen`: kb.seen_before() of the runbook the agent cites (the count is plain code), or None.
     The agent's text is escaped (a `<!channel>` in it pings nobody); the evidence block too,
     which Slack shows as the exact log text."""
@@ -232,6 +431,39 @@ def root_cause_message(result: dict, seen: dict | None = None) -> tuple[str, lis
     head.append(f"*Dashboard*: <{GRAFANA_PUBLIC_URL}{DASHBOARD_PATH}|Acme dashboard in Grafana>")
     blocks = [_section("cinipal_root_cause", "\n".join(head))]
 
+    raw_chain = [c for c in (result.get("causal_chain") or []) if isinstance(c, dict)]
+    if raw_chain:
+        nodes: list[str] = []
+        for idx, link in enumerate(raw_chain):
+            fc = str(link.get("from_component") or "?").strip()
+            tc = str(link.get("to_component") or "?").strip()
+            if idx == 0 or (nodes and nodes[-1] != fc):
+                nodes.append(fc)
+            nodes.append(tc)
+        chain_lines = [f"*Causal chain*: `{' -> '.join(esc(n) for n in nodes)}`"]
+        for link in raw_chain:
+            fc = esc(link.get("from_component") or "?")
+            tc = esc(link.get("to_component") or "?")
+            mech = esc(_first_sentence(link.get("mechanism") or ""))
+            refs = [
+                esc(str(r).strip())
+                for r in (link.get("evidence_refs") or [])
+                if isinstance(r, str) and r.strip()
+            ]
+            if refs:
+                refs_text = ", ".join(f"`{r}`" for r in refs)
+                chain_lines.append(f"• `{fc}` -> `{tc}`: {mech} (evidence: {refs_text})")
+            else:
+                chain_lines.append(f"• `{fc}` -> `{tc}`: {mech}")
+    else:
+        chain_lines = ["*Causal chain*: no chain"]
+    from .causal import fix_target_mismatch_reason
+
+    mismatch = fix_target_mismatch_reason(result)
+    if mismatch:
+        chain_lines.append(f":warning: *Fix target mismatch*: {esc(mismatch)}")
+    blocks += [DIVIDER, _section("cinipal_root_cause_chain", "\n".join(chain_lines))]
+
     ev_lines = ["*Evidence*"]
     for ev in result.get("evidence", []):
         if ev.get("kind") == "log":
@@ -244,15 +476,76 @@ def root_cause_message(result: dict, seen: dict | None = None) -> tuple[str, lis
         # verbatim: Slack keeps the log lines exact (no auto links), so they still match Loki.
         blocks += [DIVIDER, _section("cinipal_root_cause_evidence", "\n".join(ev_lines), verbatim=True)]
 
-    ruled = result.get("ruled_out", [])
+    ruled = _ruled_out_entries(result)
     if ruled:
-        lines = ["*Ruled out*"] + [f"• `{esc(r.get('component', '?'))}`: {esc(_first_sentence(r.get('why', '')))}"
-                                   for r in ruled]
+        lines = ["*Ruled out*"]
+        for r in ruled:
+            comp = esc(r["component"])
+            why = esc(_first_sentence(r["why"]))
+            refs = [esc(ref) for ref in r["evidence_refs"]]
+            if refs:
+                refs_text = ", ".join(f"`{ref}`" for ref in refs)
+                lines.append(f"• `{comp}`: {why} (evidence: {refs_text})")
+            else:
+                lines.append(f"• `{comp}`: {why}")
         blocks += [DIVIDER, _section("cinipal_root_cause_ruled_out", "\n".join(lines))]
+    blocks.append(feedback_actions_block(investigation_id, session_id))
     return f"Root cause: {esc(rc.get('summary', 'n/a'))}", blocks
 
 
-def fix_proposal_message(fix: dict, proposal_id: str, decision: str | None = None) -> tuple[str, list]:
+ISSUE_BLOCK_ID = "cinipal_issue"
+
+
+def issue_link_block(issue: dict, investigation_id: str) -> dict:
+    block = _section(ISSUE_BLOCK_ID, f"*Issue*: {_esc(issue['title'])}")
+    block["accessory"] = {
+        "type": "button", "action_id": "issue_unlink", "text": {"type": "plain_text", "text": "Unlink"},
+        "value": f"{issue['id']}:{investigation_id}",
+    }
+    return block
+
+
+def issue_unlinked_block(user_id: str) -> dict:
+    return _section(ISSUE_BLOCK_ID, f"*Issue*: none (unlinked by <@{user_id}>)")
+
+
+def with_issue_block(msg: tuple[str, list], block: dict) -> tuple[str, list]:
+    """The root cause message with `block` as its only issue line, under the first section."""
+    text, blocks = msg
+    rest = [b for b in blocks if b.get("block_id") != ISSUE_BLOCK_ID]
+    return text, rest[:1] + [block] + rest[1:]
+
+
+def issue_proposal_message(proposal: dict, decision: str | None = None) -> tuple[str, list]:
+    """The proposal for a new issue. `decision` replaces the buttons."""
+    title = _esc(proposal["title"])
+    lines = [":pushpin: *New issue?*", title, f"*Component*: `{_esc(proposal['component'])}`"]
+    if decision is None:
+        lines.append("No known issue matches this root cause. Nothing is created before someone approves.")
+    blocks = [_section("cinipal_issue_proposal_text", "\n".join(lines))]
+    if decision is None:
+        blocks.append({
+            "type": "actions",
+            "block_id": "cinipal_issue_proposal",
+            "elements": [
+                {"type": "button", "action_id": "issue_approve", "style": "primary",
+                 "text": {"type": "plain_text", "text": "Create issue"}, "value": proposal["id"]},
+                {"type": "button", "action_id": "issue_dismiss",
+                 "text": {"type": "plain_text", "text": "Dismiss"}, "value": proposal["id"]},
+            ],
+        })
+    else:
+        blocks.append(_section("cinipal_issue_proposal", decision))
+    return f"New issue proposed: {title}", blocks
+
+
+def fix_proposal_message(
+    fix: dict,
+    proposal_id: str,
+    decision: str | None = None,
+    *,
+    target_warning: str | None = None,
+) -> tuple[str, list]:
     """The fix proposal. `decision` is None (show buttons), or a line like
     'Approved by <@U123>' that replaces the buttons. A proposal that is not runnable
     (see fix_plan) has no buttons and says that a person must decide."""
@@ -264,6 +557,8 @@ def fix_proposal_message(fix: dict, proposal_id: str, decision: str | None = Non
     if plan["params"]:
         lines.append(f"*Parameter*: {_param_text(plan)}")
     lines += [f"*Target*: `{target}`", f"*Why*: {_esc(fix.get('reason', ''))}"]
+    if target_warning:
+        lines.append(f":warning: *Target mismatch*: {_esc(target_warning)}")
     if not plan["runnable"]:
         lines.append(f"_{_esc(plan['why_not'])} This needs a person: I will not run anything. "
                      f"A person must decide what to do._")
@@ -358,7 +653,12 @@ def ask_outside_message() -> tuple[str, list]:
     return OUTSIDE_TEXT, [_section("cinipal_answer_outside", OUTSIDE_TEXT)]
 
 
-def ask_answer_message(result: dict) -> tuple[str, list]:
+def ask_answer_message(
+    result: dict,
+    *,
+    investigation_id: str | None = None,
+    session_id: str | None = None,
+) -> tuple[str, list]:
     """The answer to a question: block `cinipal_answer`, then log lines in `cinipal_answer_evidence`
     (one per line, in backticks), then metric points in `cinipal_answer_metrics`."""
     answer = _cut_words(redact(str(result.get("answer") or "").strip()), ASK_MAX_WORDS) or "I have no answer."
@@ -377,6 +677,7 @@ def ask_answer_message(result: dict) -> tuple[str, list]:
         lines = [f"• {_time(ev.get('ts'))}  metric `{_slack_escape(redact(str(ev.get('query', ''))).replace('`', "'"))}` = "
                  f"*{_num(ev.get('value'))}*" for ev in metrics]
         blocks.append(_section("cinipal_answer_metrics", "\n".join(lines), verbatim=True))
+    blocks.append(feedback_actions_block(investigation_id, session_id))
     return _cut(answer, 300), blocks
 
 
@@ -444,6 +745,81 @@ def cap_refused_message(
     text = f":no_entry_sign: {kind} ({reason}){until} or until an admin raises the cap."
     safe = _slack_escape(redact(text))
     return _cut(safe, 300), [_section("cinipal_cap_refused", _cut(safe, 1500))]
+
+
+def budget_refused_message(
+    *,
+    budget_class: str,
+    window: str,
+    limit: int,
+    resets_at_iso: str | None = None,
+) -> tuple[str, list]:
+    """Short notice when a new investigation is refused by the hourly/daily investigation budget."""
+    until = f" Resets at {resets_at_iso}." if resets_at_iso else ""
+    text = (
+        f":no_entry_sign: Investigation budget reached for `{budget_class}` "
+        f"({limit}/{window}).{until}"
+    )
+    safe = _slack_escape(redact(text))
+    return _cut(safe, 300), [_section("cinipal_budget_refused", _cut(safe, 1500))]
+
+
+def review_message(assessment: dict) -> tuple[str, list]:
+    """Short Slack block for the post-incident self-assessment (M13-05, REQ-KNW-135)."""
+    rc = _esc(assessment.get("root_cause_right", "unknown"))
+    reason = _esc(redact(str(assessment.get("root_cause_reason", ""))))
+    conf = assessment.get("confidence", 0.0)
+    try:
+        conf_str = f"{float(conf):.2f}"
+    except (TypeError, ValueError):
+        conf_str = "0.00"
+    missing = [redact(str(x)) for x in (assessment.get("missing_data") or []) if str(x).strip()]
+    faster = [redact(str(x)) for x in (assessment.get("faster_path") or []) if str(x).strip()]
+    lines = [
+        f":memo: *Post-incident self-assessment* (confidence `{conf_str}`)",
+        f"*Root cause right:* `{rc}`" + (f" — {reason}" if reason else ""),
+    ]
+    if missing:
+        lines.append("*Missing data:* " + "; ".join(_esc(m) for m in missing[:3]))
+    if faster:
+        lines.append("*Faster path:* " + "; ".join(_esc(f) for f in faster[:3]))
+    body = _cut("\n".join(lines), 1500)
+    text = _cut(f"Self-assessment: root_cause_right={rc}, confidence={conf_str}", 300)
+    return text, [_section("cinipal_self_assessment", body)]
+
+
+def repeat_message(
+    runbook_path: str,
+    *,
+    permalink: str | None = None,
+    channel: str = "",
+    alert_rule: str = "",
+) -> tuple[str, list]:
+    """Slack notice linking to earlier work with an 'Investigate anyway' button (M13-05, REQ-KNW-138)."""
+    safe_rb = _esc(runbook_path)
+    if permalink:
+        line = f"Repeats earlier work: <{_esc(permalink)}> (`{safe_rb}`)"
+        plain = f"Repeats earlier work: {permalink} ({runbook_path})"
+    else:
+        line = f"Repeats earlier work: `{safe_rb}`"
+        plain = f"Repeats earlier work: {runbook_path}"
+    btn_value = json.dumps({"channel": channel, "alert_rule": alert_rule, "runbook_path": runbook_path})
+    blocks = [
+        _section("cinipal_repeat_notice", line),
+        {
+            "type": "actions",
+            "block_id": "cinipal_repeat_actions",
+            "elements": [
+                {
+                    "type": "button",
+                    "action_id": "investigate_anyway",
+                    "text": {"type": "plain_text", "text": "Investigate anyway"},
+                    "value": btn_value,
+                }
+            ],
+        },
+    ]
+    return _cut(plain, 300), blocks
 
 
 def progress_from_line(obj: dict) -> str | None:

@@ -35,6 +35,14 @@ services:
 
   orders-sync:
     build: .
+    user: "1000:1000"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
     restart: unless-stopped
     environment:
       OTEL_EXPORTER_OTLP_ENDPOINT: http://lgtm:4318

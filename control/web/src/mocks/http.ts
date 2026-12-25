@@ -49,6 +49,7 @@ export function route(method: Method, path: string, options: Options, answer: (c
         query: new URL(request.url).searchParams,
         body: async <T>() => (await request.json()) as T,
       });
+      if (result instanceof Response) return result;
       if (state === "empty" && isPage(result)) return HttpResponse.json({ items: [], next_cursor: null });
       return HttpResponse.json(result as object, { status: options.status ?? 200 });
     } catch (error) {

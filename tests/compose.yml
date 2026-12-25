@@ -13,21 +13,31 @@ services:
       PYTHONDONTWRITEBYTECODE: "1"
     volumes:
       - ../pyproject.toml:/repo/pyproject.toml:ro
+      - ../.env.example:/repo/.env.example:ro
+      - ../Makefile:/repo/Makefile:ro
+      - ../docker-compose.yml:/repo/docker-compose.yml:ro
       - ../tests:/repo/tests:ro
       - ../analytics:/repo/analytics:ro
       - ../api:/repo/api:ro
+      - ../common:/repo/common:ro
       - ../connector:/repo/connector:ro
       - ../control:/repo/control:ro
+      - ../tools:/repo/tools:ro
       - ../db:/repo/db:ro
       - ../demo:/repo/demo:ro
       - ../standin:/repo/standin:ro
       - ../agent:/repo/agent:ro
       - ../gateway:/repo/gateway:ro
+      - ../kb:/repo/kb:ro
+      - ../evals:/repo/evals:ro
+      - ../mocks:/repo/mocks:ro
       - ../e2e:/repo/e2e:ro
       - ../evals:/repo/evals:ro
       - ../deploy:/repo/deploy:ro
       - ../scripts:/repo/scripts:ro
+      - ../secrets_store:/repo/secrets_store:ro
       - ../docs/plan:/repo/docs/plan:ro
+      - ../docs/deploy.md:/repo/docs/deploy.md:ro
       - ../.claude:/repo/.claude:ro
     command: ["python", "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests", "control/tests"]
 

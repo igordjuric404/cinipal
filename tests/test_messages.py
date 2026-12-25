@@ -41,3 +41,73 @@ def test_redact_all_walks_nested_messages():
     out = M.redact_all(msg)
     assert "xoxb" not in str(out) and "xapp" not in str(out)
     assert out["n"] == 3
+
+
+def test_root_cause_message_renders_ruled_out_from_old_and_new_shapes():
+    base = {
+        "root_cause": {
+            "summary": "Nightly price import reset the price cache.",
+            "component": "price-cache",
+            "trigger_component": "price-import",
+        },
+        "evidence": [
+            {
+                "id": "ev-1",
+                "kind": "log",
+                "query": '{service_name="orders-sync"}',
+                "excerpt": "price-cache: cache reset by price-import",
+                "ts": "2026-11-29T14:01:41.512Z",
+            }
+        ],
+        "confidence": "high",
+    }
+
+    # Old shape: ruled_out with component + why only, no hypotheses key.
+    old_shape = {
+        **base,
+        "ruled_out": [{"component": "payment-webhook", "why": "TLS errors started 2h earlier. Separate issue."}],
+    }
+    _, old_blocks = M.root_cause_message(old_shape)
+    old_ruled = [b for b in old_blocks if b.get("block_id") == "cinipal_root_cause_ruled_out"]
+    assert len(old_ruled) == 1
+    assert "`payment-webhook`: TLS errors started 2h earlier." in old_ruled[0]["text"]["text"]
+    assert "(evidence:" not in old_ruled[0]["text"]["text"]
+
+    # New shape: ruled_out with evidence_refs alongside hypotheses.
+    new_shape = {
+        **base,
+        "ruled_out": [
+            {
+                "component": "payment-webhook",
+                "why": "TLS errors started 2h earlier. Separate issue.",
+                "evidence_refs": ["ev-2"],
+            }
+        ],
+        "hypotheses": [
+            {
+                "component": "price-cache",
+                "statement": "Cache was reset by nightly import",
+                "status": "confirmed",
+                "reason": "Reset log precedes stale ratio jump",
+                "evidence_refs": ["ev-1"],
+            },
+            {
+                "component": "payment-webhook",
+                "statement": "TLS errors caused stale prices",
+                "status": "ruled_out",
+                "reason": "TLS errors started 2h earlier.",
+                "evidence_refs": ["ev-2"],
+            },
+        ],
+    }
+    _, new_blocks = M.root_cause_message(new_shape)
+    new_ruled = [b for b in new_blocks if b.get("block_id") == "cinipal_root_cause_ruled_out"]
+    assert len(new_ruled) == 1
+    assert "`payment-webhook`: TLS errors started 2h earlier. (evidence: `ev-2`)" in new_ruled[0]["text"]["text"]
+
+    # New hypotheses-only shape: ruled_out empty/omitted, falls back to ruled_out hypotheses.
+    hyp_only = {**new_shape, "ruled_out": []}
+    _, hyp_blocks = M.root_cause_message(hyp_only)
+    hyp_ruled = [b for b in hyp_blocks if b.get("block_id") == "cinipal_root_cause_ruled_out"]
+    assert len(hyp_ruled) == 1
+    assert "`payment-webhook`: TLS errors started 2h earlier. (evidence: `ev-2`)" in hyp_ruled[0]["text"]["text"]

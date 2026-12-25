@@ -29,8 +29,10 @@ class SessionService:
         self.oidc = oidc
         self.clock = clock
 
-    def start(self, user: User, tokens: Tokens | None = None, *, auth_method: str = "oidc") -> str:
-        """Create a session and return its token. Only the hash is stored."""
+    def start_session(
+        self, user: User, tokens: Tokens | None = None, *, auth_method: str = "oidc"
+    ) -> tuple[str, WebSession]:
+        """Create a session and return ``(plain_token, session)``. Only the hash is stored."""
         token = new_token()
         now = self.clock()
         session_id = str(uuid.uuid4())
@@ -39,12 +41,18 @@ class SessionService:
         if tokens and tokens.refresh_token and self.settings.kek:
             sealed = seal(self.settings.kek, tokens.refresh_token, session_id)
             due = now + timedelta(seconds=tokens.expires_in)
-        self.store.add_session(WebSession(
+        session = WebSession(
             id=session_id, org_id=user.org_id, user_id=user.id, token_hash=hash_token(token),
             created_at=now, last_seen_at=now,
             expires_at=now + min(self.settings.session_ttl, self.settings.session_max),
             refresh_token_enc=sealed, refresh_due_at=due, auth_method=auth_method,
-        ))
+        )
+        self.store.add_session(session)
+        return token, session
+
+    def start(self, user: User, tokens: Tokens | None = None, *, auth_method: str = "oidc") -> str:
+        """Create a session and return its token. Only the hash is stored."""
+        token, _ = self.start_session(user, tokens, auth_method=auth_method)
         return token
 
     def current(self, token: str | None) -> tuple[WebSession, User] | None:

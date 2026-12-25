@@ -22,6 +22,8 @@ from slack_sdk.errors import SlackApiError
 
 from . import kb
 from .messages import progress_from_line, redact
+from .store import DEFAULT_ORG_ID, MemoryStore
+from .store import knowledge
 
 RUNBOOK_TIMEOUT = 240     # seconds; the agent script stops claude after 200 s
 MAX_DRAFT = 2900          # Slack section text limit is 3000 characters (after escaping)
@@ -155,58 +157,122 @@ def note_body(d: dict, approver_name: str, at: str, edited: bool) -> str:
 # ---------- the draft store (survives a restart) ----------
 
 class DraftStore:
-    def __init__(self, path: str):
-        self.path = path
-        self.lock = threading.Lock()
-        self.drafts: dict[str, dict] = {}
-        try:
-            with open(path) as f:
-                data = json.load(f)
-            if isinstance(data, dict):
-                self.drafts = {k: v for k, v in data.items() if isinstance(v, dict)}
-        except FileNotFoundError:
-            pass
-        except (OSError, ValueError) as e:
-            print(f"runbook drafts: could not read {path}: {e}", flush=True)
+    """Runbook drafts as knowledge-document-backed rows.
 
-    def _write(self) -> None:
-        os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
-        tmp = f"{self.path}.{os.getpid()}-{uuid.uuid4().hex[:12]}.tmp"
+    Each draft is one JSON document below `knowledge-proposals/runbooks/`. The document
+    body holds the draft payload, so a connector restart restores open drafts and their
+    Slack message references without using `runbook-drafts.json` as state.
+    """
+
+    PREFIX = "knowledge-proposals/runbooks/"
+
+    def __init__(self, store=None, org_id: str = DEFAULT_ORG_ID, legacy_path: str | None = None):
+        # DraftStore(path) is kept as a compatibility shape for older tests; new callers pass
+        # the shared store explicitly. The JSON file is only a one-time legacy import either way.
+        if isinstance(store, (str, os.PathLike)):
+            legacy_path = str(store) if legacy_path is None else legacy_path
+            store = MemoryStore()
+        self.store = store if store is not None else MemoryStore()
+        self.org_id = org_id
+        self.legacy_path = legacy_path
+        self.lock = threading.RLock()
+        self.legacy_imported = self._import_legacy() if legacy_path else 0
+
+    def _path(self, draft_id: str) -> str:
+        safe = re.sub(r"[^A-Za-z0-9._-]+", "-", str(draft_id or "")).strip(".-") or "unknown"
+        return f"{self.PREFIX}{safe}.json"
+
+    def _decode(self, document_id: str, version: int) -> dict | None:
+        row = knowledge.get_document_version(
+            self.store, self.org_id, document_id=document_id, version=version
+        )
+        if not row:
+            return None
         try:
-            with open(tmp, "w") as f:
-                json.dump(self.drafts, f)
-            os.replace(tmp, self.path)
-        finally:
-            if os.path.lexists(tmp):
-                os.remove(tmp)
+            data = json.loads(row["body"])
+        except ValueError:
+            return None
+        return data if isinstance(data, dict) else None
+
+    def _write_row(self, d: dict) -> None:
+        state = str(d.get("state") or "open")
+        knowledge.put_document_version(
+            self.store,
+            self.org_id,
+            path=self._path(d["id"]),
+            body=json.dumps(d, sort_keys=True, default=str),
+            kind="runbook",
+            title=f"Runbook draft {d.get('runbook_id') or ''}".strip(),
+            content_type="application/json",
+            source="runbook-draft",
+            status="publishing" if state in ("open", "saving") else "active",
+            created_by=d.get("created_by"),
+        )
+
+    def _import_legacy(self) -> int:
+        """Import the pre-M10 JSON draft file once, keeping open drafts, then move it aside."""
+        path = self.legacy_path
+        if not path or not os.path.isfile(path):
+            return 0
+        try:
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, ValueError) as e:
+            print(f"runbook drafts: could not read legacy {path}: {e}", flush=True)
+            return 0
+        drafts = [v for v in data.values() if isinstance(v, dict) and v.get("id")] if isinstance(data, dict) else []
+        imported = 0
+        with self.lock:
+            for d in drafts:
+                if self.get(d["id"]) is None:
+                    self._write_row(d)
+                    imported += 1
+        if isinstance(data, dict):
+            try:
+                os.replace(path, f"{path}.imported")
+            except OSError as e:
+                print(f"runbook drafts: legacy import done, but {path} could not be moved aside: {e}", flush=True)
+        return imported
+
+    @property
+    def drafts(self) -> dict[str, dict]:
+        with self.lock:
+            out = {}
+            for doc in knowledge.list_documents(self.store, self.org_id, prefix=self.PREFIX):
+                d = self._decode(doc["id"], doc["version"])
+                if d and d.get("id"):
+                    out[d["id"]] = d
+            return out
 
     def get(self, draft_id: str) -> dict | None:
         with self.lock:
-            d = self.drafts.get(draft_id or "")
+            doc = knowledge.get_document(self.store, self.org_id, self._path(draft_id))
+            if not doc:
+                return None
+            d = self._decode(doc["id"], doc["version"])
             return dict(d) if d else None
 
     def put(self, d: dict) -> None:
         with self.lock:
-            self.drafts[d["id"]] = dict(d)
-            self._write()
+            self._write_row(dict(d))
 
     def update(self, draft_id: str, **fields) -> dict | None:
         with self.lock:
-            d = self.drafts.get(draft_id)
+            d = self.get(draft_id)
             if d is None:
                 return None
             d.update(fields)
-            self._write()
+            self._write_row(d)
             return dict(d)
 
     def claim(self, draft_id: str, to_state: str) -> dict | None:
         """Move an open draft to `to_state`. None when it is unknown or not open (a second click)."""
         with self.lock:
-            d = self.drafts.get(draft_id or "")
+            d = self.get(draft_id)
             if not d or d.get("state") != "open":
                 return None
             d["state"] = to_state
-            self._write()
+            self._write_row(d)
             return dict(d)
 
 
@@ -216,23 +282,38 @@ class Runbooks:
     def __init__(self, flow):
         self.flow = flow
         default = os.path.join(os.path.dirname(flow.events.path) or ".", "runbook-drafts.json")
-        self.store = DraftStore(os.environ.get("RUNBOOK_DRAFTS_PATH", default))
-        print(f"runbook drafts: {len(self.store.drafts)} loaded", flush=True)
+        legacy_path = os.environ.get("RUNBOOK_DRAFTS_PATH", default)
+        self.store = DraftStore(flow.store, flow.org_id, legacy_path=legacy_path)
+        print(f"runbook drafts: {len(self.store.drafts)} loaded "
+              f"({self.store.legacy_imported} imported from the legacy file)", flush=True)
 
     # ---------- the runbook turn ----------
 
     def incident_facts(self, cid: str) -> dict:
-        """What the event log knows about the incident: the seen-before runbook and the results."""
+        """What the event log (and analysis ledger) knows about the incident."""
         facts = {"seen": {}, "result": {}, "recovery": {}, "approved": {}}
         for ev in self.flow.events.get(cid):
             data = ev.get("data") or {}
             if ev.get("type") == "root_cause_posted":
                 facts["seen"] = data.get("seen_before") or {}
-                facts["result"] = data.get("result") or {}
+                if data.get("result"):
+                    facts["result"] = data.get("result") or {}
             elif ev.get("type") == "recovery_posted":
                 facts["recovery"] = data.get("result") or {}
             elif ev.get("type") == "fix_approved":
                 facts["approved"] = data
+        if not facts["result"] and hasattr(self.flow, "store"):
+            from .store import ledger as store_ledger
+            inv_id = self.flow.investigations.get((cid, "")) if hasattr(self.flow, "investigations") else None
+            if inv_id:
+                entries = store_ledger.list_ledger_entries(
+                    self.flow.store, self.flow.org_id, inv_id, kind="analysis"
+                )
+                for entry in reversed(entries):
+                    payload = entry.get("payload") or {}
+                    if payload.get("turn") == "investigate" and isinstance(payload.get("result"), dict):
+                        facts["result"] = payload["result"]
+                        break
         return facts
 
     def draft(self, cid: str, fix: dict, approver: str) -> None:
@@ -250,7 +331,7 @@ class Runbooks:
         cited = kb.clean_id(facts["seen"].get("runbook_id"))
         # The runbook the investigation cited counts only when its file is in the KB.
         # Else the draft is a new runbook (with a fresh id, below).
-        rid = cited if kb.runbook_exists(cited) else None
+        rid = cited if kb.runbook_exists(cited, store=flow.store, org_id=flow.org_id) else None
         exists = rid is not None
         state = {"ts": None, "last": 0.0, "base": kb.NEW}
 
@@ -259,7 +340,7 @@ class Runbooks:
             if not session_id:
                 return None
             # The draft's base: the runbook file as it is when the turn starts (the agent reads it then).
-            state["base"] = kb.runbook_sha(rid) if rid else kb.NEW
+            state["base"] = (kb.runbook_sha(rid, store=flow.store, org_id=flow.org_id) if rid else kb.NEW)
             return {
                 "incident_id": cid, "session_id": session_id, "channel_name": name,
                 "runbook_file": kb.runbook_rel(rid) if exists else "",
@@ -306,7 +387,8 @@ class Runbooks:
         if rid:  # an update of the runbook the agent read in this turn
             final_id, kind, base = rid, "update", state["base"]
         else:  # a new runbook: an id with no file yet, so no existing runbook is overwritten
-            final_id = kb.free_runbook_id(kb.clean_id(out.get("runbook_id")) or kb.clean_id(f"runbook-{name}"))
+            final_id = kb.free_runbook_id(kb.clean_id(out.get("runbook_id")) or kb.clean_id(f"runbook-{name}"),
+                                          store=flow.store, org_id=flow.org_id)
             kind, base = "new", kb.NEW
         result, rec, approved = facts["result"], facts["recovery"], facts["approved"]
         rc = result.get("root_cause") or {}
@@ -446,7 +528,8 @@ class Runbooks:
         body = text.replace("\r\n", "\n")
         try:
             # base: the file must still be the one the draft was based on (or still not exist).
-            saved = kb.save_runbook(d["runbook_id"], header, body, now, base=d.get("base_sha"))
+            saved = kb.save_runbook(d["runbook_id"], header, body, now, base=d.get("base_sha"),
+                                    store=flow.store, org_id=flow.org_id, created_by=user_id)
         except kb.RunbookChanged:
             return self.stale(d, user_id, edited, source)
         except Exception as e:
@@ -463,7 +546,8 @@ class Runbooks:
             note = kb.save_note(d["runbook_id"], incident,
                                 {"incident": incident, "date": now.strftime("%Y-%m-%d"),
                                  "approved_by": f"{name} ({user_id})", "edited": "yes" if edited else "no"},
-                                note_body(d, name, at, edited), now)
+                                note_body(d, name, at, edited), now,
+                                store=flow.store, org_id=flow.org_id, created_by=user_id)
         except Exception as e:
             note_error = redact(e)[:300]
         self.store.update(d["id"], state="saved", saved_by=user_id, saved_at=at, edited=edited,
@@ -489,7 +573,8 @@ class Runbooks:
         self.store.update(d["id"], state="stale", decided_by=user_id, decided_at=now_iso())
         flow.events.add(cid, "runbook_stale", {
             "draft_id": d["id"], "user_id": user_id, "source": source, "edited": edited,
-            "runbook_id": d["runbook_id"], "base_sha": d.get("base_sha"), "now_sha": kb.runbook_sha(d["runbook_id"])})
+            "runbook_id": d["runbook_id"], "base_sha": d.get("base_sha"),
+            "now_sha": kb.runbook_sha(d["runbook_id"], store=flow.store, org_id=flow.org_id)})
         if d.get("message_ts"):
             flow.update_quiet(cid, d["message_ts"], draft_message(d, decision=STALE_TEXT))
         try:

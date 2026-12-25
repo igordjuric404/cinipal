@@ -1,0 +1,10 @@
+{"ts": "2026-12-04T10:00:00.000+00:00", "incident_id": "C100", "type": "agent_started", "data": {"session_id": "s-1", "api_key_source": "none"}}
+{"ts": "2026-12-04T10:00:01.000+00:00", "incident_id": "C100", "type": "fix_proposed", "data": {"proposal_id": "prop-0123456789ab", "action": "rebuild_price_cache", "target": "orders-sync", "params": {}, "allowed": true}}
+{"ts": "2026-12-04T10:00:02.000+00:00", "incident_id": "C100", "type": "fix_approved", "data": {"proposal_id": "prop-0123456789ab", "user_id": "U1"}}
+{"ts": "2026-12-04T10:00:03.000+00:00", "incident_id": "C100", "type": "fix_executed", "data": {"proposal_id": "prop-0123456789ab", "action": "rebuild_price_cache", "target": "orders-sync", "http_status": 200}}
+{"ts": "2026-12-04T10:00:04.000+00:00", "incident_id": "C100", "type": "error", "data": {"what": "nul \u0000 byte"}}
+{"ts": "2026-12-04T10:00:04.000+00:00", "incident_id": "C100", "type": "error", "data": {"what": "nul \u0000 byte"}}
+
+[1, 2]
+{"ts": "yesterday", "incident_id": "C100", "type": "error", "data": {}}
+{"ts": "2026-12-04T10:00:05.000+00:00", "incident_id": "C100", "type": "fix_ex

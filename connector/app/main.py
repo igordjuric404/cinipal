@@ -13,13 +13,17 @@ from slack_bolt.adapter.socket_mode import SocketModeHandler
 from slack_bolt.request import BoltRequest
 from slack_sdk import WebClient
 
-from . import kb, metering
+from tools.registry import registry_for_store, seed_demo_tools
+
+from . import kb, legacy_import, metering
 from .actor import actor_client_from_env
 from .eventlog import EventLog
 from .flow import Flow
 from .judge import START_ACTION, JudgeButton
 from .messages import redact
+from .sandbox import SandboxManager
 from .store import DEFAULT_ORG_ID, PostgresStore, database_url_from_env, migrate
+from .store import feedback as store_feedback
 from .store import investigations as store_investigations
 
 
@@ -48,10 +52,23 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
         store = PostgresStore(database_url)
     if actor_client is None:
         actor_client = actor_client_from_env()
-    events = EventLog(os.environ.get("EVENT_LOG_PATH", "/data/events.jsonl"), store=store, org_id=org_id)
+    event_log_path = os.environ.get("EVENT_LOG_PATH", "/data/events.jsonl")
+    try:
+        cutover = legacy_import.import_legacy_events(store, org_id, event_log_path)
+        if cutover.status == "completed":
+            print(
+                f"legacy import: imported {cutover.verified_count} events from {event_log_path}",
+                flush=True,
+            )
+    except Exception as e:  # incident response must still start; the next start tries again
+        print(f"legacy import failed: {redact(e)}", flush=True)
+    events = EventLog(event_log_path, store=store, org_id=org_id)
+    sandbox = SandboxManager(events=events, store=store, org_id=org_id)
+    tool_registry = registry_for_store(store)
+    seed_demo_tools(tool_registry, org_id)
     flow = Flow(
         app.client, auth["user_id"], auth.get("bot_id", ""), events,
-        store=store, org_id=org_id, actor_client=actor_client,
+        store=store, org_id=org_id, actor_client=actor_client, tool_registry=tool_registry,
     )
     # Feature D2: the judge button in #incidents (connector/app/judge.py).
     # At every end of a judge incident, the fix buttons of its channel stop working; a failed
@@ -97,6 +114,17 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
         ack()
         flow.start(flow.on_preflight_click, body)
 
+    # M15-03: per-channel posting controls on the incident summary message.
+    @app.action("setting_proactive")
+    def on_setting_proactive(ack, body):
+        ack()
+        flow.start(flow.on_setting_click, body, "proactive_posting")
+
+    @app.action("setting_pin")
+    def on_setting_pin(ack, body):
+        ack()
+        flow.start(flow.on_setting_click, body, "pin_summary")
+
     # Feature B: the runbook draft. Only these clicks write to the knowledge base.
     @app.action("runbook_approve")
     def on_runbook_approve(ack, body):
@@ -117,6 +145,37 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
     def on_runbook_submit(ack, body, view):
         flow.runbooks.on_submit(ack, body, view)
 
+    # M10-13: thumbs up / thumbs down feedback on investigation reports and chat answers.
+    @app.action("feedback_up")
+    def on_feedback_up(ack, body):
+        ack()
+        flow.start(flow.feedback.on_click, body, "up")
+
+    @app.action("feedback_down")
+    def on_feedback_down(ack, body):
+        ack()
+        flow.start(flow.feedback.on_click, body, "down")
+
+    @app.view("feedback_modal")
+    def on_feedback_submit(ack, body, view):
+        flow.feedback.on_submit(ack, body, view)
+
+    # M10-12: a new issue is created, and a link removed, only by a person's click.
+    @app.action("issue_approve")
+    def on_issue_approve(ack, body):
+        ack()
+        flow.start(flow.issues.on_proposal_click, body, True)
+
+    @app.action("issue_dismiss")
+    def on_issue_dismiss(ack, body):
+        ack()
+        flow.start(flow.issues.on_proposal_click, body, False)
+
+    @app.action("issue_unlink")
+    def on_issue_unlink(ack, body):
+        ack()
+        flow.start(flow.issues.on_unlink_click, body)
+
     @app.command("/cinipal")
     def on_cinipal_command(ack, command, respond):
         ack()
@@ -127,6 +186,18 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
     def on_start_fake_incident(ack, body):
         ack()
         flow.start(judge.on_press, body)
+
+    # M17-10: Stop in-flight investigation turn and sub-agents.
+    @app.action("stop_investigation")
+    def on_stop_investigation(ack, body):
+        ack()
+        channel_id = (body.get("channel") or {}).get("id") or ""
+        user_id = (body.get("user") or {}).get("id") or ""
+        if channel_id and user_id:
+            try:
+                sandbox.stop_investigation(channel_id, actor_id=user_id, reason="stopped_by_user")
+            except PermissionError:
+                pass
 
     handler = SocketModeHandler(app, os.environ["SLACK_APP_TOKEN"])
     api = FastAPI()
@@ -142,9 +213,44 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
         }
         return JSONResponse(body, status_code=200 if connected else 503)
 
+    @api.get("/readyz")
+    def readyz():
+        from gateway.health import check_readiness
+
+        ok, body = check_readiness(
+            slack_connected=handler.client.is_connected,
+            loki_url=os.environ.get("LOKI_URL", "http://lgtm:3100"),
+            prometheus_url=os.environ.get("PROM_URL") or os.environ.get("PROMETHEUS_URL", "http://lgtm:9090"),
+            store=store,
+        )
+        return JSONResponse(body, status_code=200 if ok else 503)
+
     @api.get("/events")
     def get_events(channel: str | None = None):
         return events.get(channel)
+
+    @api.post("/investigations/{investigation_id}/stop")
+    def stop_investigation(investigation_id: str, request: Request, payload: dict = Body(default={})):
+        actor_id = (payload or {}).get("actor_id") or request.headers.get("X-Actor-Id", "")
+        actor_role = (payload or {}).get("actor_role") or request.headers.get("X-Actor-Role")
+        reason = (payload or {}).get("reason") or "stopped_by_user"
+        try:
+            return sandbox.stop_investigation(
+                investigation_id,
+                actor_id=actor_id,
+                actor_role=actor_role,
+                reason=reason,
+            )
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @api.get("/assessments")
+    def get_assessments(since: str | None = None):
+        from .assessments import list_assessments
+
+        return list_assessments(since=since)
 
     @api.get("/runs/{run_id}/usage")
     def get_run_usage(run_id: str):
@@ -163,6 +269,30 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
         if not summary["events"]:
             raise HTTPException(status_code=404, detail="run not found")
         return summary
+
+    @api.get("/investigations/{investigation_id}/feedback")
+    def get_investigation_feedback(
+        investigation_id: str,
+        include_history: bool = False,
+        include_lineage: bool = False,
+    ):
+        if include_lineage:
+            rows = store_feedback.list_feedback_for_lineage(
+                store, org_id, investigation_id, include_history=include_history
+            )
+            lineage = store_feedback.get_investigation_lineage(store, org_id, investigation_id)
+            return {
+                "investigation_id": investigation_id,
+                "lineage": lineage,
+                "feedback": rows,
+            }
+        rows = store_feedback.list_feedback(
+            store, org_id, investigation_id, include_history=include_history
+        )
+        return {
+            "investigation_id": investigation_id,
+            "feedback": rows,
+        }
 
     @api.post("/test/slack-action")
     def test_slack_action(request: Request, payload: dict = Body(...)):
@@ -197,13 +327,15 @@ def main() -> None:
     print(f"connector: applied {len(applied)} migrations: {applied}", flush=True)
     store = PostgresStore(database_url)
     try:
-        print(kb.seed(), flush=True)  # feature B: copy missing kb/ seed files into the cinipal-kb volume
+        # Feature B: copy missing kb/ seed files into the cinipal-kb volume and import the volume once.
+        print(kb.seed(store=store, org_id=DEFAULT_ORG_ID), flush=True)
     except Exception as e:
         print(f"KB seed failed: {type(e).__name__}: {e}", flush=True)
     handler, api, judge = build(auth, store=store)
     handler.connect()  # does not block; the HTTP server keeps the process alive
     judge.start()      # the start message in #incidents, then the watchdog (a thread)
-    uvicorn.run(api, host="0.0.0.0", port=int(os.environ.get("CONNECTOR_PORT", "8070")))
+    port = int(os.environ.get("CONNECTOR_PORT") or os.environ.get("HTTP_PORT") or "8070")
+    uvicorn.run(api, host="0.0.0.0", port=port)
 
 
 if __name__ == "__main__":

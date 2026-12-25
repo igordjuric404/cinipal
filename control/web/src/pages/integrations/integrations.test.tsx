@@ -244,4 +244,31 @@ describe("Integrations setup page (M04-15)", () => {
     await user.click(screen.getByRole("button", { name: "Save Slack behavior" }));
     expect(await screen.findByText("Slack channel behavior saved")).toBeVisible();
   });
+
+  it("filters and configures the 26-vendor connector catalog across monitoring, observability, chat, incident, and ticketing", async () => {
+    const { user } = renderApp("/integrations", "admin");
+    expect(await screen.findByRole("heading", { name: "Available adapters (26)" })).toBeVisible();
+
+    // Filter by ChatOps category
+    const categoryGroup = screen.getByRole("group", { name: "Filter adapters by category" });
+    await user.click(within(categoryGroup).getByRole("button", { name: "ChatOps" }));
+    expect(screen.getByRole("button", { name: "Configure Microsoft Teams" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Configure Discord" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Configure Mattermost" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Configure Prometheus" })).not.toBeInTheDocument();
+
+    // Search for Prometheus across All categories
+    await user.click(within(categoryGroup).getByRole("button", { name: "All" }));
+    const search = screen.getByRole("searchbox", { name: "Search adapters" });
+    await user.type(search, "Prometheus");
+    expect(screen.getByRole("button", { name: "Configure Prometheus" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Configure Discord" })).not.toBeInTheDocument();
+
+    // Configure Prometheus end-to-end
+    await user.click(screen.getByRole("button", { name: "Configure Prometheus" }));
+    expect(await screen.findByRole("heading", { name: "Connect Prometheus" })).toBeVisible();
+    await user.type(screen.getByLabelText("Bearer token"), "prom_live_valid_token");
+    await user.click(screen.getByRole("button", { name: "Connect and verify" }));
+    expect(await screen.findByText(/Connected Prometheus Prod/)).toBeVisible();
+  });
 });

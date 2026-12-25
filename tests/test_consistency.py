@@ -10,8 +10,10 @@ when one of them drifts, so adding a kind or a fix cannot silently miss a file.
 import json
 
 import faults
+from tools.registry import InMemoryToolRegistry, ToolKind, ToolPermission, seed_demo_tools
 from app import messages as M
 from app import metering
+from app.store import CANDIDATE_COMPONENTS, HYPOTHESIS_STATUSES
 from conftest import ROOT, load_oracle
 
 ORACLE = load_oracle()
@@ -35,6 +37,15 @@ def test_connector_fix_table_matches_demo_fix_endpoints():
         assert spec["param"] == faults.FIXES[spec["path"]], action
 
 
+def test_registered_fix_action_names_equal_fix_actions_keys():
+    registry = InMemoryToolRegistry()
+    rows = seed_demo_tools(registry)
+    assert {row.name for row in rows} == set(M.FIX_ACTIONS)
+    for row in rows:
+        assert row.kind is ToolKind.WRITE
+        assert row.permission is ToolPermission.NEEDS_APPROVAL
+
+
 def test_param_rule_is_the_same_in_connector_and_demo():
     assert M.PARAM_RE.pattern == faults.PARAM_RE.pattern
 
@@ -53,7 +64,13 @@ def test_schema_component_lists_are_identical():
     a = schema_enum("properties", "root_cause", "properties", "component")
     b = schema_enum("properties", "root_cause", "properties", "trigger_component")
     c = schema_enum("properties", "ruled_out", "items", "properties", "component")
-    assert a == b == c
+    d = schema_enum("properties", "hypotheses", "items", "properties", "component")
+    e = schema_enum("properties", "symptoms", "items", "properties", "component")
+    f = schema_enum("properties", "causal_chain", "items", "properties", "from_component")
+    g = schema_enum("properties", "causal_chain", "items", "properties", "to_component")
+    assert a == b == c == d == e == f == g
+    assert tuple(a) == CANDIDATE_COMPONENTS
+    assert tuple(schema_enum("properties", "hypotheses", "items", "properties", "status")) == HYPOTHESIS_STATUSES
 
 
 def test_oracle_matches_demo_kinds_and_fixes():

@@ -5,6 +5,14 @@ services:
       context: ..
       dockerfile: control/Dockerfile
     image: cinipal-web:latest
+    user: "1000:1000"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
     environment:
       CINIPAL_PUBLIC_URL: ${CINIPAL_PUBLIC_URL:-http://localhost:3100}
       CINIPAL_OIDC_ISSUER: ${CINIPAL_OIDC_ISSUER:-}
@@ -16,6 +24,7 @@ services:
       CINIPAL_DEV_INSECURE_COOKIES: ${CINIPAL_DEV_INSECURE_COOKIES:-0}
       CINIPAL_CONNECTOR_SERVICE_KEY: ${CINIPAL_CONNECTOR_SERVICE_KEY:-}
       CINIPAL_KEK_PATH: /run/secrets/cinipal_kek
+      CINIPAL_KMS_KEY_ID: ${CINIPAL_KMS_KEY_ID:-}
       DATABASE_URL: ${DATABASE_URL:-postgresql://${POSTGRES_USER:-cinipal}:${POSTGRES_PASSWORD:-cinipal}@postgres:5432/${POSTGRES_DB:-cinipal}}
     volumes:
       # A volume, not a compose secret: a VM whose .env names a missing file must still start.

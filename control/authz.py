@@ -44,6 +44,7 @@ ROLE_PERMISSIONS: dict[str, str] = {
     "triggers.manage": "admin",
     "analytics.read": "admin",
     "limits.manage": "admin",
+    "users.manage": "admin",
 }
 
 # Minimum permission required for API path prefixes (REQ-GOV-211, REQ-WF-117).
@@ -53,12 +54,20 @@ ROUTE_PREFIX_PERMISSIONS: tuple[tuple[str, str], ...] = (
     ("/api/v1/events", "events.read"),
     ("/events", "events.read"),
     ("/api/v1/actions", "actions.policy"),
+    ("/api/v1/activity", "actions.policy"),
+    ("/api/v1/activity.csv", "actions.policy"),
+    ("/admin/activity", "actions.policy"),
+    ("/admin/activity.csv", "actions.policy"),
     ("/api/v1/keys", "keys.manage_own"),
     ("/api/v1/triggers", "triggers.manage"),
     ("/api/v1/analytics", "analytics.read"),
     ("/admin/analytics", "analytics.read"),
     ("/admin/usage", "analytics.read"),
     ("/admin/limits", "limits.manage"),
+    ("/settings/usage", "limits.manage"),
+    ("/api/v1/settings/usage", "limits.manage"),
+    ("/api/v1/users", "users.manage"),
+    ("/connections", "connections.manage"),
 )
 
 
