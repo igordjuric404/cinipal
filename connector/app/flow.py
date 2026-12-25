@@ -29,7 +29,8 @@ from tools.registry import (
     seed_builtin_tools,
 )
 
-from . import audit, budget, caps, causal, kb, limits, metering
+from . import agent as agent_mod
+from . import audit, budget, caps, causal, kb, limits, metering, parallel_tests
 from . import messages as M
 from .actor import ActorResult
 from .agent import TIMEOUT, run_turn
@@ -38,6 +39,7 @@ from .feedback import FeedbackHandler
 from .issues import Issues
 from .outbound import OutboundClient
 from .policy import policy_store_for_store, seed_default_policies
+from .roles import Communicator
 from .runbook import Runbooks
 from .store import DEFAULT_ORG_ID, InvalidSessionTransitionError
 from .store import action_history as store_action_history
@@ -172,6 +174,7 @@ class Flow:
         self.runbooks = Runbooks(self)  # feature B: the runbook draft after "Recovered"
         self.feedback = FeedbackHandler(self)  # M10-13: thumbs feedback on reports and answers
         self.issues = Issues(self)
+        self.communicator = Communicator(update_fn=self.update_quiet)
 
     def _action_audit_context(
         self,
@@ -1090,6 +1093,54 @@ class Flow:
         self._transition_session(inv_id, "idle")
         return {"ok": True, "body": result.get("result") or {}}
 
+    def run_hypothesis_tests(
+        self,
+        cid: str,
+        inv_id: str,
+        *,
+        channel_name: str = "",
+        alert_text: str = "",
+        status_ts: str | None = None,
+        hypotheses: list[dict] | None = None,
+        runner: Callable[[dict, str, str], dict] | None = None,
+        max_parallel: int | None = None,
+        round_num: int = 1,
+        data_scope: list[str] | None = None,
+    ) -> dict:
+        """Test all open hypotheses for an investigation in parallel child runs (M07-02)."""
+        limit = max_parallel if max_parallel is not None else parallel_tests.max_parallel_from_env()
+        exec_runner = runner
+        if exec_runner is None:
+            def _flow_runner(input_obj: dict, cname: str, _child_run_id: str) -> dict:
+                return agent_mod.run_turn(
+                    cid,
+                    "test",
+                    input_obj,
+                    lambda _obj: None,
+                    cname,
+                    timeout=TIMEOUT,
+                    role="investigator",
+                )
+            exec_runner = _flow_runner
+
+        return parallel_tests.run_parallel_hypothesis_tests(
+            self.store,
+            self.org_id,
+            inv_id,
+            incident_id=cid,
+            channel_name=channel_name or self.channel_name(cid),
+            alert_text=alert_text,
+            hypotheses=hypotheses,
+            runner=exec_runner,
+            max_parallel=limit,
+            round_num=round_num,
+            data_scope=data_scope,
+            events=self.events,
+            communicator=self.communicator,
+            status_ts=status_ts,
+            worker_id=self.workflow.worker_id,
+        )
+
     def _run_post_root_cause_step(
         self,
         cid: str,
@@ -1108,6 +1159,18 @@ class Flow:
             recorded = store_hypotheses.record_investigate_result(
                 self.store, self.org_id, inv_id, body
             )
+            # M07-02: when parallel mode is enabled (>1) and open hypotheses remain, test them in parallel.
+            # When INVESTIGATE_MAX_PARALLEL=1, the single investigate path is unchanged.
+            parallel_limit = parallel_tests.max_parallel_from_env()
+            open_hyps = [h for h in recorded["hypotheses"] if h["status"] == "open"]
+            test_round = None
+            if parallel_limit > 1 and open_hyps:
+                test_round = self.run_hypothesis_tests(
+                    cid,
+                    inv_id,
+                    hypotheses=open_hyps,
+                    max_parallel=parallel_limit,
+                )
             ev_row = recorded["summary_evidence"]
             # Feature B: "Seen before" is counted by plain code from the KB notes of the cited runbook.
             seen = kb.seen_before((body.get("seen_before") or {}).get("source"))
@@ -1126,6 +1189,9 @@ class Flow:
                     "hypothesis_ids": [h["id"] for h in recorded["hypotheses"]],
                     "causal_ok": causal_check.ok,
                     "causal_issues": causal_check.reasons,
+                    "parallel_test_run_ids": (
+                        [r["child_run_id"] for r in test_round["runs"]] if test_round else []
+                    ),
                 },
                 investigation_id=inv_id,
             )

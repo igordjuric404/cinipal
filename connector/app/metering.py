@@ -51,6 +51,9 @@ COST_BASES: tuple[str, ...] = (
 # Maps every agent turn name (and direct action name) to one of the five billable actions.
 TURN_TO_BILLABLE_ACTION: dict[str, str] = {
     "investigate": "investigation",
+    "test": "investigation",
+    "verifier": "investigation",
+    "communicator": "task",
     "ask": "chat",
     "verify": "incident",
     "runbook": "task",

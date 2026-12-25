@@ -1,0 +1,130 @@
+{
+  "title": "Cinipal hypothesis test result",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "hypothesis_id",
+    "status",
+    "evidence",
+    "reason",
+    "data_sources"
+  ],
+  "properties": {
+    "hypothesis_id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The UUID of the hypothesis being tested."
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "open",
+        "confirmed",
+        "ruled_out",
+        "traced_downstream"
+      ],
+      "description": "Resulting hypothesis status after testing against available data."
+    },
+    "evidence": {
+      "type": "array",
+      "items": {
+        "anyOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "query",
+              "excerpt",
+              "ts"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "kind": {
+                "const": "log"
+              },
+              "query": {
+                "type": "string"
+              },
+              "excerpt": {
+                "type": "string"
+              },
+              "ts": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "query",
+              "value",
+              "ts"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "kind": {
+                "const": "metric"
+              },
+              "query": {
+                "type": "string"
+              },
+              "value": {
+                "type": "number"
+              },
+              "ts": {
+                "type": "string"
+              }
+            }
+          }
+        ]
+      }
+    },
+    "reason": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Short explanation of why the hypothesis received this status."
+    },
+    "data_sources": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "metrics",
+        "logs",
+        "traces",
+        "deploys",
+        "code"
+      ],
+      "properties": {
+        "metrics": {
+          "type": "string",
+          "enum": ["checked", "skipped", "error", "unavailable"]
+        },
+        "logs": {
+          "type": "string",
+          "enum": ["checked", "skipped", "error", "unavailable"]
+        },
+        "traces": {
+          "type": "string",
+          "enum": ["unavailable", "checked", "skipped", "error"]
+        },
+        "deploys": {
+          "type": "string",
+          "enum": ["unavailable", "checked", "skipped", "error"]
+        },
+        "code": {
+          "type": "string",
+          "enum": ["unavailable", "checked", "skipped", "error"]
+        }
+      }
+    }
+  }
+}
