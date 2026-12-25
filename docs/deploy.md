@@ -72,6 +72,21 @@ Use Way 1 for updates. Way 2 unpacks over old files and does not remove them.
 2. Start the laptop: `make up`
 3. Check: `curl -s localhost:8070/healthz` shows `"socket_mode":"connected"`.
 
+## Encryption at rest (AES-256)
+
+Every stored byte is encrypted with AES-256 at two layers (REQ-DEP-160):
+
+1. **Host disk (Docker data root and Postgres data):**
+   - Put Docker's data root (`/var/lib/docker` by default) on an AES-256 encrypted block device so every Docker volume (`connector-data`, `cinipal-kb`, `standin-data`, `cinipal-agent-state-*`, and Postgres data) is encrypted at rest.
+   - **Linux VMs (LUKS2):** format the data volume with `cryptsetup luksFormat --cipher aes-xts-plain64 --key-size 512 /dev/<disk>`, unlock with `cryptsetup open /dev/<disk> docker-data`, mount at `/var/lib/docker`, and restart Docker.
+   - **Cloud VMs:** enable provider KMS volume encryption (AWS EBS AES-256, GCP CMEK/PD encryption, or Azure Managed Disk SSE) on the VM root and data volumes.
+   - **Verify:** run `python3 scripts/encryption_check.py` on the host. It reads `docker info` (`DockerRootDir`) and inspects the backing mount/block device (`dm-crypt` / `CRYPT-LUKS*`) to confirm encryption.
+
+2. **Application-level envelope encryption (`common/crypto.py`):**
+   - Secrets (`secrets.ciphertext`) and any column holding customer or tool text use AES-256-GCM envelope encryption with one versioned 256-bit DEK per org (`org_keys`), a fresh 96-bit random nonce per record, and `(org_id, purpose, record_id)` AAD.
+   - Provide the KEK via `CINIPAL_KMS_KEY_ID` (KMS) or `CINIPAL_KEK_FILE` (mode `0600`, auto-created on first start if absent). KEK rotation re-wraps `org_keys.wrapped_dek` in O(1) without re-encrypting stored rows.
+   - Keep `CINIPAL_KEK_FILE` outside any volume mounted into agent containers.
+
 ## If something fails
 
 - `cannot SSH`: check the alias with `ssh cinipal-vm true`.
