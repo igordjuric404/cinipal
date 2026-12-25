@@ -1,13 +1,22 @@
-"""Repository functions for the append-only audit_events table. There is no update or delete."""
+"""Repository functions for the append-only audit_events table.
+
+App writers run as cinipal_app (INSERT and SELECT only). Expired day partitions are dropped
+exclusively by the audit_retention role (M06-07)."""
 
 import copy
+import re
 from collections.abc import Iterable
+from datetime import date, datetime, timedelta, timezone
 
+from psycopg import sql
 from psycopg.types.json import Jsonb
 
 from .db import now_utc, str_uuid, to_iso
 
 APP_ROLE = "cinipal_app"
+RETENTION_ROLE = "audit_retention"
+RETENTION_LOCK_ID = 40607
+_PARTITION_RE = re.compile(r"^audit_events_(\d{4})_(\d{2})_(\d{2})$")
 
 COLUMNS: tuple[str, ...] = (
     "event_id", "org_id", "time", "category", "activity_type",
@@ -19,8 +28,19 @@ COLUMNS: tuple[str, ...] = (
 _COLUMN_SQL = ", ".join(COLUMNS)
 _INSERT_SQL = (
     f"INSERT INTO audit_events ({_COLUMN_SQL}) VALUES ({', '.join(['%s'] * len(COLUMNS))}) "
-    "ON CONFLICT (event_id) DO NOTHING"
+    "ON CONFLICT (event_id, time) DO NOTHING"
 )
+
+
+def _utc_datetime(value: datetime | str) -> datetime:
+    parsed = datetime.fromisoformat(value) if isinstance(value, str) else value
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def _utc_date(value: datetime | str) -> date:
+    return _utc_datetime(value).date()
 
 
 def _params(row: dict) -> list:
@@ -37,9 +57,14 @@ def _norm_audit(row: dict) -> dict:
 
 def insert_in_transaction(conn, rows: Iterable[dict]) -> None:
     """Insert as the app role inside the caller's transaction. An event_id already stored is skipped."""
+    batch = list(rows)
+    if not batch:
+        return
+    for day in sorted({_utc_date(r["time"]) for r in batch}):
+        conn.execute("SELECT audit_events_ensure_partition(%s)", (day,))
     conn.execute(f"SET LOCAL ROLE {APP_ROLE}")
     with conn.cursor() as cur:
-        cur.executemany(_INSERT_SQL, (_params(r) for r in rows))
+        cur.executemany(_INSERT_SQL, (_params(r) for r in batch))
     conn.execute("RESET ROLE")
 
 
@@ -106,3 +131,78 @@ def list_audit_events(
             [org_id, *wanted.values()],
         ).fetchall()
     return [_norm_audit(r) for r in rows]
+
+
+def _partition_day(name: str) -> date | None:
+    match = _PARTITION_RE.match(name)
+    if not match:
+        return None
+    return date(int(match.group(1)), int(match.group(2)), int(match.group(3)))
+
+
+def list_audit_partitions(store) -> list[str]:
+    """List child partition table names of audit_events, sorted chronologically."""
+    if store.is_memory:
+        return []
+    with store.connection() as conn:
+        rows = conn.execute(
+            """
+            SELECT c.relname
+              FROM pg_inherits i
+              JOIN pg_class p ON p.oid = i.inhparent
+              JOIN pg_namespace pn ON pn.oid = p.relnamespace
+              JOIN pg_class c ON c.oid = i.inhrelid
+             WHERE pn.nspname = 'public' AND p.relname = 'audit_events'
+             ORDER BY c.relname
+            """
+        ).fetchall()
+    return [r["relname"] for r in rows]
+
+
+def prune_audit_events(store, cutoff: datetime) -> dict:
+    """Drop expired audit day partitions (as `audit_retention` on Postgres) or expired rows (MemoryStore)."""
+    if cutoff.tzinfo is None:
+        raise ValueError("cutoff must have a time zone")
+    cutoff_utc = cutoff.astimezone(timezone.utc)
+
+    if store.is_memory:
+        with store.db.lock:
+            expired_ids = [
+                eid for eid, row in store.db.audit_events.items()
+                if _utc_datetime(row["time"]) < cutoff_utc
+            ]
+            for eid in expired_ids:
+                del store.db.audit_events[eid]
+            return {"dropped_partitions": [], "deleted_rows": len(expired_ids)}
+
+    dropped: list[str] = []
+    with store.connection() as conn:
+        conn.execute("SELECT pg_advisory_xact_lock(%s)", (RETENTION_LOCK_ID,))
+        conn.execute(f"SET LOCAL ROLE {RETENTION_ROLE}")
+        rows = conn.execute(
+            """
+            SELECT c.relname
+              FROM pg_inherits i
+              JOIN pg_class p ON p.oid = i.inhparent
+              JOIN pg_namespace pn ON pn.oid = p.relnamespace
+              JOIN pg_class c ON c.oid = i.inhrelid
+             WHERE pn.nspname = 'public' AND p.relname = 'audit_events'
+             ORDER BY c.relname
+            """
+        ).fetchall()
+        for row in rows:
+            part_name = row["relname"]
+            part_day = _partition_day(part_name)
+            if part_day is None:
+                continue
+            part_end = datetime(part_day.year, part_day.month, part_day.day, tzinfo=timezone.utc) + timedelta(days=1)
+            if part_end <= cutoff_utc:
+                conn.execute(
+                    sql.SQL("ALTER TABLE public.audit_events DETACH PARTITION public.{}").format(
+                        sql.Identifier(part_name)
+                    )
+                )
+                conn.execute(sql.SQL("DROP TABLE IF EXISTS public.{}").format(sql.Identifier(part_name)))
+                dropped.append(part_name)
+        conn.execute("RESET ROLE")
+    return {"dropped_partitions": dropped, "deleted_rows": None}
