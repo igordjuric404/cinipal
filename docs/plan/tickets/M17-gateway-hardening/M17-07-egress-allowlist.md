@@ -3,7 +3,7 @@ id: M17-07
 title: Egress allow list for Cinipal services
 epic: M17
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: []
 reqs: [REQ-INT-016]
@@ -28,10 +28,10 @@ Make the gateway's outbound HTTP client refuse destinations by default. D18 supe
 
 ## Acceptance criteria
 
-- [ ] REQ-INT-016: with a non-empty list, a request to an unlisted domain is rejected before any socket is opened (unit test with a fake transport that records calls).
-- [ ] An empty or omitted list makes no transport call by default; the explicit admin allow-all flag opts in to the legacy behavior (unit tests).
-- [ ] IP literals and private ranges are refused unless listed (unit test).
-- [ ] Each refusal writes an event with the host (no URL query string, no token).
+- [x] REQ-INT-016: with a non-empty list, a request to an unlisted domain is rejected before any socket is opened (unit test with a fake transport that records calls).
+- [x] An empty or omitted list makes no transport call by default; the explicit admin allow-all flag opts in to the legacy behavior (unit tests).
+- [x] IP literals and private ranges are refused unless listed (unit test).
+- [x] Each refusal writes an event with the host (no URL query string, no token).
 
 ## Tests
 

@@ -46,7 +46,7 @@ then run `make plan`. Tickets that wait on an open decision are not listed as re
 
 ## Board
 
-**167 live tickets in 18 epics** (10 dropped). Requirements done: 7 of 632. todo: 165 · in-progress: 0 · review: 0 · blocked: 0 · needs-attention: 0 · done: 2 · dropped: 10
+**167 live tickets in 18 epics** (10 dropped). Requirements done: 8 of 632. todo: 164 · in-progress: 0 · review: 0 · blocked: 0 · needs-attention: 0 · done: 3 · dropped: 10
 
 | Epic | Title | Phase | Status | Tickets | todo | in progress | review | blocked | attention | done |
 |---|---|---|---|---|---|---|---|---|---|---|
@@ -65,7 +65,7 @@ then run `make plan`. Tickets that wait on an open decision are not listed as re
 | [M13](tickets/M13-evals-models/EPIC.md) | Evals and models | 2 | todo | 8 | 7 | 0 | 0 | 0 | 0 | 0 |
 | [M14](tickets/M14-world-model/EPIC.md) | World model | 3 | todo | 2 | 2 | 0 | 0 | 0 | 0 | 0 |
 | [M15](tickets/M15-workers-tasks/EPIC.md) | Workers, tasks, issues | 3 | todo | 5 | 4 | 0 | 0 | 0 | 0 | 0 |
-| [M17](tickets/M17-gateway-hardening/EPIC.md) | Deployment hardening | 3 | todo | 12 | 9 | 0 | 0 | 0 | 0 | 0 |
+| [M17](tickets/M17-gateway-hardening/EPIC.md) | Deployment hardening | 3 | todo | 12 | 8 | 0 | 0 | 0 | 0 | 1 |
 | [M18](tickets/M18-more-surfaces/EPIC.md) | More surfaces and sources | 3 | todo | 1 | 1 | 0 | 0 | 0 | 0 | 0 |
 | [M19](tickets/M19-enterprise-identity/EPIC.md) | Enterprise identity | 4 | dropped | 2 | 0 | 0 | 0 | 0 | 0 | 0 |
 
@@ -79,7 +79,7 @@ See "Needs your attention" above and [DECISIONS.md](DECISIONS.md).
 
 - none
 
-### Ready to start (16: todo, every dependency done)
+### Ready to start (15: todo, every dependency done)
 
 - [M01-02](tickets/M01-state-store/M01-02-durable-workflow-steps.md) P0 Durable investigation workflow and step records
 - [M02-01](tickets/M02-tool-layer/M02-01-tool-registry-permissions.md) P0 Tool registry and permission model
@@ -96,7 +96,6 @@ See "Needs your attention" above and [DECISIONS.md](DECISIONS.md).
 - [M15-02](tickets/M15-workers-tasks/M15-02-owner-and-admin-checks.md) P1 Session owner and admin checks
 - [M15-03](tickets/M15-workers-tasks/M15-03-posting-controls.md) P1 Incident posting controls - proactive switch, pinned summary, mentions always answered
 - [M17-04](tickets/M17-gateway-hardening/M17-04-container-hardening.md) P1 Container hardening - non-root, no escalation, dropped capabilities
-- [M17-07](tickets/M17-gateway-hardening/M17-07-egress-allowlist.md) P1 Egress allow list for Cinipal services
 
 ### M01 State store and durable runs
 
@@ -345,7 +344,7 @@ See "Needs your attention" above and [DECISIONS.md](DECISIONS.md).
 | [M17-04](tickets/M17-gateway-hardening/M17-04-container-hardening.md) | Container hardening - non-root, no escalation, dropped capabilities | P1 | M | todo | — | 1 |
 | [M17-05](tickets/M17-gateway-hardening/M17-05-gateway-runtime.md) | Gateway runtime - health | P1 | M | todo | M02-05 | 1 |
 | [M17-06](tickets/M17-gateway-hardening/M17-06-internal-tls.md) | Internal TLS between services (single-tenant) | P1 | M | dropped | M17-02 | 0 |
-| [M17-07](tickets/M17-gateway-hardening/M17-07-egress-allowlist.md) | Egress allow list for Cinipal services | P1 | M | todo | — | 1 |
+| [M17-07](tickets/M17-gateway-hardening/M17-07-egress-allowlist.md) | Egress allow list for Cinipal services | P1 | M | done | — | 1 |
 | [M17-08](tickets/M17-gateway-hardening/M17-08-gateway-http-audit.md) | Gateway HTTP audit records, secret-free | P1 | M | todo | M06-01, M06-02, M17-07 | 2 |
 | [M17-09](tickets/M17-gateway-hardening/M17-09-declarative-integrations-file.md) | Declarative integrations file | P1 | S | dropped | M02-03 | 0 |
 | [M17-10](tickets/M17-gateway-hardening/M17-10-sandbox-stop-and-resume.md) | Sandbox stop and resume | P1 | M | todo | M01-02 | 2 |
@@ -386,3 +385,5 @@ Newest last. One line per change: date, who, what. Never delete lines.
 | 2026-12-15 | Claude | Slack tokens checked (both bots ok in cinipal.slack.com, all scopes granted, Socket Mode ok). Codex CLI reinstalled (0.177.4, ChatGPT login); one smoke call ok. D23 Codex verification-only, hook + tests added; ticket M13-08 added. `.env` backend set to codex until the Cursor key exists. |
 | 2026-12-15 | Claude | D24: Codex model pinned to `gpt-6-luna` (smoke call ok); hook blocks any Codex run without it. |
 | 2026-12-25 | Devin | Aligned `PLAN.md` §4 with decisions D5 (`make lock`) and D6 (build-agent commits); recorded owner sign-off on D19 (credentials). |
+| 2026-12-25 | Devin | Completed M01-01: added Postgres 16 compose service, org-scoped SQL migration + runner, `connector/app/store/` repositories, DB-backed EventLog/Flow restore, unit tests, and `scripts/state_check.py` (real Postgres check passed). |
+| 2026-12-25 | Devin | M17-07: added the gateway egress HTTP allow list with D18 fail-safe defaults, exact and wildcard host matching, IP-literal refusal and refusal events. |

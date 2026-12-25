@@ -20,6 +20,7 @@ services:
       - ../demo:/repo/demo:ro
       - ../standin:/repo/standin:ro
       - ../agent:/repo/agent:ro
+      - ../gateway:/repo/gateway:ro
       - ../e2e:/repo/e2e:ro
       - ../deploy:/repo/deploy:ro
       - ../scripts:/repo/scripts:ro
