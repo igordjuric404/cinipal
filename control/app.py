@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import logging
+import time
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -14,10 +15,11 @@ from starlette.routing import Match
 
 from api.errors import ApiError, ErrorCode, error_response, register_error_handlers
 
-from .api import analytics, auth, keys, mcp, slack_actor
+from .api import analytics, auth, keys, mcp, slack_actor, users
 from .api import limits as limits_api
 from .api import sessions as sessions_api
 from .api import usage as usage_api
+from .audit import is_v1_api_path, record_api_request
 from .auth import allowed_methods_for_request, enforce_request_auth, is_public_api_path
 from .oidc import OidcClient
 from .ratelimit import MemoryRateLimiter, RateLimiter
@@ -43,7 +45,7 @@ async def _refresh_loop(sessions: SessionService) -> None:
 
 def create_app(settings: Settings, store: AuthStore, org_id: str, *, oidc: OidcClient | None = None,
                clock: Clock = utc_now, rate_limiter: RateLimiter | None = None,
-               routers: Sequence[APIRouter] = (), limit_store=None) -> FastAPI:
+               routers: Sequence[APIRouter] = (), limit_store=None, audit_store=None) -> FastAPI:
     oidc = oidc or OidcClient(settings)
     sessions = SessionService(settings, store, oidc, clock)
     rate_limiter = rate_limiter or MemoryRateLimiter()
@@ -62,6 +64,7 @@ def create_app(settings: Settings, store: AuthStore, org_id: str, *, oidc: OidcC
     app.state.sessions = sessions
     app.state.rate_limiter = rate_limiter
     app.state.limit_store = limit_store if limit_store is not None else getattr(store, "db", None)
+    app.state.audit_store = audit_store if audit_store is not None else getattr(store, "db", None)
     register_error_handlers(app)
 
     @app.middleware("http")
@@ -91,12 +94,25 @@ def create_app(settings: Settings, store: AuthStore, org_id: str, *, oidc: OidcC
             response.headers["Cache-Control"] = "no-store"
         return response
 
+    # Registered after `protect` so it wraps outermost and records every /api/v1 request,
+    # including 401/403/429 responses returned by `protect`.
+    @app.middleware("http")
+    async def audit_api_requests(request: Request, call_next):
+        if not is_v1_api_path(request.url.path):
+            return await call_next(request)
+        started = time.monotonic()
+        response = await call_next(request)
+        duration_ms = max(0, int((time.monotonic() - started) * 1000))
+        record_api_request(request.app.state, request, response, duration_ms=duration_ms)
+        return response
+
     @app.get("/healthz")
     def healthz():
         return {"ok": True}
 
     app.include_router(auth.router)
     app.include_router(keys.router)
+    app.include_router(users.router)
     app.include_router(limits_api.router)
     app.include_router(slack_actor.router)
     app.include_router(sessions_api.router)

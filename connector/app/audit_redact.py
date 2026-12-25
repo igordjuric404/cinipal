@@ -56,6 +56,7 @@ HEADER_FIELD_NAMES = frozenset({"headers", "request_headers", "response_headers"
 # Additional secret forms beyond messages.redact: Bearer/Basic auth values, key=value secret
 # forms in URLs/logs, and long hex secrets (32+ hex).
 _AUTH_SCHEME_RE = re.compile(r"\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}\b", re.IGNORECASE)
+_CINIPAL_KEY_RE = re.compile(r"\bnk_(?:personal|mcp|admin|service_account)_[A-Za-z0-9_-]{20,}\b")
 _KV_SECRET_RE = re.compile(
     r"(?i)(\b[A-Za-z0-9_.-]*(?:api_?key|token|secret|password|passwd|pwd)\s*=\s*)([^\s&;,\"']+)"
 )
@@ -138,6 +139,16 @@ ACTIVITY_ALLOWLIST: dict[str, frozenset[str]] = {
     "channel_seen": frozenset({"type"}),
     "bot_joined": frozenset({"type"}),
     "error": frozenset({"type"}),
+    # Identity, role, and API events (M06-06)
+    "auth.login": frozenset({"type", "auth_method", "session_id", "outcome"}),
+    "auth.logout": frozenset({"type", "auth_method", "session_id", "outcome"}),
+    "auth.failed": frozenset({"type", "auth_method", "error_code", "http_status", "outcome"}),
+    "role.changed": frozenset({"type", "target_user_id", "old_role", "new_role", "outcome"}),
+    "api.request": frozenset({
+        "type", "method", "path_template", "path", "http_status", "status_code",
+        "principal_id", "principal_type", "auth_method",
+        "headers", "request_headers", "response_headers", "duration_ms", "outcome",
+    }),
     # API and outbound integration events (REQ-GOV-099 / M06-05 / M06-06)
     "api_request": frozenset({
         "type", "method", "url", "path", "http_status", "status_code",
@@ -177,7 +188,7 @@ _USAGE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$")
 # (secret stripping still runs on every string).
 _TIMESTAMP_OR_ID_KEYS = frozenset({
     "message_ts", "reply_ts", "ts", "thread_ts", "session_id", "draft_id",
-    "runbook_id", "cited_runbook_id", "body_hash",
+    "runbook_id", "cited_runbook_id", "body_hash", "target_user_id", "principal_id",
 })
 
 
@@ -337,6 +348,7 @@ def redact_secrets(text: str) -> str:
     """Strip tokens and env secret forms (via messages.redact), auth schemes, key=value secrets, and long hex."""
     cleaned = M.redact(text)
     cleaned = _AUTH_SCHEME_RE.sub(REDACTED_SECRET, cleaned)
+    cleaned = _CINIPAL_KEY_RE.sub(REDACTED_SECRET, cleaned)
     cleaned = _KV_SECRET_RE.sub(rf"\1{REDACTED_SECRET}", cleaned)
     cleaned = _LONG_HEX_RE.sub(REDACTED_SECRET, cleaned)
     return cleaned

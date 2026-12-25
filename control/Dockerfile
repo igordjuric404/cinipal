@@ -21,8 +21,11 @@ FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0
 WORKDIR /srv
 COPY control/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-# The store package is shared with the connector and keeps its import name, app.store.
+# The store and audit modules are shared with the connector and keep their import name, app.*.
 COPY connector/app/__init__.py ./app/__init__.py
+COPY connector/app/messages.py ./app/messages.py
+COPY connector/app/audit_redact.py ./app/audit_redact.py
+COPY connector/app/audit.py ./app/audit.py
 COPY connector/app/store ./app/store
 COPY db/migrations /opt/cinipal/migrations
 COPY analytics ./analytics

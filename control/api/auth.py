@@ -11,6 +11,7 @@ from pydantic import BaseModel
 
 from api.errors import ApiError, ErrorCode, error_response
 
+from ..audit import record_auth_failed, record_auth_login, record_auth_logout
 from ..authz import permissions_for_role
 from ..oidc import OidcRejected, OidcUnavailable
 from ..passwords import DUMMY_PASSWORD_HASH, verify_password
@@ -114,30 +115,56 @@ def oidc_login(request: Request, return_to: str | None = None):
 @router.get("/oidc/callback")
 def oidc_callback(request: Request, state: str = "", code: str = "", error: str = ""):
     app = request.app.state
-    if problem := _oidc_problem(app):
-        return _sign_in_failed(request, 403, ErrorCode.permission_denied, problem)
     now = app.sessions.clock()
+    if problem := _oidc_problem(app):
+        record_auth_failed(
+            app, org_id=app.org_id, auth_method="oidc",
+            error_code=ErrorCode.permission_denied.value, http_status=403, time=now,
+        )
+        return _sign_in_failed(request, 403, ErrorCode.permission_denied, problem)
     browser = request.cookies.get(LOGIN_COOKIE, "")
     login = app.store.take_login_state(state, hash_token(browser), now) if state and browser else None
     if login is None:
+        record_auth_failed(
+            app, org_id=app.org_id, auth_method="oidc",
+            error_code=ErrorCode.invalid_argument.value, http_status=400, time=now,
+        )
         return _sign_in_failed(request, 400, ErrorCode.invalid_argument, "This sign-in link is not valid any more.")
     if error or not code:
+        record_auth_failed(
+            app, org_id=login.org_id, auth_method="oidc",
+            error_code=ErrorCode.invalid_argument.value, http_status=400, time=now,
+        )
         return _sign_in_failed(request, 400, ErrorCode.invalid_argument, "The provider did not complete the sign-in.")
     try:
         tokens = app.oidc.exchange_code(code, login.code_verifier)
         identity = app.oidc.verify_id_token(tokens.id_token, login.nonce, now)
     except OidcRejected as exc:
         log.warning("sign-in rejected: %s", exc)
+        record_auth_failed(
+            app, org_id=login.org_id, auth_method="oidc",
+            error_code=ErrorCode.invalid_argument.value, http_status=400, time=now,
+        )
         return _sign_in_failed(request, 400, ErrorCode.invalid_argument, "The provider's answer was not accepted.")
     except OidcUnavailable as exc:
         log.warning("sign-in: %s", exc)
+        record_auth_failed(
+            app, org_id=login.org_id, auth_method="oidc",
+            error_code=ErrorCode.unavailable.value, http_status=503, time=now,
+        )
         return _sign_in_failed(request, 503, ErrorCode.unavailable, "The sign-in provider is not available.")
     user = app.store.upsert_oidc_user(login.org_id, identity.issuer, identity.subject, identity.email)
     if user.status != "active":
+        record_auth_failed(
+            app, org_id=user.org_id, auth_method="oidc",
+            error_code=ErrorCode.permission_denied.value, http_status=403, time=now,
+        )
         return _sign_in_failed(request, 403, ErrorCode.permission_denied, "This account is disabled.")
     app.store.set_last_sign_in(user.org_id, user.id, now)
+    token, session = app.sessions.start_session(user, tokens, auth_method="oidc")
+    record_auth_login(app, user.id, org_id=user.org_id, auth_method="oidc", session_id=session.id, time=now)
     response = RedirectResponse(login.return_to, status_code=302)
-    set_session_cookie(response, app.settings, app.sessions.start(user, tokens, auth_method="oidc"))
+    set_session_cookie(response, app.settings, token)
     set_csrf_cookie(response, app.settings)
     response.delete_cookie(LOGIN_COOKIE, path=LOGIN_COOKIE_PATH, secure=app.settings.secure_cookies,
                            httponly=True, samesite="lax")
@@ -147,15 +174,23 @@ def oidc_callback(request: Request, state: str = "", code: str = "", error: str 
 @router.post("/local/login")
 def local_login(request: Request, body: LocalLoginRequest):
     app = request.app.state
-    if problem := _local_problem(app):
-        raise ApiError(ErrorCode.permission_denied, problem)
     now = app.sessions.clock()
+    if problem := _local_problem(app):
+        record_auth_failed(
+            app, org_id=app.org_id, auth_method="local",
+            error_code=ErrorCode.permission_denied.value, http_status=403, time=now,
+        )
+        raise ApiError(ErrorCode.permission_denied, problem)
     email_norm = body.email.strip().lower()
     if email_norm:
         remaining = app.store.local_login_lockout_remaining(
             app.org_id, email_norm, now, LOCAL_LOCKOUT_WINDOW, LOCAL_LOCKOUT_MAX_FAILURES
         )
         if remaining > 0:
+            record_auth_failed(
+                app, org_id=app.org_id, auth_method="local",
+                error_code=ErrorCode.resource_exhausted.value, http_status=429, time=now,
+            )
             raise ApiError(
                 ErrorCode.resource_exhausted,
                 "Too many failed sign-in attempts. Try again later.",
@@ -167,12 +202,21 @@ def local_login(request: Request, body: LocalLoginRequest):
     if user is None or not user.password_hash or not password_ok:
         if email_norm:
             app.store.record_local_login_attempt(app.org_id, email_norm, now, succeeded=False)
+        record_auth_failed(
+            app, org_id=app.org_id, auth_method="local",
+            error_code=ErrorCode.unauthenticated.value, http_status=401, time=now,
+        )
         raise ApiError(ErrorCode.unauthenticated, "Invalid email or password.")
     if user.status != "active":
+        record_auth_failed(
+            app, org_id=user.org_id, auth_method="local",
+            error_code=ErrorCode.permission_denied.value, http_status=403, time=now,
+        )
         raise ApiError(ErrorCode.permission_denied, "This account is disabled.")
     app.store.record_local_login_attempt(app.org_id, email_norm, now, succeeded=True)
     app.store.set_last_sign_in(user.org_id, user.id, now)
-    token = app.sessions.start(user, auth_method="local")
+    token, session = app.sessions.start_session(user, auth_method="local")
+    record_auth_login(app, user.id, org_id=user.org_id, auth_method="local", session_id=session.id, time=now)
     expires_at = (now + min(app.settings.session_ttl, app.settings.session_max)).isoformat()
     response = JSONResponse(_me_payload(user, expires_at))
     set_session_cookie(response, app.settings, token)
@@ -188,9 +232,14 @@ def me(request: Request):
 
 @router.post("/logout", status_code=204)
 def logout(request: Request):
-    found = request.app.state.sessions.current(request.cookies.get(SESSION_COOKIE))
+    app = request.app.state
+    found = app.sessions.current(request.cookies.get(SESSION_COOKIE))
     if found:
-        request.app.state.sessions.end(found[0])
+        session, user = found
+        app.sessions.end(session)
+        record_auth_logout(
+            app, user.id, org_id=user.org_id, auth_method=session.auth_method, session_id=session.id,
+        )
     response = Response(status_code=204)
-    clear_auth_cookies(response, request.app.state.settings)
+    clear_auth_cookies(response, app.settings)
     return response
