@@ -1,8 +1,49 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useRef, useState } from "react";
 import { useNavigate } from "react-router";
-import { type Extraction, extractInvestigation, startInvestigation } from "../../api/investigations";
+import { type Extraction, extractInvestigation } from "../../api/investigations";
 import { ErrorNotice } from "../../ui/states";
+import { startInvestigationWithOptions } from "./parityApi";
+import type { DepthMode, ParityStartInvestigation } from "./types";
+
+const AVAILABLE_SKILLS = [
+  { id: "lgtm-rca", label: "LGTM RCA" },
+  { id: "k8s-pod-triage", label: "K8s Pod Triage" },
+  { id: "deploy-diff-audit", label: "Deploy Diff Audit" },
+  { id: "webhook-signature-audit", label: "Webhook Audit" },
+  { id: "redis-lock-check", label: "Redis Lock Check" },
+];
+
+const TIMEZONES = [
+  "UTC",
+  "America/New_York",
+  "America/Los_Angeles",
+  "Europe/London",
+  "Europe/Belgrade",
+  "Asia/Tokyo",
+];
+
+const RECENT_ESCALATIONS = [
+  {
+    label: "OrderQueueBacklog · orders-sync",
+    prompt: '[FIRING:1] Alertname: OrderQueueBacklog service=orders-sync environment=production last 15 min "consumer lag"',
+  },
+  {
+    label: "StalePrices · northwind",
+    prompt: '[FIRING:1] Alertname: StalePrices service=orders-sync environment=production last 30 min "price cache"',
+  },
+];
+
+const SUGGESTED_PROMPTS = [
+  {
+    label: "Deploy #4182 regression",
+    prompt: 'Check orders-sync error rate and Redis cache rebuilds after deploy #4182 in last 45 min "lock timeout"',
+  },
+  {
+    label: "Payment webhook 5xx",
+    prompt: 'Why are payment-webhook callbacks failing signature verification in production over the last 20 min?',
+  },
+];
 
 export function Composer({ canRun }: { canRun: boolean }) {
   const client = useQueryClient();
@@ -10,21 +51,48 @@ export function Composer({ canRun }: { canRun: boolean }) {
   const [text, setText] = useState("");
   const [draft, setDraft] = useState<Extraction | null>(null);
   const [newErrorString, setNewErrorString] = useState("");
+  const [depthMode, setDepthMode] = useState<DepthMode>("default");
+  const [referenceTime, setReferenceTime] = useState("");
+  const [timezone, setTimezone] = useState("UTC");
+  const [attachedSkills, setAttachedSkills] = useState<string[]>(["lgtm-rca"]);
   const startingRef = useRef(false);
+
+  const toggleSkill = (skillId: string) => {
+    setAttachedSkills((prev) =>
+      prev.includes(skillId) ? prev.filter((id) => id !== skillId) : [...prev, skillId],
+    );
+  };
 
   const extract = useMutation({
     mutationFn: (raw: string) => extractInvestigation(raw),
     onSuccess: (result) => {
-      setDraft(result);
+      if (referenceTime) {
+        const refMs = Date.parse(referenceTime);
+        if (!Number.isNaN(refMs)) {
+          setDraft({
+            ...result,
+            window: {
+              start: new Date(refMs - 60 * 60_000).toISOString(),
+              end: new Date(refMs).toISOString(),
+              source: "explicit",
+            },
+          });
+        } else {
+          setDraft(result);
+        }
+      } else {
+        setDraft(result);
+      }
       setNewErrorString("");
       start.reset();
     },
   });
 
   const start = useMutation({
-    mutationFn: (body: { question: string; extraction: Extraction }) => startInvestigation(body),
+    mutationFn: (body: ParityStartInvestigation) => startInvestigationWithOptions(body),
     onSuccess: (started) => {
       void client.invalidateQueries({ queryKey: ["investigations"] });
+      void client.invalidateQueries({ queryKey: ["investigations-count"] });
       setText("");
       setDraft(null);
       navigate(`/investigations/${started.id}`);
@@ -55,7 +123,14 @@ export function Composer({ canRun }: { canRun: boolean }) {
         source: draft.window.source,
       },
     };
-    start.mutate({ question: text.trim(), extraction: normalized });
+    start.mutate({
+      question: text.trim(),
+      extraction: normalized,
+      depth_mode: depthMode,
+      skills: attachedSkills,
+      reference_time: referenceTime || null,
+      timezone,
+    });
   };
 
   const addErrorString = () => {
@@ -81,7 +156,9 @@ export function Composer({ canRun }: { canRun: boolean }) {
         <div className="inv-panel-header">
           <div>
             <h2 id="composer-confirm-heading">Review extracted details</h2>
-            <p className="muted inv-panel-hint">Check or edit the entities and time window before starting.</p>
+            <p className="muted inv-panel-hint">
+              Check or edit the entities and time window before starting ({depthMode === "lightning" ? "Lightning" : "Default"} mode · {timezone}).
+            </p>
           </div>
           <button
             type="button"
@@ -189,7 +266,7 @@ export function Composer({ canRun }: { canRun: boolean }) {
 
           <div className="inv-window-section">
             <div className="inv-panel-header">
-              <span className="inv-field-label">Time window (UTC)</span>
+              <span className="inv-field-label">Time window ({timezone})</span>
               <span className={`inv-badge window-${draft.window.source}`}>
                 {draft.window.source === "explicit" ? "Explicit" : "Inferred"}
               </span>
@@ -262,6 +339,25 @@ export function Composer({ canRun }: { canRun: boolean }) {
             Ask a question or paste a Grafana alert to extract entities and a time window.
           </p>
         </div>
+
+        <div className="inv-scope inv-depth-toggle" role="group" aria-label="Depth mode">
+          <button
+            type="button"
+            aria-pressed={depthMode === "default"}
+            disabled={!canRun || extract.isPending}
+            onClick={() => setDepthMode("default")}
+          >
+            Default
+          </button>
+          <button
+            type="button"
+            aria-pressed={depthMode === "lightning"}
+            disabled={!canRun || extract.isPending}
+            onClick={() => setDepthMode("lightning")}
+          >
+            Lightning
+          </button>
+        </div>
       </div>
 
       <form className="inv-composer-form" onSubmit={handleExtract} noValidate>
@@ -277,6 +373,95 @@ export function Composer({ canRun }: { canRun: boolean }) {
           disabled={!canRun || extract.isPending}
           onChange={(event) => setText(event.target.value)}
         />
+
+        <div className="inv-composer-options-row">
+          <div className="inv-field inv-ref-time-field">
+            <label htmlFor="composer-ref-time">Reference time</label>
+            <input
+              id="composer-ref-time"
+              type="datetime-local"
+              className="inv-input inv-mono-input"
+              value={referenceTime}
+              disabled={!canRun || extract.isPending}
+              onChange={(event) => setReferenceTime(event.target.value)}
+            />
+          </div>
+
+          <div className="inv-field inv-tz-field">
+            <label htmlFor="composer-timezone">Timezone</label>
+            <select
+              id="composer-timezone"
+              className="inv-select"
+              value={timezone}
+              disabled={!canRun || extract.isPending}
+              onChange={(event) => setTimezone(event.target.value)}
+            >
+              {TIMEZONES.map((tz) => (
+                <option key={tz} value={tz}>
+                  {tz}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <div className="inv-field">
+          <span className="inv-field-label">Attached skills</span>
+          <div className="inv-chip-list" role="group" aria-label="Skill attachments">
+            {AVAILABLE_SKILLS.map((skill) => {
+              const selected = attachedSkills.includes(skill.id);
+              return (
+                <button
+                  key={skill.id}
+                  type="button"
+                  className={`inv-skill-chip${selected ? " active" : ""}`}
+                  aria-pressed={selected}
+                  disabled={!canRun || extract.isPending}
+                  onClick={() => toggleSkill(skill.id)}
+                >
+                  <span>{selected ? "✓" : "+"}</span>
+                  <span>{skill.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="inv-quickfill-grid">
+          <div className="inv-quickfill-group">
+            <span className="inv-field-label">Recent escalations</span>
+            <div className="inv-chip-list">
+              {RECENT_ESCALATIONS.map((item) => (
+                <button
+                  key={item.label}
+                  type="button"
+                  className="inv-quickfill-btn"
+                  disabled={!canRun || extract.isPending}
+                  onClick={() => setText(item.prompt)}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="inv-quickfill-group">
+            <span className="inv-field-label">Suggested prompts</span>
+            <div className="inv-chip-list">
+              {SUGGESTED_PROMPTS.map((item) => (
+                <button
+                  key={item.label}
+                  type="button"
+                  className="inv-quickfill-btn"
+                  disabled={!canRun || extract.isPending}
+                  onClick={() => setText(item.prompt)}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
 
         {!canRun && (
           <p className="muted inv-panel-hint">You do not have permission to start an investigation.</p>

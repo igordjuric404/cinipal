@@ -3,11 +3,10 @@ import { type FormEvent, useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
 import { ApiError } from "../../api/client";
 import {
-  askFollowUp,
   getInvestigation,
-  type InvestigationDetail,
   type InvestigationSource,
   type InvestigationStatus,
+  listInvestigations,
   reinvestigate,
   sendFeedback,
   steerInvestigation,
@@ -15,7 +14,30 @@ import {
 } from "../../api/investigations";
 import { can, useMe } from "../../auth/session";
 import { EmptyState, ErrorNotice, Loading } from "../../ui/states";
+import {
+  continueTriageInvestigation,
+  decideActionProposal,
+  generatePostmortemDraft,
+  postFollowUp,
+  sendEscalationFeedback,
+  trackInvestigationIssue,
+} from "./parityApi";
 import { ReportMarkdown } from "./ReportMarkdown";
+import {
+  ActionApprovalCard,
+  CompareRunsModal,
+  LiveStreamingPanel,
+  PostmortemModal,
+  TriageAndEscalationPanel,
+  UnifiedTimelinePanel,
+} from "./RunWidgets";
+import type {
+  EnrichedInvestigation,
+  EnrichedInvestigationDetail,
+  FollowUpItem,
+  PostmortemDraft,
+  SteerItem,
+} from "./types";
 
 const STATUS_LABEL: Record<InvestigationStatus, string> = {
   queued: "Queued",
@@ -39,6 +61,13 @@ const THEORY_STATUS_LABEL: Record<Theory["status"], string> = {
   ruled_out: "Ruled out",
 };
 
+const TEAMMATES = [
+  { handle: "Cinipal", label: "@Cinipal (SRE Agent)" },
+  { handle: "admin@example.test", label: "@admin@example.test" },
+  { handle: "member@example.test", label: "@member@example.test" },
+  { handle: "orders-oncall", label: "@orders-oncall" },
+];
+
 function formatAge(iso: string): string {
   const diffMs = Math.max(0, Date.now() - new Date(iso).getTime());
   const minutes = Math.floor(diffMs / 60_000);
@@ -55,7 +84,7 @@ function formatExactTime(iso: string): string {
   return Number.isNaN(date.getTime()) ? iso : date.toISOString().replace("T", " ").slice(0, 19) + " UTC";
 }
 
-function startedByLabel(row: InvestigationDetail): string {
+function startedByLabel(row: EnrichedInvestigationDetail): string {
   if (row.started_by) return row.started_by.email;
   if (row.source === "worker") return "Worker";
   return "—";
@@ -83,15 +112,22 @@ function ThumbIcon({ direction }: { direction: "up" | "down" }) {
   );
 }
 
-interface QueuedEntry {
-  id: number;
+interface LocalSteerEntry {
+  id: string;
   text: string;
+  status: "queued" | "applied";
+}
+
+interface LocalFollowUpEntry {
+  item: FollowUpItem;
+  status: "queued" | "answered";
 }
 
 export function InvestigationRunPage() {
   const { id } = useParams<{ id: string }>();
   const me = useMe();
   const canRun = can(me, "investigations.run");
+  const canReadAll = can(me, "investigations.read_all");
   const client = useQueryClient();
   const navigate = useNavigate();
   const location = useLocation();
@@ -100,31 +136,46 @@ export function InvestigationRunPage() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [highlightedEvidenceId, setHighlightedEvidenceId] = useState<string | null>(null);
   const [steerText, setSteerText] = useState("");
-  const [steers, setSteers] = useState<QueuedEntry[]>([]);
+  const [localSteers, setLocalSteers] = useState<LocalSteerEntry[]>([]);
   const [followUpText, setFollowUpText] = useState("");
-  const [followUps, setFollowUps] = useState<QueuedEntry[]>([]);
+  const [selectionQuote, setSelectionQuote] = useState<string | null>(null);
+  const [localFollowUps, setLocalFollowUps] = useState<LocalFollowUpEntry[]>([]);
   const [feedbackComment, setFeedbackComment] = useState("");
   const [showCommentBox, setShowCommentBox] = useState(false);
   const [feedbackSavedNote, setFeedbackSavedNote] = useState<string | null>(null);
+  const [shareCopied, setShareCopied] = useState(false);
+  const [compareOpen, setCompareOpen] = useState(false);
+  const [postmortemDraft, setPostmortemDraft] = useState<PostmortemDraft | null>(null);
 
   const menuRef = useRef<HTMLDivElement>(null);
+  const followUpInputRef = useRef<HTMLInputElement>(null);
 
   const query = useQuery({
     queryKey: ["investigation", id],
-    queryFn: () => getInvestigation(id!),
+    queryFn: () => getInvestigation(id!) as Promise<EnrichedInvestigationDetail>,
     enabled: Boolean(id),
+  });
+
+  const compareListQuery = useQuery({
+    queryKey: ["investigations-compare", canReadAll ? "all" : "mine"],
+    queryFn: () => listInvestigations({ scope: canReadAll ? "all" : "mine", limit: 20 }),
+    enabled: compareOpen,
   });
 
   useEffect(() => {
     setMenuOpen(false);
     setHighlightedEvidenceId(null);
     setSteerText("");
-    setSteers([]);
+    setLocalSteers([]);
     setFollowUpText("");
-    setFollowUps([]);
+    setSelectionQuote(null);
+    setLocalFollowUps([]);
     setFeedbackComment("");
     setShowCommentBox(false);
     setFeedbackSavedNote(null);
+    setShareCopied(false);
+    setCompareOpen(false);
+    setPostmortemDraft(null);
   }, [id]);
 
   useEffect(() => {
@@ -155,12 +206,26 @@ export function InvestigationRunPage() {
     };
   }, [menuOpen]);
 
+  const highlightEvidence = (evId: string) => {
+    setHighlightedEvidenceId((curr) => (curr === evId ? null : evId));
+    document.getElementById(`evidence-${evId}`)?.scrollIntoView({
+      behavior: "smooth",
+      block: "nearest",
+    });
+  };
+
   const feedbackMut = useMutation({
     mutationFn: ({ value, comment }: { value: "up" | "down"; comment?: string }) =>
       sendFeedback(id!, value, comment),
     onSuccess: (result, variables) => {
-      client.setQueryData<InvestigationDetail | undefined>(["investigation", id], (prev) =>
-        prev ? { ...prev, my_feedback: result.value } : prev,
+      client.setQueryData<EnrichedInvestigationDetail | undefined>(["investigation", id], (prev) =>
+        prev
+          ? {
+              ...prev,
+              my_feedback: result.value,
+              my_feedback_note: variables.comment !== undefined ? variables.comment : prev.my_feedback_note,
+            }
+          : prev,
       );
       if (variables.comment) {
         setFeedbackSavedNote("Feedback note saved.");
@@ -183,16 +248,99 @@ export function InvestigationRunPage() {
   const steerMut = useMutation({
     mutationFn: (message: string) => steerInvestigation(id!, message),
     onSuccess: (_res, message) => {
-      setSteers((prev) => [...prev, { id: Date.now(), text: message }]);
+      const entryId = `local-steer-${Date.now()}`;
+      setLocalSteers((prev) => [...prev, { id: entryId, text: message, status: "queued" }]);
       setSteerText("");
+      window.setTimeout(() => {
+        setLocalSteers((prev) =>
+          prev.map((item) => (item.id === entryId ? { ...item, status: "applied" } : item)),
+        );
+      }, 700);
     },
   });
 
   const followUpMut = useMutation({
-    mutationFn: (question: string) => askFollowUp(id!, question),
-    onSuccess: (_res, question) => {
-      setFollowUps((prev) => [...prev, { id: Date.now(), text: question }]);
+    mutationFn: (payload: { question: string; selection_quote?: string | null }) =>
+      postFollowUp(id!, {
+        question: payload.question,
+        asked_by: me?.user.email ?? "member@example.test",
+        selection_quote: payload.selection_quote ?? null,
+      }),
+    onSuccess: (created) => {
+      setLocalFollowUps((prev) => [...prev, { item: created, status: "queued" }]);
       setFollowUpText("");
+      setSelectionQuote(null);
+      window.setTimeout(() => {
+        setLocalFollowUps((prev) =>
+          prev.map((entry) => (entry.item.id === created.id ? { ...entry, status: "answered" } : entry)),
+        );
+        client.setQueryData<EnrichedInvestigationDetail | undefined>(["investigation", id], (prev) => {
+          if (!prev) return prev;
+          const existing = prev.followups ?? [];
+          if (existing.some((f) => f.id === created.id)) return prev;
+          return { ...prev, followups: [...existing, created] };
+        });
+      }, 350);
+    },
+  });
+
+  const actionDecisionMut = useMutation({
+    mutationFn: ({
+      proposalId,
+      decision,
+    }: {
+      proposalId: string;
+      decision: "approve" | "reject" | "always_allow";
+    }) => decideActionProposal(id!, proposalId, decision),
+    onSuccess: (updated) => {
+      client.setQueryData<EnrichedInvestigationDetail | undefined>(["investigation", id], (prev) =>
+        prev
+          ? {
+              ...prev,
+              action_proposals: (prev.action_proposals ?? []).map((p) => (p.id === updated.id ? updated : p)),
+              timeline: (prev.timeline ?? []).map((t) =>
+                t.ref_id === updated.id ? { ...t, status: updated.status } : t,
+              ),
+            }
+          : prev,
+      );
+    },
+  });
+
+  const continueTriageMut = useMutation({
+    mutationFn: () => continueTriageInvestigation(id!),
+    onSuccess: ({ triage, investigation }) => {
+      client.setQueryData<EnrichedInvestigationDetail | undefined>(["investigation", id], (prev) =>
+        prev ? { ...prev, triage } : prev,
+      );
+      void client.invalidateQueries({ queryKey: ["investigations"] });
+      void navigate(`/investigations/${investigation.id}`, { state: { reinvestedFrom: id } });
+    },
+  });
+
+  const escalationFeedbackMut = useMutation({
+    mutationFn: (value: "helpful" | "noisy") => sendEscalationFeedback(id!, value),
+    onSuccess: (updated) => {
+      client.setQueryData<EnrichedInvestigationDetail | undefined>(["investigation", id], (prev) =>
+        prev ? { ...prev, escalation: updated } : prev,
+      );
+    },
+  });
+
+  const issueMut = useMutation({
+    mutationFn: () => trackInvestigationIssue(id!),
+    onSuccess: (issue) => {
+      client.setQueryData<EnrichedInvestigationDetail | undefined>(["investigation", id], (prev) =>
+        prev ? { ...prev, tracked_issue: issue } : prev,
+      );
+    },
+  });
+
+  const postmortemMut = useMutation({
+    mutationFn: () => generatePostmortemDraft(id!),
+    onSuccess: (draft) => {
+      setMenuOpen(false);
+      setPostmortemDraft(draft);
     },
   });
 
@@ -213,6 +361,19 @@ export function InvestigationRunPage() {
   const inv = query.data;
   const isRunning = inv.status === "running";
 
+  const persistedFollowUps = (inv.followups ?? []).filter(
+    (f) => !localFollowUps.some((local) => local.item.id === f.id),
+  );
+  const allFollowUps: LocalFollowUpEntry[] = [
+    ...persistedFollowUps.map((item) => ({ item, status: "answered" as const })),
+    ...localFollowUps,
+  ];
+
+  const persistedSteers: LocalSteerEntry[] = (inv.steers ?? [])
+    .filter((s: SteerItem) => !localSteers.some((l) => l.text === s.message))
+    .map((s) => ({ id: s.id, text: s.message, status: s.status }));
+  const allSteers = [...persistedSteers, ...localSteers];
+
   const handleSteerSubmit = (event: FormEvent) => {
     event.preventDefault();
     const trimmed = steerText.trim();
@@ -224,7 +385,7 @@ export function InvestigationRunPage() {
     event.preventDefault();
     const trimmed = followUpText.trim();
     if (!trimmed || followUpMut.isPending) return;
-    followUpMut.mutate(trimmed);
+    followUpMut.mutate({ question: trimmed, selection_quote: selectionQuote });
   };
 
   const handleFeedbackClick = (value: "up" | "down") => {
@@ -238,6 +399,40 @@ export function InvestigationRunPage() {
     const trimmed = feedbackComment.trim();
     if (!trimmed) return;
     feedbackMut.mutate({ value: inv.my_feedback, comment: trimmed });
+  };
+
+  const handleAskAboutSelection = (quote: string) => {
+    setSelectionQuote(quote);
+    setFollowUpText((curr) => (curr.trim() ? curr : `Can you explain this part of the RCA?`));
+    followUpInputRef.current?.focus();
+    followUpInputRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+  };
+
+  const handleShare = async () => {
+    try {
+      await navigator.clipboard?.writeText(window.location.href);
+      setShareCopied(true);
+      window.setTimeout(() => setShareCopied(false), 2500);
+    } catch {
+      setShareCopied(false);
+    }
+  };
+
+  const handleSendInNewSession = () => {
+    void navigate("/chat", {
+      state: {
+        seedPrompt: `Follow up on investigation ${inv.id} (${inv.title}) for ${inv.service ?? "orders-sync"}`,
+        fromInvestigationId: inv.id,
+      },
+    });
+  };
+
+  const insertMention = (handle: string) => {
+    setFollowUpText((prev) => {
+      const sep = prev.length > 0 && !prev.endsWith(" ") ? " " : "";
+      return `${prev}${sep}@${handle} `;
+    });
+    followUpInputRef.current?.focus();
   };
 
   return (
@@ -260,10 +455,67 @@ export function InvestigationRunPage() {
       )}
 
       <header className="inv-run-header">
-        <div className="inv-run-title-row">
-          <h1>{inv.title}</h1>
-          <span className={`inv-badge status-${inv.status}`}>{STATUS_LABEL[inv.status]}</span>
+        <div className="inv-run-header-top">
+          <div className="inv-run-title-row">
+            <h1>{inv.title}</h1>
+            <span className={`inv-badge status-${inv.status}`}>{STATUS_LABEL[inv.status]}</span>
+            {inv.confidence !== undefined && (
+              <span
+                className={`inv-badge confidence-${inv.confidence >= 85 ? "high" : inv.confidence >= 60 ? "med" : "low"}`}
+              >
+                {inv.confidence}% confidence
+              </span>
+            )}
+            {inv.depth_mode && (
+              <span className={`inv-badge mode-${inv.depth_mode}`}>
+                {inv.depth_mode === "lightning" ? "Lightning" : "Default"}
+              </span>
+            )}
+          </div>
+
+          <div className="inv-header-actions">
+            <button type="button" className="button" onClick={() => setCompareOpen(true)}>
+              Compare runs
+            </button>
+            {canRun && (
+              <button
+                type="button"
+                className="button"
+                disabled={postmortemMut.isPending}
+                onClick={() => postmortemMut.mutate()}
+              >
+                {postmortemMut.isPending ? "Generating…" : "Postmortem draft"}
+              </button>
+            )}
+            {canRun &&
+              (inv.tracked_issue ? (
+                <a
+                  href={inv.tracked_issue.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="button"
+                >
+                  Tracked: {inv.tracked_issue.key} ↗
+                </a>
+              ) : (
+                <button
+                  type="button"
+                  className="button"
+                  disabled={issueMut.isPending}
+                  onClick={() => issueMut.mutate()}
+                >
+                  {issueMut.isPending ? "Tracking…" : "Track as issue"}
+                </button>
+              ))}
+            <button type="button" className="button" onClick={() => void handleShare()}>
+              {shareCopied ? "Link copied" : "Share"}
+            </button>
+            <button type="button" className="button" onClick={handleSendInNewSession}>
+              Send in new session
+            </button>
+          </div>
         </div>
+
         <dl className="inv-meta">
           <div>
             <dt>Source</dt>
@@ -302,11 +554,42 @@ export function InvestigationRunPage() {
         </dl>
       </header>
 
+      <TriageAndEscalationPanel
+        triage={inv.triage}
+        escalation={inv.escalation}
+        canRun={canRun}
+        continuing={continueTriageMut.isPending}
+        feedbackPending={escalationFeedbackMut.isPending}
+        onContinue={() => continueTriageMut.mutate()}
+        onEscalationFeedback={(val) => escalationFeedbackMut.mutate(val)}
+        onHighlightEvidence={highlightEvidence}
+      />
+
+      {inv.agents && inv.agents.length > 0 && (
+        <LiveStreamingPanel isRunning={isRunning} agents={inv.agents} />
+      )}
+
       <div className="inv-run-grid">
         <div className="inv-run-main">
+          {(inv.action_proposals ?? []).map((proposal) => (
+            <ActionApprovalCard
+              key={proposal.id}
+              proposal={proposal}
+              canRun={canRun}
+              isPending={actionDecisionMut.isPending}
+              onDecide={(decision) => actionDecisionMut.mutate({ proposalId: proposal.id, decision })}
+              onHighlightEvidence={highlightEvidence}
+            />
+          ))}
+
           <section className="inv-panel" aria-labelledby="heading-report">
             <div className="inv-panel-header">
-              <h2 id="heading-report">Report</h2>
+              <div className="inv-approval-title-row">
+                <h2 id="heading-report">Report</h2>
+                {inv.report && inv.confidence !== undefined && (
+                  <span className="inv-sub">RCA confidence {inv.confidence}%</span>
+                )}
+              </div>
               {canRun && (
                 <div className="inv-report-actions">
                   <div className="inv-feedback-group" role="group" aria-label="Report feedback">
@@ -355,6 +638,26 @@ export function InvestigationRunPage() {
                           <span>{reinvestigateMut.isPending ? "Starting…" : "Reinvestigate alert"}</span>
                           <span className="inv-menu-tag">Default</span>
                         </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="inv-menu-item"
+                          onClick={() => {
+                            setMenuOpen(false);
+                            setCompareOpen(true);
+                          }}
+                        >
+                          <span>Compare runs</span>
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="inv-menu-item"
+                          disabled={postmortemMut.isPending}
+                          onClick={() => postmortemMut.mutate()}
+                        >
+                          <span>Generate postmortem draft</span>
+                        </button>
                       </div>
                     )}
                   </div>
@@ -385,11 +688,21 @@ export function InvestigationRunPage() {
                   <button
                     type="button"
                     className="inv-link-btn"
-                    onClick={() => setShowCommentBox(true)}
+                    onClick={() => {
+                      setFeedbackComment(inv.my_feedback_note ?? "");
+                      setShowCommentBox(true);
+                    }}
                   >
-                    Add feedback note
+                    {inv.my_feedback_note ? "Edit feedback note" : "Add feedback note"}
                   </button>
                 )}
+              </div>
+            )}
+
+            {inv.my_feedback_note && !showCommentBox && (
+              <div className="inv-saved-note" aria-label="Saved feedback note">
+                <span className="inv-field-label">Saved feedback note</span>
+                <p>{inv.my_feedback_note}</p>
               </div>
             )}
 
@@ -413,7 +726,11 @@ export function InvestigationRunPage() {
             )}
 
             {inv.report ? (
-              <ReportMarkdown report={inv.report} />
+              <ReportMarkdown
+                report={inv.report}
+                citationPreviews={inv.citation_previews}
+                onAskAboutSelection={canRun ? handleAskAboutSelection : undefined}
+              />
             ) : (
               <p className="muted">
                 {inv.status === "running" || inv.status === "queued"
@@ -424,6 +741,10 @@ export function InvestigationRunPage() {
               </p>
             )}
           </section>
+
+          {inv.timeline && inv.timeline.length > 0 && (
+            <UnifiedTimelinePanel entries={inv.timeline} onSelectEvidence={highlightEvidence} />
+          )}
 
           {canRun && (
             <section className="inv-panel" aria-labelledby="heading-steer">
@@ -461,12 +782,14 @@ export function InvestigationRunPage() {
                       <ErrorNotice error={steerMut.error} />
                     </div>
                   )}
-                  {steers.length > 0 && (
+                  {allSteers.length > 0 && (
                     <ul className="inv-queued-list" aria-label="Queued steer messages">
-                      {steers.map((entry) => (
+                      {allSteers.map((entry) => (
                         <li key={entry.id} className="inv-queued-item" role="status">
                           <span>{entry.text}</span>
-                          <span className="inv-badge">Queued</span>
+                          <span className={`inv-badge ${entry.status === "applied" ? "status-completed" : ""}`}>
+                            {entry.status === "applied" ? "Applied" : "Queued"}
+                          </span>
                         </li>
                       ))}
                     </ul>
@@ -482,19 +805,48 @@ export function InvestigationRunPage() {
             <section className="inv-panel" aria-labelledby="heading-followup">
               <div className="inv-panel-header">
                 <h2 id="heading-followup">@-mention</h2>
-                <span className="inv-panel-hint muted">Ask Cinipal a follow-up</span>
+                <span className="inv-panel-hint muted">Ask Cinipal or tag teammates</span>
               </div>
+
+              {selectionQuote && (
+                <div className="inv-quote-chip">
+                  <span>Asking about: “{selectionQuote}”</span>
+                  <button
+                    type="button"
+                    className="inv-chip-remove"
+                    aria-label="Clear selection quote"
+                    onClick={() => setSelectionQuote(null)}
+                  >
+                    ×
+                  </button>
+                </div>
+              )}
+
+              <div className="inv-mention-bar" aria-label="Teammate mentions">
+                {TEAMMATES.map((tm) => (
+                  <button
+                    key={tm.handle}
+                    type="button"
+                    className="inv-quickfill-btn"
+                    onClick={() => insertMention(tm.handle)}
+                  >
+                    {tm.label}
+                  </button>
+                ))}
+              </div>
+
               <form className="inv-inline-form" onSubmit={handleFollowUpSubmit}>
                 <label htmlFor="followup-input" className="sr-only">
                   Follow-up question
                 </label>
                 <input
+                  ref={followUpInputRef}
                   id="followup-input"
                   type="text"
                   className="inv-input"
                   value={followUpText}
                   onChange={(e) => setFollowUpText(e.target.value)}
-                  placeholder="Ask @Cinipal a follow-up question…"
+                  placeholder="Ask @Cinipal a follow-up question or @mention a teammate…"
                   disabled={followUpMut.isPending}
                 />
                 <button
@@ -510,12 +862,32 @@ export function InvestigationRunPage() {
                   <ErrorNotice error={followUpMut.error} />
                 </div>
               )}
-              {followUps.length > 0 && (
-                <ul className="inv-queued-list" aria-label="Follow-up questions">
-                  {followUps.map((entry) => (
-                    <li key={entry.id} className="inv-queued-item" role="status">
-                      <span>{entry.text}</span>
-                      <span className="inv-badge">Queued</span>
+              {allFollowUps.length > 0 && (
+                <ul className="inv-followup-thread" aria-label="Follow-up questions">
+                  {allFollowUps.map(({ item, status }) => (
+                    <li key={item.id} className="inv-followup-card" role="status">
+                      <div className="inv-followup-q">
+                        <div>
+                          {item.selection_quote && (
+                            <p className="inv-sub">Re: “{item.selection_quote}”</p>
+                          )}
+                          <strong>{item.question}</strong>
+                          <div className="inv-followup-meta muted">
+                            <span>Asked by {item.asked_by}</span>
+                            {item.mentions.map((m) => (
+                              <span key={m} className="inv-mention-tag">
+                                @{m}
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                        <span className={`inv-badge ${status === "answered" ? "status-completed" : ""}`}>
+                          {status === "answered" ? "Answered" : "Queued"}
+                        </span>
+                      </div>
+                      {status === "answered" && (
+                        <p className="inv-followup-a">{item.answer}</p>
+                      )}
                     </li>
                   ))}
                 </ul>
@@ -550,13 +922,7 @@ export function InvestigationRunPage() {
                             key={evId}
                             type="button"
                             className={`inv-ev-chip${highlightedEvidenceId === evId ? " active" : ""}`}
-                            onClick={() => {
-                              setHighlightedEvidenceId((curr) => (curr === evId ? null : evId));
-                              document.getElementById(`evidence-${evId}`)?.scrollIntoView({
-                                behavior: "smooth",
-                                block: "nearest",
-                              });
-                            }}
+                            onClick={() => highlightEvidence(evId)}
                           >
                             {evId}
                           </button>
@@ -607,6 +973,18 @@ export function InvestigationRunPage() {
           </section>
         </aside>
       </div>
+
+      {compareOpen && (
+        <CompareRunsModal
+          current={inv}
+          candidates={(compareListQuery.data?.items ?? []) as EnrichedInvestigation[]}
+          onClose={() => setCompareOpen(false)}
+        />
+      )}
+
+      {postmortemDraft && (
+        <PostmortemModal draft={postmortemDraft} onClose={() => setPostmortemDraft(null)} />
+      )}
     </div>
   );
 }
