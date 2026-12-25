@@ -137,7 +137,7 @@ def oidc_callback(request: Request, state: str = "", code: str = "", error: str 
         return _sign_in_failed(request, 403, ErrorCode.permission_denied, "This account is disabled.")
     app.store.set_last_sign_in(user.org_id, user.id, now)
     response = RedirectResponse(login.return_to, status_code=302)
-    set_session_cookie(response, app.settings, app.sessions.start(user, tokens))
+    set_session_cookie(response, app.settings, app.sessions.start(user, tokens, auth_method="oidc"))
     set_csrf_cookie(response, app.settings)
     response.delete_cookie(LOGIN_COOKIE, path=LOGIN_COOKIE_PATH, secure=app.settings.secure_cookies,
                            httponly=True, samesite="lax")
@@ -172,7 +172,7 @@ def local_login(request: Request, body: LocalLoginRequest):
         raise ApiError(ErrorCode.permission_denied, "This account is disabled.")
     app.store.record_local_login_attempt(app.org_id, email_norm, now, succeeded=True)
     app.store.set_last_sign_in(user.org_id, user.id, now)
-    token = app.sessions.start(user)
+    token = app.sessions.start(user, auth_method="local")
     expires_at = (now + min(app.settings.session_ttl, app.settings.session_max)).isoformat()
     response = JSONResponse(_me_payload(user, expires_at))
     set_session_cookie(response, app.settings, token)

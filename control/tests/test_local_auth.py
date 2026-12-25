@@ -34,10 +34,6 @@ class LocalWorld:
         self.settings = Settings(public_url="http://localhost:3100", dev_insecure_cookies=True, web_dist=tmp_path)
         sample = APIRouter()
 
-        @sample.get("/api/v1/sessions", dependencies=[Depends(require("sessions.read"))])
-        def _sample_sessions():
-            return {"ok": True, "route": "sessions"}
-
         @sample.get("/api/v1/actions/policies", dependencies=[Depends(require("actions.policy"))])
         def _sample_actions():
             return {"ok": True, "route": "actions"}

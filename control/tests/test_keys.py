@@ -41,8 +41,8 @@ class KeysWorld:
 
         sample = APIRouter()
 
-        @sample.get("/api/v1/sessions", dependencies=[Depends(require("sessions.read"))])
-        def _sessions(request: Request):
+        @sample.get("/api/v1/sessions/probe", dependencies=[Depends(require("sessions.read"))])
+        def _sessions_probe(request: Request):
             p = request.state.principal
             return {"user_id": p.user.id, "role": p.role, "key_kind": p.key_kind}
 
@@ -122,7 +122,7 @@ def test_personal_key_lifecycle_create_list_use_and_revoke(world, caplog):
 
         # Use the personal key over REST (no cookies, no CSRF needed).
         world.clock.advance(minutes=1)
-        used = api_client.get("/api/v1/sessions", headers={"Authorization": f"Bearer {plain}"})
+        used = api_client.get("/api/v1/sessions/probe", headers={"Authorization": f"Bearer {plain}"})
         assert used.status_code == 200
         assert used.json() == {"user_id": world.member.id, "role": "member", "key_kind": "personal"}
 

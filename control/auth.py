@@ -31,6 +31,16 @@ class Principal:
     role: str
     key_kind: str | None = None
     key_id: str | None = None
+    auth_method: str = "oidc"
+    session_id: str | None = None
+
+    @property
+    def token_id(self) -> str | None:
+        if self.key_id:
+            return f"key:{self.key_id}"
+        if self.session_id:
+            return f"session:{self.session_id}"
+        return None
 
 
 def generate_api_key(kind: str) -> str:
@@ -83,7 +93,13 @@ def authenticate_bearer(store: AuthStore, org_id: str, auth_header: str | None, 
     api_key, user = found
     if api_key.kind != kind:
         return None
-    return Principal(user=user, role=user.role, key_kind=api_key.kind, key_id=api_key.id)
+    return Principal(
+        user=user,
+        role=user.role,
+        key_kind=api_key.kind,
+        key_id=api_key.id,
+        auth_method="api_key",
+    )
 
 
 def is_https_request(request: Request) -> bool:
@@ -99,6 +115,28 @@ def is_public_api_path(path: str) -> bool:
 
 def is_rest_api_path(path: str) -> bool:
     return path == "/api" or path.startswith("/api/")
+
+
+def is_mcp_path(path: str) -> bool:
+    return path == "/mcp" or path.startswith("/mcp/")
+
+
+def mcp_oauth_metadata_url(settings: Settings) -> str:
+    """RFC 9728 OAuth Protected Resource Metadata URL for MCP browser sign-in."""
+    return f"{settings.public_url}/.well-known/oauth-protected-resource"
+
+
+def mcp_www_authenticate_header(settings: Settings) -> str:
+    return f'Bearer resource_metadata="{mcp_oauth_metadata_url(settings)}"'
+
+
+def mcp_oauth_challenge_response(settings: Settings) -> Response:
+    return error_response(
+        401,
+        ErrorCode.unauthenticated,
+        "Authentication required. Sign in with OAuth.",
+        headers={"WWW-Authenticate": mcp_www_authenticate_header(settings)},
+    )
 
 
 def _has_full_route_match(app: FastAPI, scope: dict) -> bool:
@@ -141,6 +179,19 @@ def enforce_request_auth(
     auth_header = request.headers.get("authorization")
     if auth_header is not None:
         principal = authenticate_bearer(store, org_id, auth_header, sessions.clock())
+        if principal is None and is_mcp_path(path):
+            bearer = extract_bearer_token(auth_header)
+            if bearer is not None:
+                found = sessions.current(bearer)
+                if found and found[1].org_id == org_id:
+                    web_session, user = found
+                    principal = Principal(
+                        user=user,
+                        role=user.role,
+                        key_kind=None,
+                        auth_method=web_session.auth_method,
+                        session_id=web_session.id,
+                    )
         if principal is None:
             return error_response(401, ErrorCode.unauthenticated, "Invalid or revoked API key.")
         if is_rest_api_path(path) and principal.key_kind == "mcp":
@@ -155,9 +206,18 @@ def enforce_request_auth(
                 return error_response(403, ErrorCode.permission_denied, "The CSRF token is missing or wrong.")
             found = sessions.current(session_cookie)
             if found:
-                request.state.principal = Principal(user=found[1], role=found[1].role, key_kind=None)
+                web_session, user = found
+                request.state.principal = Principal(
+                    user=user,
+                    role=user.role,
+                    key_kind=None,
+                    auth_method=web_session.auth_method,
+                    session_id=web_session.id,
+                )
                 return None
         if _has_full_route_match(request.app, request.scope):
+            if is_mcp_path(path):
+                return mcp_oauth_challenge_response(settings)
             return error_response(401, ErrorCode.unauthenticated, "Authentication required.")
         return None
 

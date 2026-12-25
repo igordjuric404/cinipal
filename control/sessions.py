@@ -29,7 +29,7 @@ class SessionService:
         self.oidc = oidc
         self.clock = clock
 
-    def start(self, user: User, tokens: Tokens | None = None) -> str:
+    def start(self, user: User, tokens: Tokens | None = None, *, auth_method: str = "oidc") -> str:
         """Create a session and return its token. Only the hash is stored."""
         token = new_token()
         now = self.clock()
@@ -43,7 +43,7 @@ class SessionService:
             id=session_id, org_id=user.org_id, user_id=user.id, token_hash=hash_token(token),
             created_at=now, last_seen_at=now,
             expires_at=now + min(self.settings.session_ttl, self.settings.session_max),
-            refresh_token_enc=sealed, refresh_due_at=due,
+            refresh_token_enc=sealed, refresh_due_at=due, auth_method=auth_method,
         ))
         return token
 

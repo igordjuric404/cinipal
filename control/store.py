@@ -1,4 +1,4 @@
-"""Orgs, users, web sessions, OIDC login state, local login attempts, and API keys (0401-0403).
+"""Orgs, users, web sessions, OIDC login state, local login attempts, API keys, API sessions, and investigations (0401-0404).
 
 Session tokens arrive here already hashed. Password hashes are Argon2id strings.
 PostgresAuthStore is the real store; MemoryAuthStore has the same behaviour for tests.
@@ -8,7 +8,7 @@ import threading
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Protocol
 
 DEFAULT_ORG_ID = "00000000-0000-4000-8000-000000000001"
@@ -86,6 +86,7 @@ class WebSession:
     revoked_at: datetime | None = None
     refresh_token_enc: bytes | None = None
     refresh_due_at: datetime | None = None
+    auth_method: str = "oidc"
 
 
 @dataclass(frozen=True)
@@ -109,6 +110,32 @@ class ApiKey:
     last_used_at: datetime | None = None
     revoked_at: datetime | None = None
     revoked_by: str | None = None
+
+
+@dataclass(frozen=True)
+class ApiSession:
+    id: str
+    org_id: str
+    investigation_id: str
+    api_version: str = "v1"
+    status: str = "running"
+    created_by_user_id: str | None = None
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+
+
+@dataclass(frozen=True)
+class InvestigationRecord:
+    id: str
+    org_id: str
+    owner_id: str | None = None
+    status: str = "open"
+    slack_channel_id: str | None = None
+    thread_ts: str | None = None
+    alert_record_id: str | None = None
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+    closed_at: datetime | None = None
 
 
 class AuthStore(Protocol):
@@ -184,6 +211,32 @@ class AuthStore(Protocol):
 
     def revoke_api_key(self, org_id: str, key_id: str, revoked_by: str, now: datetime) -> ApiKey | None: ...
 
+    def add_api_session(self, row: ApiSession) -> ApiSession: ...
+
+    def record_session_view(self, org_id: str, session_id: str, user_id: str, viewed_at: datetime) -> bool:
+        """Record a user's first view of a session; returns True on first view, False if already recorded."""
+
+    def list_api_sessions(
+        self,
+        org_id: str,
+        *,
+        api_version: str = "v1",
+        scope: str = "all",
+        user_id: str | None = None,
+        limit: int = 50,
+        cursor: tuple[datetime, str] | None = None,
+    ) -> tuple[list[ApiSession], tuple[datetime, str] | None]: ...
+
+    def add_investigation(self, row: InvestigationRecord) -> InvestigationRecord: ...
+
+    def list_investigations(
+        self,
+        org_id: str,
+        *,
+        limit: int = 50,
+        cursor: tuple[datetime, str] | None = None,
+    ) -> tuple[list[InvestigationRecord], tuple[datetime, str] | None]: ...
+
 
 class MemoryAuthStore:
     def __init__(self) -> None:
@@ -199,6 +252,9 @@ class MemoryAuthStore:
         self.api_keys: dict[str, ApiKey] = {}
         self.slack_identities: dict[tuple[str, str, str], SlackIdentity] = {}
         self.slack_link_codes: dict[str, SlackLinkCode] = {}
+        self.api_sessions: dict[str, ApiSession] = {}
+        self.session_views: dict[tuple[str, str, str], datetime] = {}
+        self.investigations: dict[str, InvestigationRecord] = {}
 
     def get_org(self, org_id: str) -> Org | None:
         with self.lock:
@@ -468,11 +524,119 @@ class MemoryAuthStore:
                 self.api_keys[row.id] = row
             return row
 
+    def add_api_session(self, row: ApiSession) -> ApiSession:
+        now = datetime.now(timezone.utc)
+        created = row.created_at or now
+        updated = row.updated_at or created
+        stored = replace(row, created_at=created, updated_at=updated)
+        with self.lock:
+            self.api_sessions[stored.id] = stored
+        return stored
+
+    def record_session_view(self, org_id: str, session_id: str, user_id: str, viewed_at: datetime) -> bool:
+        key = (org_id, session_id, user_id)
+        with self.lock:
+            if key in self.session_views:
+                return False
+            self.session_views[key] = viewed_at
+            return True
+
+    def list_api_sessions(
+        self,
+        org_id: str,
+        *,
+        api_version: str = "v1",
+        scope: str = "all",
+        user_id: str | None = None,
+        limit: int = 50,
+        cursor: tuple[datetime, str] | None = None,
+    ) -> tuple[list[ApiSession], tuple[datetime, str] | None]:
+        with self.lock:
+            rows = [
+                row for row in self.api_sessions.values()
+                if row.org_id == org_id and row.api_version == api_version
+            ]
+            if scope == "all":
+                filtered = rows
+            elif scope == "created_or_viewed":
+                filtered = [
+                    row for row in rows
+                    if user_id is not None and (
+                        row.created_by_user_id == user_id
+                        or (org_id, row.id, user_id) in self.session_views
+                    )
+                ]
+            elif scope == "created_only":
+                filtered = [
+                    row for row in rows
+                    if user_id is not None and row.created_by_user_id == user_id
+                ]
+            else:
+                raise ValueError(f"unknown session scope: {scope!r}")
+
+        ordered = sorted(
+            filtered,
+            key=lambda r: (r.created_at or datetime.min.replace(tzinfo=timezone.utc), r.id),
+            reverse=True,
+        )
+        if cursor is not None:
+            cursor_ts, cursor_id = cursor
+            ordered = [
+                row for row in ordered
+                if ((row.created_at or datetime.min.replace(tzinfo=timezone.utc)), row.id) < (cursor_ts, cursor_id)
+            ]
+        page = ordered[:limit]
+        next_cursor = None
+        if len(ordered) > limit and page:
+            last = page[-1]
+            next_cursor = (last.created_at or datetime.min.replace(tzinfo=timezone.utc), last.id)
+        return page, next_cursor
+
+    def add_investigation(self, row: InvestigationRecord) -> InvestigationRecord:
+        now = datetime.now(timezone.utc)
+        created = row.created_at or now
+        updated = row.updated_at or created
+        stored = replace(row, created_at=created, updated_at=updated)
+        with self.lock:
+            self.investigations[stored.id] = stored
+        return stored
+
+    def list_investigations(
+        self,
+        org_id: str,
+        *,
+        limit: int = 50,
+        cursor: tuple[datetime, str] | None = None,
+    ) -> tuple[list[InvestigationRecord], tuple[datetime, str] | None]:
+        with self.lock:
+            rows = [row for row in self.investigations.values() if row.org_id == org_id]
+        ordered = sorted(
+            rows,
+            key=lambda r: (r.created_at or datetime.min.replace(tzinfo=timezone.utc), r.id),
+            reverse=True,
+        )
+        if cursor is not None:
+            cursor_ts, cursor_id = cursor
+            ordered = [
+                row for row in ordered
+                if ((row.created_at or datetime.min.replace(tzinfo=timezone.utc)), row.id) < (cursor_ts, cursor_id)
+            ]
+        page = ordered[:limit]
+        next_cursor = None
+        if len(ordered) > limit and page:
+            last = page[-1]
+            next_cursor = (last.created_at or datetime.min.replace(tzinfo=timezone.utc), last.id)
+        return page, next_cursor
+
 
 SESSION_COLUMNS = ("id", "org_id", "user_id", "token_hash", "created_at", "last_seen_at", "expires_at",
-                   "revoked_at", "refresh_token_enc", "refresh_due_at")
+                   "revoked_at", "refresh_token_enc", "refresh_due_at", "auth_method")
 API_KEY_COLUMNS = ("id", "org_id", "kind", "owner_user_id", "prefix", "key_hash",
                    "created_by", "created_at", "last_used_at", "revoked_at", "revoked_by")
+API_SESSION_COLUMNS = ("id", "org_id", "investigation_id", "api_version", "status",
+                       "created_by_user_id", "created_at", "updated_at")
+INVESTIGATION_COLUMNS = ("id", "org_id", "owner_id", "status", "slack_channel_id",
+                         "thread_ts", "alert_record_id", "created_at", "updated_at", "closed_at")
 USER_COLUMNS = "id, org_id, email, oidc_issuer, oidc_subject, status, role, password_hash, last_sign_in_at"
 ORG_COLUMNS = "id, org_id, name, local_sign_in_enabled, oidc_enabled, slack_allowed_email_domains, created_at"
 SLACK_IDENTITY_COLUMNS = "org_id, slack_team_id, slack_user_id, user_id, linked_by, linked_at, verified_email"
@@ -545,6 +709,22 @@ def _api_key(row: dict) -> ApiKey:
     if values["revoked_by"] is not None:
         values["revoked_by"] = str(values["revoked_by"])
     return ApiKey(**values)
+
+
+def _api_session(row: dict) -> ApiSession:
+    values = {name: row[name] for name in API_SESSION_COLUMNS}
+    for name in ("id", "org_id", "investigation_id"):
+        values[name] = str(values[name])
+    if values["created_by_user_id"] is not None:
+        values["created_by_user_id"] = str(values["created_by_user_id"])
+    return ApiSession(**values)
+
+
+def _investigation(row: dict) -> InvestigationRecord:
+    values = {name: row[name] for name in INVESTIGATION_COLUMNS}
+    for name in ("id", "org_id"):
+        values[name] = str(values[name])
+    return InvestigationRecord(**values)
 
 
 def _valid_uuid(value: str) -> bool:
@@ -906,3 +1086,126 @@ class PostgresAuthStore:
                 (now, revoked_by, org_id, key_id),
             ).fetchone()
         return _api_key(row) if row else None
+
+    def add_api_session(self, row: ApiSession) -> ApiSession:
+        now = datetime.now(timezone.utc)
+        created = row.created_at or now
+        updated = row.updated_at or created
+        cols = ", ".join(API_SESSION_COLUMNS)
+        with self.db.connection() as conn:
+            inserted = conn.execute(
+                f"INSERT INTO sessions ({cols}) VALUES (%s, %s, %s, %s, %s, %s, %s, %s) RETURNING {cols}",
+                (row.id, row.org_id, row.investigation_id, row.api_version, row.status,
+                 row.created_by_user_id, created, updated),
+            ).fetchone()
+        return _api_session(inserted)
+
+    def record_session_view(self, org_id: str, session_id: str, user_id: str, viewed_at: datetime) -> bool:
+        with self.db.connection() as conn:
+            row = conn.execute(
+                "INSERT INTO session_views (org_id, session_id, user_id, first_viewed_at)"
+                " VALUES (%s, %s, %s, %s)"
+                " ON CONFLICT (org_id, session_id, user_id) DO NOTHING"
+                " RETURNING session_id",
+                (org_id, session_id, user_id, viewed_at),
+            ).fetchone()
+        return row is not None
+
+    def list_api_sessions(
+        self,
+        org_id: str,
+        *,
+        api_version: str = "v1",
+        scope: str = "all",
+        user_id: str | None = None,
+        limit: int = 50,
+        cursor: tuple[datetime, str] | None = None,
+    ) -> tuple[list[ApiSession], tuple[datetime, str] | None]:
+        cols = ", ".join(f"s.{name}" for name in API_SESSION_COLUMNS)
+        clauses = ["s.org_id = %s", "s.api_version = %s"]
+        params: list = [org_id, api_version]
+        if scope == "all":
+            pass
+        elif scope == "created_or_viewed":
+            if user_id is None:
+                return [], None
+            clauses.append(
+                "(s.created_by_user_id = %s OR EXISTS ("
+                "SELECT 1 FROM session_views v"
+                " WHERE v.org_id = s.org_id AND v.session_id = s.id AND v.user_id = %s"
+                "))"
+            )
+            params.extend([user_id, user_id])
+        elif scope == "created_only":
+            if user_id is None:
+                return [], None
+            clauses.append("s.created_by_user_id = %s")
+            params.append(user_id)
+        else:
+            raise ValueError(f"unknown session scope: {scope!r}")
+
+        if cursor is not None:
+            cursor_ts, cursor_id = cursor
+            clauses.append("(s.created_at, s.id) < (%s, %s)")
+            params.extend([cursor_ts, cursor_id])
+
+        params.append(limit + 1)
+        sql = (
+            f"SELECT {cols} FROM sessions s"
+            f" WHERE {' AND '.join(clauses)}"
+            " ORDER BY s.created_at DESC, s.id DESC"
+            " LIMIT %s"
+        )
+        with self.db.connection() as conn:
+            rows = conn.execute(sql, tuple(params)).fetchall()
+        items = [_api_session(row) for row in rows[:limit]]
+        next_cursor = None
+        if len(rows) > limit and items:
+            last = items[-1]
+            next_cursor = (last.created_at or datetime.min.replace(tzinfo=timezone.utc), last.id)
+        return items, next_cursor
+
+    def add_investigation(self, row: InvestigationRecord) -> InvestigationRecord:
+        now = datetime.now(timezone.utc)
+        created = row.created_at or now
+        updated = row.updated_at or created
+        cols = ", ".join(INVESTIGATION_COLUMNS)
+        with self.db.connection() as conn:
+            inserted = conn.execute(
+                f"INSERT INTO investigations ({cols})"
+                " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
+                f" RETURNING {cols}",
+                (row.id, row.org_id, row.owner_id, row.status, row.slack_channel_id,
+                 row.thread_ts, row.alert_record_id, created, updated, row.closed_at),
+            ).fetchone()
+        return _investigation(inserted)
+
+    def list_investigations(
+        self,
+        org_id: str,
+        *,
+        limit: int = 50,
+        cursor: tuple[datetime, str] | None = None,
+    ) -> tuple[list[InvestigationRecord], tuple[datetime, str] | None]:
+        cols = ", ".join(INVESTIGATION_COLUMNS)
+        clauses = ["org_id = %s"]
+        params: list = [org_id]
+        if cursor is not None:
+            cursor_ts, cursor_id = cursor
+            clauses.append("(created_at, id) < (%s, %s)")
+            params.extend([cursor_ts, cursor_id])
+        params.append(limit + 1)
+        sql = (
+            f"SELECT {cols} FROM investigations"
+            f" WHERE {' AND '.join(clauses)}"
+            " ORDER BY created_at DESC, id DESC"
+            " LIMIT %s"
+        )
+        with self.db.connection() as conn:
+            rows = conn.execute(sql, tuple(params)).fetchall()
+        items = [_investigation(row) for row in rows[:limit]]
+        next_cursor = None
+        if len(rows) > limit and items:
+            last = items[-1]
+            next_cursor = (last.created_at or datetime.min.replace(tzinfo=timezone.utc), last.id)
+        return items, next_cursor

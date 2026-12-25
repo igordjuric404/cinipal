@@ -12,11 +12,13 @@ from fastapi.routing import APIRoute
 from fastapi.staticfiles import StaticFiles
 from starlette.routing import Match
 
-from api.errors import ApiError, ErrorCode, register_error_handlers
+from api.errors import ApiError, ErrorCode, error_response, register_error_handlers
 
-from .api import auth, keys, slack_actor
-from .auth import allowed_methods_for_request, enforce_request_auth
+from .api import auth, keys, mcp, slack_actor
+from .api import sessions as sessions_api
+from .auth import allowed_methods_for_request, enforce_request_auth, is_public_api_path
 from .oidc import OidcClient
+from .ratelimit import MemoryRateLimiter, RateLimiter
 from .security import add_security_headers
 from .sessions import Clock, SessionService, utc_now
 from .settings import Settings
@@ -25,7 +27,7 @@ from .store import AuthStore
 log = logging.getLogger("cinipal.control")
 REFRESH_EVERY_S = 30
 # Unknown paths here are API errors, never the web app's index page.
-API_PREFIXES = ("api", "auth", "assets", "mcp")
+API_PREFIXES = ("api", "auth", "assets", "mcp", ".well-known")
 
 
 async def _refresh_loop(sessions: SessionService) -> None:
@@ -38,9 +40,11 @@ async def _refresh_loop(sessions: SessionService) -> None:
 
 
 def create_app(settings: Settings, store: AuthStore, org_id: str, *, oidc: OidcClient | None = None,
-               clock: Clock = utc_now, routers: Sequence[APIRouter] = ()) -> FastAPI:
+               clock: Clock = utc_now, rate_limiter: RateLimiter | None = None,
+               routers: Sequence[APIRouter] = ()) -> FastAPI:
     oidc = oidc or OidcClient(settings)
     sessions = SessionService(settings, store, oidc, clock)
+    rate_limiter = rate_limiter or MemoryRateLimiter()
 
     @contextlib.asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -54,6 +58,7 @@ def create_app(settings: Settings, store: AuthStore, org_id: str, *, oidc: OidcC
     app.state.org_id = org_id
     app.state.oidc = oidc
     app.state.sessions = sessions
+    app.state.rate_limiter = rate_limiter
     register_error_handlers(app)
 
     @app.middleware("http")
@@ -62,13 +67,24 @@ def create_app(settings: Settings, store: AuthStore, org_id: str, *, oidc: OidcC
             response = await call_next(request)
         else:
             rejected = enforce_request_auth(request, settings, store, org_id, sessions)
+            if rejected is None:
+                principal = getattr(request.state, "principal", None)
+                if principal is not None and principal.token_id and is_public_api_path(request.url.path):
+                    decision = rate_limiter.check(org_id, principal.token_id, sessions.clock())
+                    if not decision.allowed:
+                        rejected = error_response(
+                            429,
+                            ErrorCode.resource_exhausted,
+                            "Rate limit exceeded. Try again later.",
+                            retry_after=decision.retry_after,
+                        )
             response = rejected if rejected is not None else await call_next(request)
         if response.status_code == 405:
             allowed = allowed_methods_for_request(request.app, request.scope)
             if allowed:
                 response.headers["Allow"] = ", ".join(allowed)
         add_security_headers(response, settings)
-        if request.url.path.startswith(("/auth/", "/api/", "/mcp/")):
+        if request.url.path == "/mcp" or request.url.path.startswith(("/auth/", "/api/", "/mcp/")):
             response.headers["Cache-Control"] = "no-store"
         return response
 
@@ -79,6 +95,9 @@ def create_app(settings: Settings, store: AuthStore, org_id: str, *, oidc: OidcC
     app.include_router(auth.router)
     app.include_router(keys.router)
     app.include_router(slack_actor.router)
+    app.include_router(sessions_api.router)
+    app.include_router(mcp.router)
+    app.include_router(mcp.well_known_router)
     for router in routers:
         app.include_router(router)
     _serve_web(app, settings.web_dist)

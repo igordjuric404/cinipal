@@ -46,11 +46,6 @@ def _make_app(tmp_path, *, public_url: str = "http://localhost:3100", dev_insecu
 
     probe = APIRouter()
 
-    @probe.get("/api/v1/sessions", dependencies=[Depends(require("sessions.read"))])
-    def _sessions(request: Request):
-        p = request.state.principal
-        return {"user_id": p.user.id, "role": p.role, "key_kind": p.key_kind}
-
     @probe.get("/api/v1/actions/policies", dependencies=[Depends(require("actions.policy"))])
     def _admin_only(request: Request):
         return {"ok": True, "role": request.state.principal.role}
