@@ -62,7 +62,7 @@ Add the connection: a named, optionally environment-scoped binding of one connec
 
 ## Notes
 
-- The Integrations page is M04 (UI). The test query and the health badge are M02-10.
+- M04-15 owns the Integrations setup UI. M02-10 owns the test-query and health APIs.
 - Question: Should a connection with `status = unverified` be usable by the agent? Proposed: no, `unverified` and `unhealthy` connections are not offered as tools. **Default (applies unless the owner objects):** no, as proposed.
 - Cross-epic: REQ-INT-002 has a UI half in M04. M09 writes the real plugins.
 - Seed: the demo `orders-sync` connection is created at start by the connector, with `write_enabled = true` and the destination `ORDERS_SYNC_URL`. See M02-06.

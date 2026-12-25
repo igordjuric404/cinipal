@@ -5,7 +5,7 @@ epic: M02
 priority: P0
 status: todo
 size: M
-depends_on: [M02-01, M02-03, M02-05]
+depends_on: [M02-01, M02-03, M02-05, M03-03]
 reqs: [REQ-INT-048, REQ-INT-053, REQ-DEP-218, REQ-DEP-219]
 ---
 
@@ -22,17 +22,17 @@ Run an approved write only after the permission is checked again, at the moment 
 
 ## Scope
 
-- Gate function `tools/gate.py`: `check_action(proposal_id, approver_id, now) -> Allowed | Refused(reason)`. It loads the proposal (action, connection, tool, args hash), then checks in order: (1) tool permission is `needs_approval` or `always_allow` at this moment (M02-01); (2) `connections.status` is `healthy` and `write_enabled = true` (M02-03); (3) credentials for the `write` purpose are active (M02-02); (4) the approver is allowed by the org approval rule (M02-09, stub until then: any non-bot Slack user as today, logged as a gap).
-- Call the gate twice: in `on_click()` at approval (before the proposal is marked approved) and in `execute()` immediately before the HTTP call. A refusal at either point stops the action and posts the reason.
-- Single-action binding (REQ-INT-048): the approval records `args_sha256` of the exact arguments shown; the executor refuses if the stored plan's args hash differs. A proposal runs once: `executed` status makes a second click a no-op (already true today through `p["state"]`; make it a DB state).
-- Migration: `connections.write_enabled` already in M02-03. Seed the demo `orders-sync` connection with `write_enabled = true` at connector start (env `DEMO_WRITES_ENABLED`, default 1) so the existing fix path keeps working.
-- Record each gate decision as an event: `permission_checked` with `stage` (`approval` | `execute`), `permission`, `write_enabled`, `outcome`.
+- M02 owns connections, health and secrets. Expose current connection health, `write_enabled` and active write credential state to M03; no M02 policy decision or alternate write path. M04 owns identity and current roles.
+- Wire the write path to M03-03's single policy gate at request, approval and immediately before dispatch. M03 uses the current M02 connection state and M04 identities and roles at each applicable stage; a missing identity, connection or credential does not grant access.
+- Single-action binding (REQ-INT-048): M03 binds approval to the exact arguments shown and uses the durable action state from M01-02/M03-08 to refuse duplicate or uncertain dispatch.
+- Seed demo `orders-sync` write access only when the demo profile or `E2E_TEST_HOOKS` is set, per D22. A connection switch is a policy input, not permission to bypass M03.
+- Reuse M03's gate decision event at all three stages rather than logging a second decision.
 
 ## Acceptance criteria
 
 - [ ] A write tool whose permission was changed to `blocked` after the proposal is refused at approval and at execute; no HTTP call is made (test with a stub).
 - [ ] A connection with `write_enabled = false` refuses the write at approval (test).
-- [ ] The gate runs at both stages: a test that flips `write_enabled` between approval and execute sees the refusal at execute.
+- [ ] M03 runs at request, approval and execute. A test that flips `write_enabled` between approval and execute sees the refusal at execute.
 - [ ] A plan whose args hash does not match the approved hash is refused (test).
 - [ ] A second Approve click on an executed proposal does not run the fix again (test).
 - [ ] A read tool with `write_enabled = false` still runs (reads are not gated by write flags; test).
@@ -40,7 +40,7 @@ Run an approved write only after the permission is checked again, at the moment 
 
 ## Tests
 
-- Unit, `tests/test_gate.py` (new, fake stores, no network): each refusal path, two-stage check, args hash, single execution.
+- Unit, `tests/test_gate.py` (new, fake stores, no network): delegation to M03 at all three stages; read-only, unhealthy and revoked connection states.
 - Unit: `tests/test_consistency.py` extended: each `FIX_ACTIONS` action is a registered write tool with `needs_approval`.
 - Live: `make e2e-demo` (locked, run it, do not edit); `scripts/gate_check.py` (new, unlocked) for the blocked and write-off cases on a synthetic connection.
 
@@ -55,9 +55,5 @@ Run an approved write only after the permission is checked again, at the moment 
 
 ## Notes
 
-- The full approval lifecycle (expiry, frozen args as a state, statuses expired, failed, unknown, approver rules, action history) is M03. This ticket adds the two checks that M03 builds on.
-- REQ-DEP-218 "write access granted on the integration page" needs the page (M04). The `write_enabled` flag is the back-end switch; default is off.
-- REQ-INT-053 lists a write role, a write-scoped token and `disableWrites`. Only `write_enabled` (the flag) is built here. A write-scoped token check comes with M09 connectors.
-- Waits on decision D22 ([DECISIONS.md](../../DECISIONS.md)): Should the demo seed (`DEMO_WRITES_ENABLED`) be off in production builds? Proposal: on only when `E2E_TEST_HOOKS` or the demo profile is set.
-- Cross-epic: M03 owns approval expiry and frozen args. M16 (autonomy per category) may need a write-allowed rule per category.
+- M03 owns the approval lifecycle and demo write release gate (M03-08). The integration page is M04-15; the connection's `write_enabled` flag defaults off. M09 adapters expose vendor credential constraints as inputs, not policy overrides.
 - Team level excluded (no enterprise features).

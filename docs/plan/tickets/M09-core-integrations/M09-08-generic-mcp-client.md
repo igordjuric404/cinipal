@@ -25,7 +25,7 @@ block tools by name for each MCP integration.
 - Extends the MCP client created in M02-14 with a connector plugin `mcp` in the M02 tool server. Transports and auth come from M02-14. This ticket adds `tools/list` and the classification below.
 - Classification: each listed tool is `write` by default. A tool is `read` only when both hold: the server sets
   `annotations.readOnlyHint = true`, and an admin has confirmed it in the connection's `read_only_confirmed` list (REQ-GOV-008).
-  A write tool then goes through the M03 policy (default blocked until an admin sets Blocked, Needs approval or Always allow).
+  A write tool goes only through M03's policy and action executor (default blocked). Classification or an admin connection setting cannot enable real writes before the M03-08 demo gate.
 - Blocked list (REQ-GOV-037): connection field `blocked_tools` (names). A listed tool is removed from what the agent is offered and
   refused at call time. The field is editable by an admin through the M04 settings page or the M11 API; this ticket adds the field and the enforcement.
 - Tool names are compared exactly; no prefix or wildcard matching.

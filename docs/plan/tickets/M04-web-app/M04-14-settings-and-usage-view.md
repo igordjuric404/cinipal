@@ -26,7 +26,7 @@ for M04-03 keys, including the MCP key create-and-show-once flow.
 
 - Route `/settings` with left-hand sections: Personalization (user timezone and 24-hour time, as the spec's changelog
   notes), Channel management (links to incident channel settings, M11 owns the content), Actions (link to M04-13),
-  Usage and limits (M12), Account management (sign-out, own profile), Infrastructure (Connectors, list from M02),
+  Usage and limits (M12), Account management (sign-out, own profile), Infrastructure (Connectors, setup owned by M04-15),
   API keys (M04-03 screens: create personal key, show once, revoke), MCP (create MCP key, show once).
 - Role per section: `Personalization` and `Account management` for every signed-in user; `Connectors` and
   `Channel management` for Admin; `API keys` for every user for own keys;
@@ -63,7 +63,7 @@ for M04-03 keys, including the MCP key create-and-show-once flow.
   still show the section.
 - Cross-epic: usage numbers come from M12 (Metering, limits, analytics). M12 depends on M4, so this ticket depends only on
   M2 and M04-02 and reads a stub until M12 lands. This avoids an epic-level cycle.
-- Cross-epic: Channel management content is M11 (Slack v2) and connectors' detail pages are M2 and M9.
+- Channel management content is M11 (Slack v2). Leave the Connectors route as a placeholder until M04-15 supplies the setup UI.
 - Question: The spec's Settings list has eight sections; the epic's "Settings" bullet is the shell only. Confirm that **Default (applies unless the owner objects):** the shell only in M04; the eight sections in later tickets.
-  Channel management and Connectors' detail pages can be placeholders in M4.
+  Channel management and Connectors can be placeholders in this shell ticket.
 - Soft link: M02-11 (limits shown and edited under Usage); until then the Usage section shows the `not_metered` stub only.

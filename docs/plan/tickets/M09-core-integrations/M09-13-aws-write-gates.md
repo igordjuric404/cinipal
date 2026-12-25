@@ -5,7 +5,7 @@ epic: M09
 priority: P1
 status: todo
 size: M
-depends_on: [M09-11, M03-02, M03-03, M03-04]
+depends_on: [M09-11, M03-08]
 reqs: [REQ-GOV-029, REQ-GOV-030, REQ-INT-057, REQ-INT-058]
 ---
 
@@ -26,8 +26,7 @@ write only when the write role's IAM policy and the connection's tool permission
   deregister, detach, purge verbs). Each has its own policy value (REQ-GOV-029, REQ-INT-058). A verb that matches neither is `aws.destructive` (default: blocked).
 - Classification is by the operation name (for example `UpdateService`, `DeleteLogGroup`) against the two lists in a YAML file in the repo. Unknown names go to the stricter class.
 - A connection with no tool permissions for a class runs no command of that class (REQ-GOV-029).
-- Execution (action executor only, M03/M16): the call runs with the write role's session (`write_role_arn`, same External ID), and only if
-  the IAM check and the tool permission both allow it (REQ-GOV-030, REQ-INT-057). The region is forced to a region of the connection; any other region is refused.
+- Execution (M03 action executor only): M03 makes the write decision after the M03-08 demo gate passes. The adapter uses the connection's write role session (`write_role_arn`, same External ID); AWS IAM may further restrict it but cannot grant permission in place of M03 (REQ-GOV-030, REQ-INT-057). Any region outside the connection is refused.
 - The IAM check is done by the AWS call itself (the write role has only the allowed actions). The tool server does not parse IAM policy text.
 
 ## Acceptance criteria

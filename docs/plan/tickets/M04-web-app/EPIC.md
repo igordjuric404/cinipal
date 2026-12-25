@@ -41,12 +41,13 @@ Gap areas (see `docs/product/gap-blueprint.md` section 2, items 4 and 3, and the
 | M04-06 | Slack actor identity and inbound checks | P1 | M | [M01-01, M04-02] | 2 | 6 |
 | M04-07 | Approval authority | P1 | S | [M03-03, M04-02, M04-06] | 2 | 7 |
 | M04-08 | Knowledge roles and org-wide sources | P1 | M | [M04-02, M02-03] | 2 | 8 |
-| M04-09 | Knowledge endpoint gating and retention statement | P1 | M | [M04-08, M06-01] | 5 | 9 |
+| M04-09 | Knowledge endpoint gating and retention statement | P1 | M | [M04-08, M06-02, M01-02] | 5 | 9 |
 | M04-10 | Investigations list, tabs and visibility | P1 | M | [M01-01, M04-02] | 3 | 10 |
 | M04-11 | Investigation run view | P1 | M | [M04-10, M02-05] | 2 | 11 |
 | M04-12 | Investigation start paths: composer and Deep Investigation | P1 | S | [M04-11, M07-09] | 2 | 12 |
 | M04-13 | Actions page (Policies and Activity, admin only) | P1 | M | [M03-10, M03-14, M06-02, M04-02] | 2 | 13 |
 | M04-14 | Settings shell and personal usage view | P1 | S | [M02-03, M04-02, M04-03] | 2 | 14 |
+| M04-15 | Admin integration setup UI | P1 | M | [M04-14, M02-10, M09-02] | 0 | 15 |
 
 Total: 13 live child tickets and 1 dropped (M04-05), 38 requirements (4 P0, 34 P1), each in exactly one child.
 

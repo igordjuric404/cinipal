@@ -5,7 +5,7 @@ epic: M01
 priority: P0
 status: todo
 size: M
-depends_on: [M01-01, M01-02]
+depends_on: [M01-01, M01-02, M01-06]
 reqs: [REQ-ENG-136]
 ---
 
@@ -25,7 +25,7 @@ Model a background task as a durable row with its sandbox volume and session ref
 - Table `tasks(id, org_id, investigation_id, kind, state, sandbox_volume, agent_session_id, memory_ref, wake_at, created_at, updated_at)`. `state` is `queued | running | standby | done | failed`. `kind` is `verify`, `runbook`, `judge_timer` for now.
 - `sandboxes` (from M01-01) is the record that maps a task to its volume. The task keeps the session id; memory is the investigation's `ledger_entries` rows, so no extra memory store.
 - On start, `connector/app/tasks.py` finds every task in `standby` or `running` and resumes it: `standby` tasks wait for their trigger (approval click, timer); `running` tasks with a dead worker lease are re-queued through the job table (M01-02).
-- Move the judge timers and runbook drafts from files to `tasks` and `proposals`. `connector-data/runbook-drafts.json` and `judge-state.json` stop being the source of truth; the import runs once at start.
+- Move the judge timers and runbook drafts from files to `tasks` and `proposals`. Apply the redaction and cut-over rules from M01-06 before importing them once at start; the JSON files stop being the source of truth.
 - Resume path: a verify turn for a task in `standby` runs `claude --resume <agent_session_id>` on `sandbox_volume`, as today, and the task moves to `done` on success.
 
 ## Acceptance criteria

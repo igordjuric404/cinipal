@@ -61,5 +61,5 @@ Every audit payload is filtered before it is written: token and PII patterns are
 - Requirement text for REQ-DEP-066 and REQ-GOV-098 is the tokens-from-headers rule; REQ-DEP-066 is the Satellite wording and applies here to every audit record.
 - Two replacement literals exist today: `[redacted]` in `messages.py` for text, `REDACTED` for headers. Keep both; the header literal is fixed by REQ-GOV-099.
 - Question: which PII patterns are on by default (email, card, SSN, phone)? Customer-facing default needs an owner decision. **Default (applies unless the owner objects):** email, card, SSN and phone all on; the admin can turn them off.
-- Waits on decision D21 ([DECISIONS.md](../../DECISIONS.md)): the historic `events.jsonl` holds unredacted agent results and parameters. Scrub it during the M06-01 import, or drop it?
+- D21: M01-06 and M01-04 use redaction before importing legacy state. M02-05 retains the redacted result in the evidence ledger for verification; audit stores references and hashes, not result bodies. M04-09 owns the D11 evidence purge and M06-07 owns audit retention.
 - Cross-epic: M12 owns metering; this ticket only defines the telemetry guard (REQ-DEP-138 is in M06 by assignment).

@@ -19,11 +19,11 @@ Gap areas: INT E2 (Alert ingestion and triggers: generic webhook, normalised ale
 
 | id | title | priority | size | depends_on | req count | build order |
 |---|---|---|---|---|---|---|
-| M05-01 | Generic alert webhook with bearer or token auth and a normalising template | P0 | M | [M01-01, M02-02] | 4 | 1 |
+| M05-01 | Generic alert webhook with bearer or token auth and a normalising template | P0 | M | [M01-02, M04-06, M02-03, M02-05, M17-07] | 4 | 1 |
 | M05-02 | Webhook setup: token shown once, health check, auto-join webhook | P1 | M | [M05-01] | 3 | 2 |
 | M05-03 | Alert filters, wildcard channel match and on-demand investigation | P1 | M | [M05-01, M05-02] | 3 | 3 |
 | M05-04 | Triage thread, verdicts and reuse of earlier findings | P1 | M | [M05-03] | 3 | 4 |
-| M05-05 | Additional alert sources: Sentry, pulled alerts, CloudWatch | P1 | M | [M05-01, M01-02, M02-03] | 3 | 5 |
+| M05-05 | Additional alert sources: Sentry, pulled alerts, CloudWatch | P1 | M | [M05-01, M01-02, M02-03, M09-02, M09-06, M09-12] | 3 | 5 |
 
 Total: 16 requirements (P0: 2, P1: 14, counting the API duplicates REQ-API-067 and 068 and the Slack and web items).
 

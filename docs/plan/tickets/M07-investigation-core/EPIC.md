@@ -24,7 +24,7 @@ revision history, no milestones, no feedback. Blueprint: `docs/product/gap-bluep
 |---|---|---|---|---|---|---|
 | M07-01 | Hypothesis ledger: candidates, status, ruled-out evidence | P1 | M | [M01-01] | 3 | 1 |
 | M07-02 | Parallel hypothesis tests and investigator roles | P1 | M | [M07-01, M02-05] | 2 | 2 |
-| M07-03 | Verifier gate: check, discard, reproduce | P1 | M | M07-01, M07-02 | 3 | 3 |
+| M07-03 | Verifier gate: check, discard, reproduce | P1 | M | M04-09, M06-02, M07-01, M07-02 | 3 | 3 |
 | M07-04 | Causal chain and originating failure | P1 | M | M07-01 | 3 | 4 |
 | M07-05 | Typed citations and queryable evidence trail | P1 | M | [M02-05, M07-01] | 5 | 5 |
 | M07-06 | Report sections, confidence and low-confidence flag | P1 | M | M07-03, M07-04, M07-05 | 5 | 6 |

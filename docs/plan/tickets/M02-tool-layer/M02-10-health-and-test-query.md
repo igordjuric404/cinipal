@@ -22,14 +22,14 @@ Let an admin run a read-only test query against a connected integration from set
 ## Scope
 
 - Plugin method `test_query()` on the plugin interface (M02-03): returns the name and arguments of one read tool that is safe to run as a check (for `orders-sync`: its health read; for telemetry: an instant query for `up`).
-- API `POST /connections/{id}/test-query`: runs `test_query()` through the tool server (M02-05, so policy, limits and evidence apply), returns status, latency, row count and a redacted preview. Refused for connections that are not `healthy`, and the call is always a read (write tools cannot be used here; check against the tool's `kind`).
-- API `GET /connections/{id}/health`: last result from `connection_health` (M02-03) with `ok`, `checked_at`, `detail_redacted`, and a derived `badge` (`green` | `amber` | `red` | `grey`) for the UI.
+- API `POST /connections/{id}/test-query`: runs `test_query()` through the tool server (M02-05, so policy, limits and redaction apply), returns status, latency, row count and a redacted preview. Refused for connections that are not `healthy`, and the call is always a read (write tools cannot be used here; check against the tool's `kind`). Record the setup check against the connection, not against an unrelated investigation.
+- API `GET /connections/{id}/health`: last result from `connection_health` (M02-03) with `ok`, `checked_at`, `detail_redacted`, and a derived `badge` (`green` | `amber` | `red` | `grey`) for the M04-15 setup UI. This ticket owns the health and test-query APIs, not the screen.
 - Periodic health: the connector schedules `health()` for each connection every `CONNECTION_HEALTH_S` (default 300 s). A failure sets `status = unhealthy`.
 - `make preflight` extended to call `GET /connections/{id}/health` for each connection when the stack is up. Keep the Slack check.
 
 ## Acceptance criteria
 
-- [ ] `POST /connections/{id}/test-query` on a healthy connection returns a status, latency and row count, and writes an evidence row (test).
+- [ ] `POST /connections/{id}/test-query` on a healthy connection returns a status, latency and row count, and records the connection-scoped check without attaching evidence to an investigation (test).
 - [ ] The same call on an `unhealthy` connection is refused without a connector call (test).
 - [ ] The test query never uses a write tool (test: a plugin whose `test_query` names a write tool is rejected at registration).
 - [ ] `GET /connections/{id}/health` returns the badge mapping: ok → green, failed → red, no check yet → grey, check older than 2 periods → amber (table test).
@@ -51,5 +51,5 @@ Let an admin run a read-only test query against a connected integration from set
 
 ## Notes
 
-- The settings page and the badge rendering are M04. This ticket provides the data and the endpoints.
+- M04-15 owns settings and badge rendering. This ticket provides the data and the endpoints.
 - Cross-epic: M05 health of alert intake endpoints is separate; M09 defines real `test_query()` per plugin.

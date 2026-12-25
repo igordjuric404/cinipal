@@ -23,10 +23,10 @@ Run each investigation loop as a sequence of recorded steps on a Postgres-backed
 ## Scope
 
 - New `connector/app/workflow.py`: a `Workflow` with named steps for the investigate loop (`investigate`, `propose`, `verify`, `runbook`) and the ask loop. Each step has a `step_run_id` and status `started | done | failed`.
-- Table `jobs(id, org_id, investigation_id, kind, state, attempt, leased_by, lease_until, payload jsonb, created_at)`. Claim with `SELECT ... FOR UPDATE SKIP LOCKED`. One active job per investigation: advisory lock on the investigation id, which keeps the existing one-turn-at-a-time rule per channel.
+- Table `jobs(id, org_id, investigation_id, kind, state, attempt, leased_by, lease_until, payload jsonb, created_at)`. Claim with `SELECT ... FOR UPDATE SKIP LOCKED`. One active job per investigation: advisory lock on the investigation ID. Use the current lease and attempt as a fencing token; reject dispatch or state changes from a stale worker.
 - Table `step_runs(id, org_id, job_id, step name, attempt, state, started_at, finished_at)`. Event rows and ledger rows written by a step carry its `step_run_id` (column added in M01-01).
-- Replay: a claiming worker reads `step_runs` for the job and skips steps in state `done`. It rebuilds the first step not `done`.
-- Clear-before-retry: before a step is rerun, delete from `events`, `ledger_entries` and `proposals` every row with that job's `step_run_id` of the failed attempt, in the same transaction as the new `step_runs` row (REQ-ENG-130).
+- Replay: skip completed steps and rebuild only safe-to-retry work. Before calling an external write, durably claim dispatch for its action ID and record dispatch state under the current lease. A subsequent worker treats a dispatch with no recorded outcome as uncertain and hands it to M03-08 for reconciliation; it never resends it.
+- Clear-before-retry: before replaying a safe step, delete its failed attempt's rows from `events`, `ledger_entries` and `proposals` in the same transaction as the new `step_runs` row (REQ-ENG-130). Never delete an action or dispatch record needed for deduplication or reconciliation.
 - Replace `channel_queue()` / `_run_queued()` with job submission and a worker loop (`connector/app/worker.py`). Keep `make_input()` semantics: the input is built when the step's turn comes, after the earlier step's session is known.
 - Container names derive from `(job id, step name, attempt)`, not from an in-memory counter.
 - Blueprint decision 4 (Postgres queue or Temporal) is still open: this ticket implements the Postgres option. See Notes.
@@ -37,6 +37,7 @@ Run each investigation loop as a sequence of recorded steps on a Postgres-backed
 - [ ] After a worker is killed mid-job, another worker claims it after `lease_until` and skips every `done` step (no second `root_cause_posted` event for the same step).
 - [ ] A step that failed half-way has its written rows deleted before its retry; a unit test shows the row count of that `step_run_id` is zero before the retry starts.
 - [ ] Two jobs of the same investigation never run at the same time (advisory lock test).
+- [ ] A stale worker cannot claim dispatch or persist a result. If the target accepts a fix and the worker dies before Postgres records success, the replacement records an unknown outcome for reconciliation and does not send a second write.
 - [ ] Container names are unique across restarts (`cinipal-agent-<channel>-<step>-<attempt>`), and an old container with the same name is still removed before a run (existing behaviour in `agent.run_turn`).
 - [ ] The investigate turn still posts the root cause and the fix proposal in the same order as before (locked e2e happy path).
 
@@ -56,5 +57,5 @@ Run each investigation loop as a sequence of recorded steps on a Postgres-backed
 ## Notes
 
 - Waits on decision D4 ([DECISIONS.md](../../DECISIONS.md)): Confirm the Postgres queue (blueprint decision 4, option 1). If Temporal is chosen, this ticket is replaced by a Temporal worker and M01-03 and M01-04 need new designs.
-- The current per-channel ordering is needed by `judge.py` and `runbook.py`, which assume one turn at a time per channel. Keep that guarantee.
+- Update `judge.py` and `runbook.py` to use investigation-scoped state and keep one turn at a time per investigation without serializing unrelated threads in a channel.
 - Cross-epic: M01-03 (per-call retry), M01-04 (background tasks reuse the job table), M03 (approval waits are steps), M07 (parallel sub-agents later run as sibling steps).
