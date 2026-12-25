@@ -27,6 +27,7 @@ from . import messages as M
 from .actor import ActorResult
 from .agent import TIMEOUT, container_name, run_turn
 from .eventlog import EventLog
+from .feedback import Feedback
 from .issues import ISSUE_CREATE_ACTION, IssueLinker
 from .runbook import Runbooks
 from .store import DEFAULT_ORG_ID, InvalidSessionTransitionError
@@ -107,6 +108,7 @@ class Flow:
         self.get_judge_starter: Callable[[str], str | None] | None = None
         self.cap_notifier = caps.CapNotifier(self.store, post_fn=self.post)
         self.issues = IssueLinker(self)
+        self.feedback = Feedback(self)
         self.restore()
         self.runbooks = Runbooks(self)  # feature B: the runbook draft after "Recovered"
 
@@ -760,10 +762,15 @@ class Flow:
             )
             # Feature B: "Seen before" is counted by plain code from the KB notes of the cited runbook.
             seen = kb.seen_before((body.get("seen_before") or {}).get("source"))
-            rc_ts = self.post(cid, M.root_cause_message(body, seen, investigation_id=inv_id))
+            with self.lock:
+                feedback_session_id = self.session_rows.get(inv_id)
+            rc_ts = self.post(cid, M.root_cause_message(
+                body, seen, investigation_id=inv_id, session_id=feedback_session_id
+            ))
             self.events.add(
                 cid, "root_cause_posted", {
                     "message_ts": rc_ts, "result": body, "seen_before": seen,
+                    "feedback_session_id": feedback_session_id,
                 },
                 investigation_id=inv_id,
             )
@@ -1496,7 +1503,11 @@ class Flow:
             return
         body = res.get("result") or {}
         try:
-            self.update(cid, reply_ts, M.ask_answer_message(body))
+            with self.lock:
+                feedback_session_id = self.session_rows.get(investigation_id) if investigation_id else None
+            self.update(cid, reply_ts, M.ask_answer_message(
+                body, investigation_id=investigation_id, session_id=feedback_session_id
+            ))
         except Exception as e:
             self.events.add(cid, "ask_failed", {"ts": ts, "reply_ts": reply_ts,
                                                 "error": f"could not post the answer: {M.redact(e)}"[:500]})

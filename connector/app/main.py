@@ -121,6 +121,20 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
         ack()
         flow.start(flow.issues.on_unlink_click, body)
 
+    @app.action("feedback_up")
+    def on_feedback_up(ack, body):
+        ack()
+        flow.start(flow.feedback.on_click, body, "up")
+
+    @app.action("feedback_down")
+    def on_feedback_down(ack, body):
+        ack()
+        flow.start(flow.feedback.on_click, body, "down")
+
+    @app.view("feedback_modal")
+    def on_feedback_submit(ack, body, view):
+        flow.feedback.on_submit(ack, body, view)
+
     @app.action("preflight_click")
     def on_preflight(ack, body):
         ack()

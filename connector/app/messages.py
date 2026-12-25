@@ -221,6 +221,29 @@ def budget_refusal_message(turn: str, decision) -> tuple[str, list]:
 DIVIDER = {"type": "divider"}
 
 
+def feedback_value(investigation_id: str, session_id: str | None = None) -> str:
+    """The compact button/modal payload that ties one thumbs signal to its investigation."""
+    value = {"investigation_id": str(investigation_id)}
+    if session_id:
+        value["session_id"] = str(session_id)
+    return json.dumps(value, separators=(",", ":"))
+
+
+def feedback_actions(investigation_id: str, session_id: str | None = None) -> dict:
+    """The thumbs buttons carried by every investigation report and chat answer."""
+    value = feedback_value(investigation_id, session_id)
+    return {
+        "type": "actions",
+        "block_id": "cinipal_feedback",
+        "elements": [
+            {"type": "button", "action_id": "feedback_up",
+             "text": {"type": "plain_text", "text": "Thumbs up"}, "value": value},
+            {"type": "button", "action_id": "feedback_down",
+             "text": {"type": "plain_text", "text": "Thumbs down"}, "value": value},
+        ],
+    }
+
+
 def _first_sentence(text: str) -> str:
     text = str(text or "").strip()
     m = re.match(r"(.+?[.!?])(\s|$)", text)
@@ -232,6 +255,7 @@ def root_cause_message(
     seen: dict | None = None,
     issue: dict | None = None,
     investigation_id: str | None = None,
+    session_id: str | None = None,
 ) -> tuple[str, list]:
     """`seen`: kb.seen_before() of the runbook the agent cites (the count is plain code), or None.
     The agent's text is escaped (a `<!channel>` in it pings nobody); the evidence block too,
@@ -253,6 +277,8 @@ def root_cause_message(
     head.append(f"*Confidence*: {esc(str(result.get('confidence', '?')).capitalize())}")
     head.append(f"*Dashboard*: <{GRAFANA_PUBLIC_URL}{DASHBOARD_PATH}|Acme dashboard in Grafana>")
     blocks = [_section("cinipal_root_cause", "\n".join(head))]
+    if investigation_id:
+        blocks.append(feedback_actions(investigation_id, session_id=session_id))
     if issue and issue.get("id") and investigation_id:
         value = json.dumps(
             {"issue_id": str(issue["id"]), "investigation_id": str(investigation_id)},
@@ -424,7 +450,11 @@ def ask_outside_message() -> tuple[str, list]:
     return OUTSIDE_TEXT, [_section("cinipal_answer_outside", OUTSIDE_TEXT)]
 
 
-def ask_answer_message(result: dict) -> tuple[str, list]:
+def ask_answer_message(
+    result: dict,
+    investigation_id: str | None = None,
+    session_id: str | None = None,
+) -> tuple[str, list]:
     """The answer to a question: block `cinipal_answer`, then log lines in `cinipal_answer_evidence`
     (one per line, in backticks), then metric points in `cinipal_answer_metrics`."""
     answer = _cut_words(redact(str(result.get("answer") or "").strip()), ASK_MAX_WORDS) or "I have no answer."
@@ -443,6 +473,8 @@ def ask_answer_message(result: dict) -> tuple[str, list]:
         lines = [f"• {_time(ev.get('ts'))}  metric `{_slack_escape(redact(str(ev.get('query', ''))).replace('`', "'"))}` = "
                  f"*{_num(ev.get('value'))}*" for ev in metrics]
         blocks.append(_section("cinipal_answer_metrics", "\n".join(lines), verbatim=True))
+    if investigation_id:
+        blocks.append(feedback_actions(investigation_id, session_id=session_id))
     return _cut(answer, 300), blocks
 
 

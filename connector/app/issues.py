@@ -198,7 +198,13 @@ class IssueLinker:
         self.flow.update_quiet(
             cid,
             ts,
-            M.root_cause_message(result, data.get("seen_before"), issue, investigation_id=investigation_id),
+            M.root_cause_message(
+                result,
+                data.get("seen_before"),
+                issue,
+                investigation_id=investigation_id,
+                session_id=data.get("feedback_session_id"),
+            ),
         )
 
     def on_unlink_click(self, body: dict) -> None:

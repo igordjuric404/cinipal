@@ -47,7 +47,7 @@ then run `make plan`. Tickets that wait on an open decision are not listed as re
 
 ## Board
 
-**167 live tickets in 18 epics** (10 dropped). Requirements done: 28 of 632. todo: 156 · in-progress: 0 · review: 0 · blocked: 0 · needs-attention: 0 · done: 11 · dropped: 10
+**167 live tickets in 18 epics** (10 dropped). Requirements done: 35 of 632. todo: 155 · in-progress: 0 · review: 0 · blocked: 0 · needs-attention: 0 · done: 12 · dropped: 10
 
 | Epic | Title | Phase | Status | Tickets | todo | in progress | review | blocked | attention | done |
 |---|---|---|---|---|---|---|---|---|---|---|
@@ -60,7 +60,7 @@ then run `make plan`. Tickets that wait on an open decision are not listed as re
 | [M07](tickets/M07-investigation-core/EPIC.md) | Investigation core v2 | 2 | todo | 10 | 10 | 0 | 0 | 0 | 0 | 0 |
 | [M08](tickets/M08-triage-on-call/EPIC.md) | Triage and primary on-call | 2 | todo | 12 | 12 | 0 | 0 | 0 | 0 | 0 |
 | [M09](tickets/M09-core-integrations/EPIC.md) | Core integrations | 2 | todo | 15 | 14 | 0 | 0 | 0 | 0 | 0 |
-| [M10](tickets/M10-knowledge/EPIC.md) | Knowledge v2 | 2 | todo | 17 | 14 | 0 | 0 | 0 | 0 | 3 |
+| [M10](tickets/M10-knowledge/EPIC.md) | Knowledge v2 | 2 | todo | 17 | 13 | 0 | 0 | 0 | 0 | 4 |
 | [M11](tickets/M11-surfaces/EPIC.md) | Surfaces: REST, SSE, MCP, Slack v2 | 2 | todo | 14 | 13 | 0 | 0 | 0 | 0 | 1 |
 | [M12](tickets/M12-metering-analytics/EPIC.md) | Metering, limits and analytics v1 | 2 | todo | 14 | 14 | 0 | 0 | 0 | 0 | 0 |
 | [M13](tickets/M13-evals-models/EPIC.md) | Evals and models | 2 | todo | 8 | 7 | 0 | 0 | 0 | 0 | 0 |
@@ -80,7 +80,7 @@ See "Needs your attention" above and [DECISIONS.md](DECISIONS.md).
 
 - none
 
-### Ready to start (19: todo, every dependency done)
+### Ready to start (18: todo, every dependency done)
 
 - [M01-02](tickets/M01-state-store/M01-02-durable-workflow-steps.md) P0 Durable investigation workflow and step records
 - [M02-04](tickets/M02-tool-layer/M02-04-credential-injection.md) P0 Credential injection and write-credential isolation
@@ -92,7 +92,6 @@ See "Needs your attention" above and [DECISIONS.md](DECISIONS.md).
 - [M07-01](tickets/M07-investigation-core/M07-01-hypothesis-ledger.md) P1 Hypothesis ledger: candidates, status, ruled-out evidence
 - [M09-15](tickets/M09-core-integrations/M09-15-vendor-api-mocks.md) P1 Vendor API mocks built from official API specs
 - [M10-06](tickets/M10-knowledge/M10-06-skill-store-format-validation.md) P1 Skill store, SKILL.md format and validation
-- [M10-13](tickets/M10-knowledge/M10-13-feedback-capture-thumbs.md) P1 Thumbs feedback capture on investigations
 - [M10-15](tickets/M10-knowledge/M10-15-setup-checklist-connection-health.md) P1 Setup checklist gate and per-integration connection health
 - [M11-05](tickets/M11-surfaces/M11-05-slack-app-connection.md) P1 Slack app: fixed scopes, channels:join default and connected-state health
 - [M12-03](tickets/M12-metering-analytics/M12-03-usage-ledger-cost.md) P1 Usage ledger and per-turn token and cost capture
@@ -265,7 +264,7 @@ See "Needs your attention" above and [DECISIONS.md](DECISIONS.md).
 | [M10-10](tickets/M10-knowledge/M10-10-postmortem-draft-generation.md) | Postmortem draft generation | P1 | M | todo | M10-03, M10-06, M01-01 | 5 |
 | [M10-11](tickets/M10-knowledge/M10-11-postmortem-triggers-edit-loop.md) | Postmortem triggers, requests and edit loop | P1 | M | todo | M10-10, M10-03 | 6 |
 | [M10-12](tickets/M10-knowledge/M10-12-link-investigations-to-issues.md) | Link investigations to Issues | P1 | S | done | M01-01 | 1 |
-| [M10-13](tickets/M10-knowledge/M10-13-feedback-capture-thumbs.md) | Thumbs feedback capture on investigations | P1 | M | todo | M01-01 | 7 |
+| [M10-13](tickets/M10-knowledge/M10-13-feedback-capture-thumbs.md) | Thumbs feedback capture on investigations | P1 | M | done | M01-01 | 7 |
 | [M10-14](tickets/M10-knowledge/M10-14-feedback-analytics-reinvestigate.md) | Feedback analytics and Reinvestigate action | P1 | S | todo | M10-13, M07-07 | 3 |
 | [M10-15](tickets/M10-knowledge/M10-15-setup-checklist-connection-health.md) | Setup checklist gate and per-integration connection health | P1 | S | todo | M02-03 | 2 |
 | [M10-16](tickets/M10-knowledge/M10-16-knowledge-bank-web-memories-feedback.md) | Knowledge Bank web views for memories and feedback | P1 | M | todo | M04-02, M10-04, M10-14 | 3 |
@@ -401,3 +400,4 @@ Newest last. One line per change: date, who, what. Never delete lines.
 | 2026-12-25 | local-orchestrator | M10-02 done (Alert-linked runbooks and relevance retrieval) |
 | 2026-12-25 | local-orchestrator | M17-01 done (AES-256 encryption at rest) |
 | 2026-12-25 | local-orchestrator | M02-03 done (Connection model, save-verify-rollback and health status) |
+| 2026-12-25 | local-orchestrator | M10-13 done (Thumbs feedback capture on investigations) |
