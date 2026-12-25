@@ -16,6 +16,9 @@ class MemoryDatabase:
                 "org_id": DEFAULT_ORG_ID,
                 "name": DEFAULT_ORG_NAME,
                 "timezone": "UTC",
+                "block_manual_work": False,
+                "cap_notify_channel": None,
+                "cap_thresholds": [80, 100],
                 "created_at": now_utc(),
             }
         }
@@ -30,6 +33,7 @@ class MemoryDatabase:
         self.investigation_units: dict[str, dict] = {}
         self.limits: dict[tuple[str, str, str, str, str], dict] = {}
         self.usage_counters: dict[tuple[str, str, str, str, str, object], dict] = {}
+        self.cap_notifications: dict[tuple[str, str, str, str, str, object, int], dict] = {}
         self._event_seq = 0
         self._ledger_seq = 0
 

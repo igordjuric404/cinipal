@@ -17,6 +17,7 @@ from api.errors import ApiError, ErrorCode, error_response, register_error_handl
 from .api import analytics, auth, keys, mcp, slack_actor
 from .api import limits as limits_api
 from .api import sessions as sessions_api
+from .api import usage as usage_api
 from .auth import allowed_methods_for_request, enforce_request_auth, is_public_api_path
 from .oidc import OidcClient
 from .ratelimit import MemoryRateLimiter, RateLimiter
@@ -100,6 +101,7 @@ def create_app(settings: Settings, store: AuthStore, org_id: str, *, oidc: OidcC
     app.include_router(slack_actor.router)
     app.include_router(sessions_api.router)
     app.include_router(analytics.router)
+    app.include_router(usage_api.router)
     app.include_router(mcp.router)
     app.include_router(mcp.well_known_router)
     for router in routers:

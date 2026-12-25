@@ -279,6 +279,16 @@
   color: light-dark(#15623a, #83d9a8);
 }
 
+.settings-badge-warn {
+  background: light-dark(#fef3c7, #3b2a0a);
+  color: light-dark(#92400e, #fcd34d);
+}
+
+.settings-badge-danger {
+  background: light-dark(#fee2e2, #3f1515);
+  color: light-dark(#991b1b, #fca5a5);
+}
+
 .settings-badge-revoked {
   background: var(--bg-side);
   color: var(--text-muted);

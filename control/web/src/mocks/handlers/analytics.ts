@@ -2,11 +2,17 @@ import type {
   AnalyticsBurndownPoint,
   AnalyticsDrilldownItem,
   AnalyticsHeatmapCell,
+  AnalyticsOriginKey,
   AnalyticsOverview,
   AnalyticsRangePreset,
+  AnalyticsRankedRow,
+  AnalyticsSessionItem,
+  AnalyticsSessionsResponse,
+  AnalyticsSummary,
   AnalyticsTrendPoint,
 } from "../../pages/analytics/api";
-import { route } from "../http";
+import { ACCOUNTS, ORG_ID } from "../accounts";
+import { invalid, route } from "../http";
 
 const RANGE_CONFIG: Record<
   AnalyticsRangePreset,
@@ -565,9 +571,259 @@ function buildOverview(range: AnalyticsRangePreset, customFrom?: string, customT
 }
 
 const VALID_RANGES: AnalyticsRangePreset[] = ["7d", "30d", "90d", "custom"];
+const ORIGINS: AnalyticsOriginKey[] = ["slack", "web", "api", "mcp"];
+const MOCK_NOW_MS = new Date("2026-12-25T18:00:00Z").getTime();
+
+interface MockSessionRow {
+  id: string;
+  investigation_name: string;
+  starter_id: string | null;
+  user: string | null;
+  started_at_ms: number;
+  origin: AnalyticsOriginKey;
+  slack_channel_id: string | null;
+}
+
+function buildMockSessions(): MockSessionRow[] {
+  const dayMs = 86_400_000;
+  const users: Array<{ id: string | null; email: string | null }> = [
+    { id: ACCOUNTS.admin.id, email: ACCOUNTS.admin.email },
+    { id: ACCOUNTS.member.id, email: ACCOUNTS.member.email },
+    { id: ACCOUNTS.other.id, email: ACCOUNTS.other.email },
+    { id: "user-margaret", email: "margaret@example.test" },
+    { id: null, email: null }, // alert-triggered (no human starter)
+  ];
+  const channels = ["#orders-sync-alerts", "#incidents", "#payments-oncall", "#sre-questions"];
+  const titles = [
+    "Stale prices for supplier northwind",
+    "Order queue backlog keeps growing",
+    "Payment webhook 401 signing key mismatch",
+    "Inventory cache eviction spike",
+    "Checkout API connection pool exhaustion",
+    "Orders sync consumer lag recovery",
+  ];
+
+  const rows: MockSessionRow[] = [];
+  // Deterministic synthetic sessions spanning 180 days so 7d/30d/90d and their previous windows all have rich data.
+  for (let i = 0; i < 96; i += 1) {
+    const daysAgo = i < 16 ? 0.3 + i * 0.4 : i < 42 ? 7.2 + (i - 16) * 0.85 : 30.5 + (i - 42) * 2.6;
+    const started_at_ms = MOCK_NOW_MS - Math.round(daysAgo * dayMs);
+    // Keep user-margaret as a "new user" in the last 7d window (only appears when daysAgo < 6).
+    const uIdx =
+      daysAgo < 6 && i % 5 === 3
+        ? 3
+        : i % 5 === 4
+          ? 4
+          : i % 3;
+    const actor = users[uIdx]!;
+    const origin = actor.id === null ? "slack" : ORIGINS[i % ORIGINS.length]!;
+    const channel = origin === "slack" ? channels[i % channels.length]! : null;
+    rows.push({
+      id: i < 4 ? `inv-100${7 - i}` : `inv-m12-${String(i + 1).padStart(3, "0")}`,
+      investigation_name: titles[i % titles.length]!,
+      starter_id: actor.id,
+      user: actor.email,
+      started_at_ms,
+      origin,
+      slack_channel_id: channel,
+    });
+  }
+  return rows;
+}
+
+const MOCK_SESSIONS = buildMockSessions();
+
+function parseMockWindow(raw: string | null): { start: number; end: number } {
+  const value = (raw ?? "7d").trim();
+  if (value.includes("/")) {
+    const [a, b] = value.split("/", 2);
+    const start = Date.parse(a ?? "");
+    const end = Date.parse(b ?? "");
+    if (Number.isNaN(start) || Number.isNaN(end) || start >= end) {
+      throw invalid(`invalid window range: ${value}`);
+    }
+    return { start, end };
+  }
+  const match = /^(\d+)d?$/i.exec(value);
+  if (!match) throw invalid(`invalid window: ${value}`);
+  const days = Number(match[1]);
+  if (days < 1 || days > 365) throw invalid(`window days must be between 1 and 365, got ${days}`);
+  return { start: MOCK_NOW_MS - days * 86_400_000, end: MOCK_NOW_MS };
+}
+
+function inWindow(rows: MockSessionRow[], start: number, end: number): MockSessionRow[] {
+  return rows.filter((r) => r.started_at_ms >= start && r.started_at_ms < end);
+}
+
+function newUserIds(rows: MockSessionRow[], start: number, end: number): Set<string> {
+  const firstSeen = new Map<string, number>();
+  for (const r of rows) {
+    if (!r.starter_id) continue;
+    const prev = firstSeen.get(r.starter_id);
+    if (prev === undefined || r.started_at_ms < prev) firstSeen.set(r.starter_id, r.started_at_ms);
+  }
+  const out = new Set<string>();
+  for (const [uid, ts] of firstSeen.entries()) {
+    if (ts >= start && ts < end) out.add(uid);
+  }
+  return out;
+}
+
+function rankBy(
+  rows: MockSessionRow[],
+  keyFn: (row: MockSessionRow) => { id: string; name: string } | null,
+  limit: number,
+): AnalyticsRankedRow[] {
+  const map = new Map<string, AnalyticsRankedRow>();
+  for (const row of rows) {
+    const item = keyFn(row);
+    if (!item) continue;
+    const existing = map.get(item.id);
+    if (existing) existing.sessions += 1;
+    else map.set(item.id, { id: item.id, name: item.name, sessions: 1 });
+  }
+  return Array.from(map.values())
+    .sort((a, b) => b.sessions - a.sessions || a.name.localeCompare(b.name))
+    .slice(0, limit);
+}
+
+function countByOrigin(rows: MockSessionRow[]): Record<AnalyticsOriginKey, number> {
+  const out: Record<AnalyticsOriginKey, number> = { slack: 0, web: 0, api: 0, mcp: 0 };
+  for (const r of rows) out[r.origin] += 1;
+  return out;
+}
+
+function computeSummaryWindow(rows: MockSessionRow[], start: number, end: number, topLimit: number) {
+  const cur = inWindow(rows, start, end);
+  const userRows = cur.filter((r) => r.starter_id !== null);
+  const activeUsers = new Set(userRows.map((r) => r.starter_id!)).size;
+  const spu = activeUsers === 0 ? 0 : Number((userRows.length / activeUsers).toFixed(4));
+  const rankedUsers = rankBy(
+    cur,
+    (r) => (r.starter_id ? { id: r.starter_id, name: r.user ?? r.starter_id } : null),
+    topLimit,
+  );
+  const rankedChannels = rankBy(
+    cur,
+    (r) => (r.slack_channel_id ? { id: r.slack_channel_id, name: r.slack_channel_id } : null),
+    topLimit,
+  );
+  return {
+    sessions: cur.length,
+    active_users: activeUsers,
+    sessions_per_user: spu,
+    new_users: newUserIds(rows, start, end).size,
+    by_origin: countByOrigin(cur),
+    top_users: rankedUsers,
+    top_channels: rankedChannels,
+    top_investigators: rankedUsers,
+  };
+}
+
+function buildSummary(windowParam: string | null, topLimit: number): AnalyticsSummary {
+  const { start, end } = parseMockWindow(windowParam);
+  const delta = end - start;
+  const prevStart = start - delta;
+  const prevEnd = start;
+  const cur = computeSummaryWindow(MOCK_SESSIONS, start, end, topLimit);
+  const prev = computeSummaryWindow(MOCK_SESSIONS, prevStart, prevEnd, topLimit);
+  return {
+    org_id: ORG_ID,
+    window: {
+      start: new Date(start).toISOString(),
+      end: new Date(end).toISOString(),
+      previous_start: new Date(prevStart).toISOString(),
+      previous_end: new Date(prevEnd).toISOString(),
+    },
+    metrics: {
+      sessions: { current: cur.sessions, previous: prev.sessions },
+      active_users: { current: cur.active_users, previous: prev.active_users },
+      sessions_per_user: { current: cur.sessions_per_user, previous: prev.sessions_per_user },
+      new_users: { current: cur.new_users, previous: prev.new_users },
+      by_origin: { current: cur.by_origin, previous: prev.by_origin },
+      top_users: { current: cur.top_users, previous: prev.top_users },
+      top_channels: { current: cur.top_channels, previous: prev.top_channels },
+      top_investigators: { current: cur.top_investigators, previous: prev.top_investigators },
+    },
+  };
+}
+
+function buildSessionsList(query: URLSearchParams): AnalyticsSessionsResponse {
+  const metric = (query.get("metric") ?? "sessions").trim() || "sessions";
+  const period = (query.get("period") ?? "current") === "previous" ? "previous" : "current";
+  const sortRaw = query.get("sort") ?? "-started_at";
+  const sort: "-started_at" | "started_at" = sortRaw === "started_at" ? "started_at" : "-started_at";
+  const value = query.get("value")?.trim() || null;
+
+  const { start: baseStart, end: baseEnd } = parseMockWindow(query.get("window"));
+  const delta = baseEnd - baseStart;
+  const start = period === "previous" ? baseStart - delta : baseStart;
+  const end = period === "previous" ? baseStart : baseEnd;
+
+  const windowed = inWindow(MOCK_SESSIONS, start, end);
+  let filtered = windowed;
+
+  if (metric === "active_users" || metric === "sessions_per_user") {
+    filtered = windowed.filter((r) => r.starter_id !== null);
+  } else if (metric === "new_users") {
+    const ids = newUserIds(MOCK_SESSIONS, start, end);
+    filtered = windowed.filter((r) => r.starter_id !== null && ids.has(r.starter_id));
+  } else if (metric.startsWith("origin:")) {
+    const target = metric.slice("origin:".length).toLowerCase();
+    filtered = windowed.filter((r) => r.origin === target);
+  } else if (metric === "origin" && value) {
+    filtered = windowed.filter((r) => r.origin === value.toLowerCase());
+  } else if (metric.startsWith("user:") || metric.startsWith("investigator:")) {
+    const target = metric.slice(metric.indexOf(":") + 1);
+    filtered = windowed.filter((r) => r.starter_id === target);
+  } else if ((metric === "user" || metric === "investigator") && value) {
+    filtered = windowed.filter((r) => r.starter_id === value);
+  } else if (metric.startsWith("channel:")) {
+    const target = metric.slice("channel:".length);
+    filtered = windowed.filter((r) => r.slack_channel_id === target);
+  } else if (metric === "channel" && value) {
+    filtered = windowed.filter((r) => r.slack_channel_id === value);
+  }
+
+  const descending = sort === "-started_at";
+  const items: AnalyticsSessionItem[] = [...filtered]
+    .sort((a, b) => (descending ? b.started_at_ms - a.started_at_ms : a.started_at_ms - b.started_at_ms))
+    .map((r) => ({
+      id: r.id,
+      investigation_name: r.investigation_name,
+      user: r.user,
+      starter_id: r.starter_id,
+      started_at: new Date(r.started_at_ms).toISOString(),
+      origin: r.origin,
+      slack_channel_id: r.slack_channel_id,
+    }));
+
+  return {
+    metric,
+    period,
+    sort,
+    window: { start: new Date(start).toISOString(), end: new Date(end).toISOString() },
+    total: items.length,
+    items,
+  };
+}
 
 export const handlers = [
-  route("get", "/api/v1/analytics/overview", {}, ({ query }) => {
+  route("get", "/api/v1/analytics/summary", { permission: "analytics.read" }, ({ query }) => {
+    const topLimit = Math.min(100, Math.max(1, Number(query.get("top_limit") ?? 10)));
+    return buildSummary(query.get("window"), topLimit);
+  }),
+  route("get", "/admin/analytics/summary", { permission: "analytics.read" }, ({ query }) => {
+    const topLimit = Math.min(100, Math.max(1, Number(query.get("top_limit") ?? 10)));
+    return buildSummary(query.get("window"), topLimit);
+  }),
+  route("get", "/api/v1/analytics/sessions", { permission: "analytics.read" }, ({ query }) =>
+    buildSessionsList(query),
+  ),
+  route("get", "/admin/analytics/sessions", { permission: "analytics.read" }, ({ query }) =>
+    buildSessionsList(query),
+  ),
+  route("get", "/api/v1/analytics/overview", { permission: "analytics.read" }, ({ query }) => {
     const rawRange = query.get("range") ?? "30d";
     const range: AnalyticsRangePreset = (VALID_RANGES as string[]).includes(rawRange)
       ? (rawRange as AnalyticsRangePreset)

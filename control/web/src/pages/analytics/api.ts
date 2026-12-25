@@ -121,6 +121,86 @@ export interface AnalyticsOverview {
   usage: AnalyticsUsageSummary;
 }
 
+export type AnalyticsOriginKey = "slack" | "web" | "api" | "mcp";
+
+export interface AnalyticsPeriodPair<T> {
+  current: T;
+  previous: T;
+}
+
+export interface AnalyticsRankedRow {
+  id: string;
+  name: string;
+  sessions: number;
+}
+
+export interface AnalyticsSummaryWindow {
+  start: string;
+  end: string;
+  previous_start: string;
+  previous_end: string;
+}
+
+export interface AnalyticsSummary {
+  org_id: string;
+  window: AnalyticsSummaryWindow;
+  metrics: {
+    sessions: AnalyticsPeriodPair<number>;
+    active_users: AnalyticsPeriodPair<number>;
+    sessions_per_user: AnalyticsPeriodPair<number>;
+    new_users: AnalyticsPeriodPair<number>;
+    by_origin: AnalyticsPeriodPair<Record<AnalyticsOriginKey, number>>;
+    top_users: AnalyticsPeriodPair<AnalyticsRankedRow[]>;
+    top_channels: AnalyticsPeriodPair<AnalyticsRankedRow[]>;
+    top_investigators: AnalyticsPeriodPair<AnalyticsRankedRow[]>;
+  };
+}
+
+export interface AnalyticsSessionItem {
+  id: string;
+  investigation_name: string;
+  user: string | null;
+  starter_id: string | null;
+  started_at: string;
+  origin: AnalyticsOriginKey;
+  slack_channel_id: string | null;
+}
+
+export interface AnalyticsSessionsResponse {
+  metric: string;
+  period: "current" | "previous";
+  sort: "-started_at" | "started_at";
+  window: { start: string; end: string };
+  total: number;
+  items: AnalyticsSessionItem[];
+}
+
+export function getAnalyticsSummary(params: {
+  window: string;
+  top_limit?: number;
+}): Promise<AnalyticsSummary> {
+  return api.get<AnalyticsSummary>("/api/v1/analytics/summary", {
+    window: params.window,
+    top_limit: params.top_limit,
+  });
+}
+
+export function getAnalyticsSessions(params: {
+  metric: string;
+  window: string;
+  sort?: "-started_at" | "started_at";
+  value?: string;
+  period?: "current" | "previous";
+}): Promise<AnalyticsSessionsResponse> {
+  return api.get<AnalyticsSessionsResponse>("/api/v1/analytics/sessions", {
+    metric: params.metric,
+    window: params.window,
+    sort: params.sort,
+    value: params.value,
+    period: params.period,
+  });
+}
+
 export function getAnalyticsOverview(params: {
   range: AnalyticsRangePreset;
   from?: string;

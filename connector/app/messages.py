@@ -409,6 +409,49 @@ def preflight_message() -> tuple[str, list]:
     ]
 
 
+def cap_notification_message(
+    *,
+    trigger_class: str,
+    window: str,
+    threshold_pct: int,
+    used: int,
+    limit_value: int,
+    resets_at_iso: str,
+    block_manual_work: bool = False,
+) -> tuple[str, list]:
+    """Slack notification posted to the org's cap_notify_channel when a threshold or 100% is reached."""
+    period = "Monthly" if window == "month" else "Daily"
+    if threshold_pct >= 100:
+        pause_note = "New automated work is paused"
+        if block_manual_work:
+            pause_note = "New automated and manual work are paused"
+        text = (
+            f":warning: {period} {trigger_class} usage cap reached "
+            f"(100%: {used}/{limit_value}). {pause_note} until {resets_at_iso} or until the cap is raised."
+        )
+    else:
+        text = (
+            f":bell: {period} {trigger_class} usage cap reached {threshold_pct}% "
+            f"({used}/{limit_value}). Resets at {resets_at_iso}."
+        )
+    safe = _slack_escape(redact(text))
+    return _cut(safe, 300), [_section("cinipal_cap_notify", _cut(safe, 1500))]
+
+
+def cap_refused_message(
+    *,
+    reason: str,
+    resets_at_iso: str | None = None,
+    manual: bool = False,
+) -> tuple[str, list]:
+    """Short notice when a new investigation is paused by an org usage cap."""
+    kind = "Manual work is paused" if manual else "Automated investigations are paused"
+    until = f" until {resets_at_iso}" if resets_at_iso else ""
+    text = f":no_entry_sign: {kind} ({reason}){until} or until an admin raises the cap."
+    safe = _slack_escape(redact(text))
+    return _cut(safe, 300), [_section("cinipal_cap_refused", _cut(safe, 1500))]
+
+
 def progress_from_line(obj: dict) -> str | None:
     """Turn one stream-json line into a short progress text, or None.
     Best effort: any unknown shape gives None."""

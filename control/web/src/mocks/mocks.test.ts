@@ -137,7 +137,8 @@ describe("personal screens", () => {
     await settings.savePreferences({ timezone: "Europe/Belgrade", hour24: false });
     expect((await settings.getPreferences()).timezone).toBe("Europe/Belgrade");
     const usage = await settings.getMyUsage();
-    expect(usage.source).toBe("not_metered");
+    expect(usage.source).toBe("metered");
+    expect(usage.by_action?.reduce((sum, r) => sum + r.units, 0)).toBe(usage.totals?.units);
     expect(usage.rows.map((row) => row.user.id)).toEqual([ACCOUNTS.member.id]);
     signInAs("admin");
     expect((await settings.getPreferences()).timezone).toBe("UTC");

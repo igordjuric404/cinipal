@@ -32,6 +32,6 @@ COPY control/*.py ./control/
 COPY control/api ./control/api
 COPY --from=web-build /web/dist ./control/web/dist
 ENV PYTHONUNBUFFERED=1
-USER 1000
+USER 1000:1000
 EXPOSE 3100
 CMD ["python", "-m", "control.main"]

@@ -13,7 +13,10 @@ export type Permission =
   | "events.read"
   | "actions.policy"
   | "connections.manage"
-  | "keys.manage_own";
+  | "keys.manage_own"
+  | "triggers.manage"
+  | "analytics.read"
+  | "limits.manage";
 
 export interface Me {
   user: { id: string; email: string };

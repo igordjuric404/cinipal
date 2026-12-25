@@ -203,3 +203,86 @@ def test_admin_limits_timezone_and_validation(tmp_path):
         headers={"X-CSRF-Token": csrf},
     )
     assert cross_org.status_code == 400
+
+
+def test_admin_can_set_auto_monthly_cap_and_notification_settings_non_admin_403(tmp_path):
+    world = LimitsWorld(tmp_path)
+
+    # Non-admin gets 403 on monthly auto cap and cap notification writes (REQ-VIS-103).
+    member_client, member_csrf = world.sign_in_browser("member@example.test", "member-pass-1234")
+    forbidden = member_client.put(
+        "/admin/limits",
+        json={
+            "auto_monthly_cap": 50,
+            "block_manual_work": True,
+            "cap_notify_channel": "C_CAPS",
+            "cap_thresholds": [75, 90, 100],
+        },
+        headers={"X-CSRF-Token": member_csrf},
+    )
+    assert forbidden.status_code == 403
+
+    # Admin reads defaults: block_manual_work=False, cap_thresholds=[80, 100], auto_monthly_cap=None.
+    admin_client, csrf = world.sign_in_browser("admin@example.test", "admin-pass-1234")
+    initial = admin_client.get("/admin/limits")
+    assert initial.status_code == 200
+    init_body = initial.json()
+    assert init_body["auto_monthly_cap"] is None
+    assert init_body["block_manual_work"] is False
+    assert init_body["cap_notify_channel"] is None
+    assert init_body["cap_thresholds"] == [80, 100]
+
+    # Admin sets monthly auto cap, block_manual_work, notify channel, and thresholds.
+    resp = admin_client.put(
+        "/admin/limits",
+        json={
+            "auto_monthly_cap": 25,
+            "block_manual_work": True,
+            "cap_notify_channel": "C0123456789",
+            "cap_thresholds": [50, 80, 100],
+        },
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["auto_monthly_cap"] == 25
+    assert body["block_manual_work"] is True
+    assert body["cap_notify_channel"] == "C0123456789"
+    assert body["cap_thresholds"] == [50, 80, 100]
+    assert world.store.get_org(DEFAULT_ORG_ID).block_manual_work is True
+    assert world.store.get_org(DEFAULT_ORG_ID).cap_notify_channel == "C0123456789"
+    assert world.store.get_org(DEFAULT_ORG_ID).cap_thresholds == (50, 80, 100)
+
+    # Confirm the auto monthly cap is stored as an org auto/month limit row.
+    listed = admin_client.get("/admin/limits", params={"trigger_class": "auto", "window": "month"}).json()
+    assert len(listed["items"]) == 1
+    assert listed["items"][0]["scope_type"] == "org"
+    assert listed["items"][0]["value"] == 25
+
+    # Clearing cap_notify_channel with null and setting auto_monthly_cap to null (Unlimited) works.
+    cleared = admin_client.put(
+        "/admin/limits",
+        json={"auto_monthly_cap": None, "cap_notify_channel": None, "block_manual_work": False},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert cleared.status_code == 200
+    cbody = cleared.json()
+    assert cbody["auto_monthly_cap"] is None
+    assert cbody["cap_notify_channel"] is None
+    assert cbody["block_manual_work"] is False
+
+    # Invalid cap thresholds or channel with whitespace return 400.
+    bad_thresh = admin_client.put(
+        "/admin/limits",
+        json={"cap_thresholds": [0, 101]},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert bad_thresh.status_code == 400
+
+    bad_channel = admin_client.put(
+        "/admin/limits",
+        json={"cap_notify_channel": "C123 bad"},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert bad_channel.status_code == 400
+

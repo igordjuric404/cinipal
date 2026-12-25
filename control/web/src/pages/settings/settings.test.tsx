@@ -83,36 +83,62 @@ describe("Settings page (M04-14)", () => {
     expect(await screen.findByText("You do not have access to this section")).toBeVisible();
   });
 
-  it("shows a member only their own not_metered usage and refuses /api/v1/usage with 403", async () => {
+  it("shows a member only their own metered usage and refuses /api/v1/usage with 403", async () => {
     renderApp("/settings/usage", "member");
-    const table = await screen.findByRole("table");
-    const rows = within(table).getAllByRole("row").slice(1);
+    const userTable = await screen.findByRole("table", { name: "Usage by user" });
+    const rows = within(userTable).getAllByRole("row").slice(1);
     expect(rows).toHaveLength(1);
     expect(within(rows[0]!).getByText(ACCOUNTS.member.email)).toBeVisible();
-    expect(within(table).queryByText(ACCOUNTS.admin.email)).not.toBeInTheDocument();
-    expect(within(table).queryByText(ACCOUNTS.other.email)).not.toBeInTheDocument();
-    expect(screen.getByText("Not metered")).toBeVisible();
+    expect(within(userTable).queryByText(ACCOUNTS.admin.email)).not.toBeInTheDocument();
+    expect(within(userTable).queryByText(ACCOUNTS.other.email)).not.toBeInTheDocument();
+    expect(screen.getByRole("table", { name: "Usage by billable action" })).toBeVisible();
     expect(screen.queryByRole("group", { name: "Usage scope" })).not.toBeInTheDocument();
 
     signInAs("member");
     expect(await statusOf(getOrgUsage())).toBe(403);
   });
 
-  it("shows an admin all org usage rows with not_metered stub and allows switching to own usage", async () => {
+  it("shows an admin org usage by billable action, allowance, limit states, and allows switching to own usage", async () => {
     const { user } = renderApp("/settings/usage", "admin");
-    const table = await screen.findByRole("table");
-    expect(within(table).getAllByRole("row").slice(1)).toHaveLength(db.usage.length);
-    expect(within(table).getByText(ACCOUNTS.admin.email)).toBeVisible();
-    expect(within(table).getByText(ACCOUNTS.member.email)).toBeVisible();
-    expect(within(table).getByText(ACCOUNTS.other.email)).toBeVisible();
-    expect(screen.getByText("Not metered")).toBeVisible();
+    const actionTable = await screen.findByRole("table", { name: "Usage by billable action" });
+    for (const label of ["Chat", "Task", "Investigation", "Incident", "Triage"]) {
+      expect(within(actionTable).getByText(label)).toBeVisible();
+    }
+    expect(screen.getByRole("region", { name: "Allowance and ledger summary" })).toBeVisible();
+    expect(screen.getByRole("table", { name: "Current limit states" })).toBeVisible();
+
+    const userTable = screen.getByRole("table", { name: "Usage by user" });
+    expect(within(userTable).getAllByRole("row").slice(1)).toHaveLength(db.usage.length);
+    expect(within(userTable).getByText(ACCOUNTS.admin.email)).toBeVisible();
+    expect(within(userTable).getByText(ACCOUNTS.member.email)).toBeVisible();
+    expect(within(userTable).getByText(ACCOUNTS.other.email)).toBeVisible();
 
     await user.click(screen.getByRole("button", { name: "My usage" }));
     await waitFor(() => {
-      const rows = within(screen.getByRole("table")).getAllByRole("row").slice(1);
+      const rows = within(screen.getByRole("table", { name: "Usage by user" })).getAllByRole("row").slice(1);
       expect(rows).toHaveLength(1);
       expect(within(rows[0]!).getByText(ACCOUNTS.admin.email)).toBeVisible();
     });
+  });
+
+  it("shows the Not metered banner when the backend reports source=not_metered and renders /usage for admins", async () => {
+    server.use(
+      http.get("/api/v1/usage", () =>
+        HttpResponse.json({
+          source: "not_metered",
+          rows: db.usage,
+        }),
+      ),
+    );
+    renderApp("/settings/usage", "admin");
+    expect(await screen.findByText("Not metered")).toBeVisible();
+
+    cleanup();
+    server.resetHandlers();
+    renderApp("/usage", "admin");
+    expect(await screen.findByRole("heading", { name: "Usage", level: 1 })).toBeVisible();
+    expect(await screen.findByRole("table", { name: "Usage by billable action" })).toBeVisible();
+    expect(screen.getByRole("table", { name: "Current limit states" })).toBeVisible();
   });
 
   it("shows a newly created MCP plain key once and never again after reload, and supports revoke", async () => {
