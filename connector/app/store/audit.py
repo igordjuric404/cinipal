@@ -154,25 +154,50 @@ def list_audit_events(
     action_id: str | None = None,
     category: str | None = None,
     activity_type: str | None = None,
+    start_time: datetime | None = None,
+    end_time: datetime | None = None,
+    newest_first: bool = False,
 ) -> list[dict]:
-    """Audit rows of one org, oldest first."""
+    """Audit rows of one org, oldest first by default (or newest first when `newest_first=True`)."""
     wanted = {
         k: v
         for k, v in (("action_id", action_id), ("category", category), ("activity_type", activity_type))
         if v is not None
     }
+    start_utc = _utc_datetime(start_time) if start_time is not None else None
+    end_utc = _utc_datetime(end_time) if end_time is not None else None
     if store.is_memory:
         with store.db.lock:
             rows = [
                 r for r in store.db.audit_events.values()
-                if r["org_id"] == org_id and all(r[k] == v for k, v in wanted.items())
+                if r["org_id"] == org_id
+                and all(r[k] == v for k, v in wanted.items())
+                and (start_utc is None or _utc_datetime(r["time"]) >= start_utc)
+                and (end_utc is None or _utc_datetime(r["time"]) <= end_utc)
             ]
-            return [_norm_audit(r) for r in sorted(rows, key=lambda r: r["time"])]
-    where = " AND ".join(["org_id = %s", *(f"{k} = %s" for k in wanted)])
+            if newest_first:
+                ordered = sorted(
+                    rows,
+                    key=lambda r: (_utc_datetime(r["time"]), str(r["event_id"])),
+                    reverse=True,
+                )
+            else:
+                ordered = sorted(rows, key=lambda r: _utc_datetime(r["time"]))
+            return [_norm_audit(r) for r in ordered]
+    clauses = ["org_id = %s", *(f"{k} = %s" for k in wanted)]
+    params: list = [org_id, *wanted.values()]
+    if start_utc is not None:
+        clauses.append("time >= %s")
+        params.append(start_utc)
+    if end_utc is not None:
+        clauses.append("time <= %s")
+        params.append(end_utc)
+    where = " AND ".join(clauses)
+    order = "time DESC, event_id DESC" if newest_first else "time, event_id"
     with store.connection() as conn:
         rows = conn.execute(
-            f"SELECT {_SELECT_SQL} FROM audit_events WHERE {where} ORDER BY time, event_id",
-            [org_id, *wanted.values()],
+            f"SELECT {_SELECT_SQL} FROM audit_events WHERE {where} ORDER BY {order}",
+            params,
         ).fetchall()
     return [_norm_audit(r) for r in rows]
 

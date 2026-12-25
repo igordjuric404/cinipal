@@ -16,6 +16,7 @@ from starlette.routing import Match
 from api.errors import ApiError, ErrorCode, error_response, register_error_handlers
 
 from .api import actions, analytics, auth, connections, keys, mcp, slack_actor, users
+from .api import events as events_api
 from .api import limits as limits_api
 from .api import sessions as sessions_api
 from .api import usage as usage_api
@@ -23,7 +24,7 @@ from .api import usage_settings as usage_settings_api
 from .audit import is_v1_api_path, record_api_request
 from .auth import allowed_methods_for_request, enforce_request_auth, is_public_api_path
 from .oidc import OidcClient
-from .ratelimit import MemoryRateLimiter, RateLimiter
+from .ratelimit import MemoryRateLimiter, PostgresRateLimiter, RateLimiter
 from .security import add_security_headers
 from .sessions import Clock, SessionService, utc_now
 from .settings import Settings
@@ -44,13 +45,26 @@ async def _refresh_loop(sessions: SessionService) -> None:
             log.exception("background refresh failed")
 
 
+def _default_rate_limiter(store: AuthStore, *, limit: int, window_seconds: int) -> RateLimiter:
+    db = getattr(store, "db", None)
+    if db is not None and not getattr(db, "is_memory", True):
+        return PostgresRateLimiter(db, limit=limit, window_seconds=window_seconds)
+    return MemoryRateLimiter(limit=limit, window_seconds=window_seconds)
+
+
 def create_app(settings: Settings, store: AuthStore, org_id: str, *, oidc: OidcClient | None = None,
                clock: Clock = utc_now, rate_limiter: RateLimiter | None = None,
+               events_rate_limiter: RateLimiter | None = None,
                routers: Sequence[APIRouter] = (), limit_store=None, audit_store=None,
                secret_store=None) -> FastAPI:
     oidc = oidc or OidcClient(settings)
     sessions = SessionService(settings, store, oidc, clock)
     rate_limiter = rate_limiter or MemoryRateLimiter()
+    events_rate_limiter = events_rate_limiter or _default_rate_limiter(
+        store,
+        limit=events_api.EVENTS_RATE_LIMIT,
+        window_seconds=events_api.EVENTS_RATE_WINDOW_SECONDS,
+    )
 
     @contextlib.asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -65,6 +79,7 @@ def create_app(settings: Settings, store: AuthStore, org_id: str, *, oidc: OidcC
     app.state.oidc = oidc
     app.state.sessions = sessions
     app.state.rate_limiter = rate_limiter
+    app.state.events_rate_limiter = events_rate_limiter
     app.state.limit_store = limit_store if limit_store is not None else getattr(store, "db", None)
     app.state.audit_store = audit_store if audit_store is not None else getattr(store, "db", None)
     app.state.secret_store = secret_store
@@ -125,6 +140,7 @@ def create_app(settings: Settings, store: AuthStore, org_id: str, *, oidc: OidcC
     app.include_router(sessions_api.router)
     app.include_router(analytics.router)
     app.include_router(actions.router)
+    app.include_router(events_api.router)
     app.include_router(usage_api.router)
     app.include_router(usage_settings_api.router)
     app.include_router(mcp.router)
