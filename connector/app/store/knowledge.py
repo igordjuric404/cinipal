@@ -2,6 +2,7 @@
 
 import hashlib
 import mimetypes
+import re
 import uuid
 from contextlib import nullcontext
 
@@ -9,6 +10,39 @@ from .db import now_utc, str_uuid, to_iso
 
 KNOWLEDGE_KINDS = ("runbook", "doc", "skill", "guidance", "memory", "upload")
 KNOWLEDGE_STATUSES = ("active", "publishing")
+SUMMARY_MAX_CHARS = 240
+SNIPPET_MAX_CHARS = 240
+SEARCH_LIMIT_MAX = 20
+
+
+def extract_summary(body: str, limit: int = SUMMARY_MAX_CHARS) -> str:
+    """The first plain-text line of a Markdown document, capped to one line.
+
+    Front matter and headings are skipped. This is the summary used by the relevance
+    index; the body itself is not indexed.
+    """
+    lines = str(body or "").splitlines()
+    fm_summary = ""
+    if lines and lines[0].strip() == "---":
+        for i, line in enumerate(lines[1:], 1):
+            if line.strip() == "---":
+                lines = lines[i + 1:]
+                break
+            key, sep, value = line.partition(":")
+            if sep and key.strip().lower() == "summary":
+                fm_summary = " ".join(value.strip().strip("\"'").split())
+    if fm_summary:
+        return fm_summary[:limit]
+    for line in lines:
+        text = " ".join(line.strip().split())
+        if not text or text.startswith("<!--") or text.startswith("---"):
+            continue
+        if text.startswith("#"):
+            continue
+        text = re.sub(r"^[>*\-\s]+", "", text).strip()
+        if text:
+            return text[:limit]
+    return ""
 
 
 def clean_path(path: str) -> str:
@@ -58,6 +92,7 @@ def _norm_document(row: dict) -> dict:
         "kind": row["kind"],
         "path": row["path"],
         "title": row["title"],
+        "summary": row.get("summary") or "",
         "content_type": row["content_type"],
         "size_bytes": row["size_bytes"],
         "sha256": row["sha256"],
@@ -98,6 +133,7 @@ def put_document_version(
     body: str,
     kind: str | None = None,
     title: str | None = None,
+    summary: str | None = None,
     content_type: str | None = None,
     source: str | None = None,
     status: str = "active",
@@ -120,6 +156,7 @@ def put_document_version(
     size = len(text.encode("utf-8"))
     etag = f'"{sha}"'
     title = title if title is not None else rel.rsplit("/", 1)[-1]
+    summary = extract_summary(text) if summary is None else str(summary or "")[:SUMMARY_MAX_CHARS]
     content_type = content_type or content_type_for_path(rel)
 
     if store.is_memory:
@@ -128,6 +165,9 @@ def put_document_version(
             doc = store.db.knowledge_documents.get(key)
             created_document = doc is None
             if doc and skip_if_same and doc["sha256"] == sha:
+                if (doc.get("summary") or "") != summary:
+                    doc["summary"] = summary
+                    doc["updated_at"] = now_utc()
                 return {
                     "document": _norm_document(doc),
                     "version": None,
@@ -148,6 +188,7 @@ def put_document_version(
             doc.update({
                 "kind": kind,
                 "title": title,
+                "summary": summary,
                 "content_type": content_type,
                 "size_bytes": size,
                 "sha256": sha,
@@ -180,18 +221,18 @@ def put_document_version(
             inserted = conn.execute(
                 """
                 INSERT INTO knowledge_documents (
-                    id, org_id, kind, path, title, content_type, source, status, version
+                    id, org_id, kind, path, title, summary, content_type, source, status, version
                 )
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 0)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 0)
                 ON CONFLICT (org_id, path) DO NOTHING
                 RETURNING id
                 """,
-                (str(uuid.uuid4()), org_id, kind, rel, title, content_type, source, status),
+                (str(uuid.uuid4()), org_id, kind, rel, title, summary, content_type, source, status),
             ).fetchone()
             created_document = inserted is not None
             doc = conn.execute(
                 """
-                SELECT id, org_id, kind, path, title, content_type, size_bytes, sha256, etag,
+                SELECT id, org_id, kind, path, title, summary, content_type, size_bytes, sha256, etag,
                        source, status, version, created_at, updated_at
                 FROM knowledge_documents
                 WHERE org_id = %s AND path = %s
@@ -200,6 +241,17 @@ def put_document_version(
                 (org_id, rel),
             ).fetchone()
             if not created_document and skip_if_same and doc["sha256"] == sha:
+                if (doc.get("summary") or "") != summary:
+                    doc = conn.execute(
+                        """
+                        UPDATE knowledge_documents
+                        SET summary = %s, updated_at = now()
+                        WHERE org_id = %s AND id = %s
+                        RETURNING id, org_id, kind, path, title, summary, content_type, size_bytes,
+                                  sha256, etag, source, status, version, created_at, updated_at
+                        """,
+                        (summary, org_id, doc["id"]),
+                    ).fetchone()
                 return {
                     "document": _norm_document(doc),
                     "version": None,
@@ -218,14 +270,14 @@ def put_document_version(
             updated = conn.execute(
                 """
                 UPDATE knowledge_documents
-                SET kind = %s, title = %s, content_type = %s, size_bytes = %s,
+                SET kind = %s, title = %s, summary = %s, content_type = %s, size_bytes = %s,
                     sha256 = %s, etag = %s, source = %s, status = %s,
                     version = %s, updated_at = now()
                 WHERE org_id = %s AND id = %s
-                RETURNING id, org_id, kind, path, title, content_type, size_bytes, sha256, etag,
+                RETURNING id, org_id, kind, path, title, summary, content_type, size_bytes, sha256, etag,
                           source, status, version, created_at, updated_at
                 """,
-                (kind, title, content_type, size, sha, etag, source, status, number, org_id, doc["id"]),
+                (kind, title, summary, content_type, size, sha, etag, source, status, number, org_id, doc["id"]),
             ).fetchone()
             version_row = conn.execute(
                 """
@@ -252,7 +304,7 @@ def get_document(store, org_id: str, path: str) -> dict | None:
     with store.connection() as conn:
         row = conn.execute(
             """
-            SELECT id, org_id, kind, path, title, content_type, size_bytes, sha256, etag,
+            SELECT id, org_id, kind, path, title, summary, content_type, size_bytes, sha256, etag,
                    source, status, version, created_at, updated_at
             FROM knowledge_documents
             WHERE org_id = %s AND path = %s
@@ -295,7 +347,7 @@ def list_documents(
         clauses.append("status = %s")
         params.append(status)
     sql = (
-        "SELECT id, org_id, kind, path, title, content_type, size_bytes, sha256, etag, "
+        "SELECT id, org_id, kind, path, title, summary, content_type, size_bytes, sha256, etag, "
         "source, status, version, created_at, updated_at FROM knowledge_documents "
         f"WHERE {' AND '.join(clauses)} ORDER BY path ASC"
     )
@@ -345,3 +397,243 @@ def get_document_version(
 def get_document_body(store, org_id: str, path: str, version: int | None = None) -> str | None:
     row = get_document_version(store, org_id, path=path, version=version)
     return row["body"] if row else None
+
+
+# ---------- alert links and relevance retrieval ----------
+
+def clean_alert_rule(value) -> str | None:
+    """A non-empty alert rule name safe to store, or None."""
+    text = str(value or "").strip().strip("`")
+    if not text or len(text) > 200 or any(ord(ch) < 32 for ch in text):
+        return None
+    return text
+
+
+def sync_alert_links(store, org_id: str, path: str, alert_rules: list[str] | tuple[str, ...] | set[str]) -> list[str]:
+    """Make the links of one document exactly its front-matter alert list.
+
+    Returns the clean alert names that are linked. Links removed from the front matter
+    are removed from the table; repeated seeding is idempotent.
+    """
+    doc = get_document(store, org_id, path)
+    if not doc:
+        return []
+    document_id = doc["id"]
+    wanted = sorted({rule for rule in (clean_alert_rule(v) for v in alert_rules) if rule})
+
+    if store.is_memory:
+        with store.db.lock:
+            for key, row in list(store.db.knowledge_alert_links.items()):
+                if key[0] == org_id and row["document_id"] == document_id and key[1] not in wanted:
+                    del store.db.knowledge_alert_links[key]
+            for rule in wanted:
+                store.db.knowledge_alert_links[(org_id, rule)] = {
+                    "org_id": org_id,
+                    "alert_rule": rule,
+                    "document_id": document_id,
+                }
+        return wanted
+
+    with store.connection() as conn:
+        with conn.transaction():
+            rows = conn.execute(
+                "SELECT alert_rule FROM knowledge_alert_links WHERE org_id = %s AND document_id = %s",
+                (org_id, document_id),
+            ).fetchall()
+            existing = {row["alert_rule"] for row in rows}
+            for stale in sorted(existing - set(wanted)):
+                conn.execute(
+                    "DELETE FROM knowledge_alert_links WHERE org_id = %s AND alert_rule = %s AND document_id = %s",
+                    (org_id, stale, document_id),
+                )
+            for rule in wanted:
+                conn.execute(
+                    """
+                    INSERT INTO knowledge_alert_links (org_id, alert_rule, document_id)
+                    VALUES (%s, %s, %s)
+                    ON CONFLICT (org_id, alert_rule)
+                    DO UPDATE SET document_id = EXCLUDED.document_id
+                    """,
+                    (org_id, rule, document_id),
+                )
+    return wanted
+
+
+def alert_link(store, org_id: str, alert_rule: str) -> dict | None:
+    rule = clean_alert_rule(alert_rule)
+    if not rule:
+        return None
+    if store.is_memory:
+        with store.db.lock:
+            row = store.db.knowledge_alert_links.get((org_id, rule))
+            return dict(row) if row else None
+    with store.connection() as conn:
+        row = conn.execute(
+            "SELECT org_id, alert_rule, document_id FROM knowledge_alert_links WHERE org_id = %s AND alert_rule = %s",
+            (org_id, rule),
+        ).fetchone()
+    if not row:
+        return None
+    return {"org_id": str(row["org_id"]), "alert_rule": row["alert_rule"], "document_id": str(row["document_id"])}
+
+
+def linked_document_for_alert(store, org_id: str, alert_rule: str) -> dict | None:
+    """The active document linked to an alert, with its current body."""
+    rule = clean_alert_rule(alert_rule)
+    if not rule:
+        return None
+    link = alert_link(store, org_id, rule)
+    if not link:
+        return None
+    document_id = link["document_id"]
+
+    if store.is_memory:
+        with store.db.lock:
+            doc = next(
+                (row for row in store.db.knowledge_documents.values()
+                 if row["org_id"] == org_id and row["id"] == document_id),
+                None,
+            )
+            if not doc or doc.get("status") != "active":
+                return None
+            versions = [
+                row for row in store.db.knowledge_versions
+                if row["org_id"] == org_id and row["document_id"] == document_id and row["version"] == doc["version"]
+            ]
+            if not versions:
+                return None
+            return {
+                "document_id": document_id,
+                "alert_rule": rule,
+                "path": doc["path"],
+                "title": doc["title"],
+                "summary": doc.get("summary") or "",
+                "text": versions[-1]["body"],
+            }
+
+    with store.connection() as conn:
+        row = conn.execute(
+            """
+            SELECT d.id AS document_id, d.path, d.title, d.summary, v.body
+            FROM knowledge_alert_links l
+            JOIN knowledge_documents d ON d.id = l.document_id AND d.org_id = l.org_id
+            JOIN knowledge_versions v ON v.document_id = d.id AND v.version = d.version
+            WHERE l.org_id = %s AND l.alert_rule = %s AND d.status = 'active'
+            """,
+            (org_id, rule),
+        ).fetchone()
+    if not row:
+        return None
+    return {
+        "document_id": str(row["document_id"]),
+        "alert_rule": rule,
+        "path": row["path"],
+        "title": row["title"],
+        "summary": row.get("summary") or "",
+        "text": row["body"],
+    }
+
+
+def split_search_text(text: str) -> str:
+    """Search text with path punctuation split into words (camel-case words stay whole)."""
+    return re.sub(r"[^A-Za-z0-9]+", " ", str(text or ""))
+
+
+def _query_terms(query: str) -> list[str]:
+    return re.findall(r"[a-z0-9_]+", split_search_text(query).lower())
+
+
+def make_snippet(row: dict, query: str, limit: int = SNIPPET_MAX_CHARS) -> str:
+    """A capped metadata snippet; never document body text."""
+    source = " ".join((row.get("summary") or row.get("title") or row.get("path") or "").split())
+    if not source:
+        source = str(row.get("path") or "")
+    terms = _query_terms(query)
+    lower = source.lower()
+    starts = [lower.find(term) for term in terms if term and lower.find(term) >= 0]
+    start = 0
+    if starts:
+        start = max(0, min(starts) - 60)
+    snippet = source[start:start + limit].strip()
+    if start:
+        snippet = snippet.lstrip("… ").strip()
+    return snippet[:limit]
+
+
+def _memory_search_score(row: dict, terms: list[str]) -> int:
+    haystacks = (
+        (str(row.get("title") or "").lower(), 8),
+        (str(row.get("path") or "").lower(), 4),
+        (str(row.get("summary") or "").lower(), 2),
+    )
+    score = 0
+    for term in terms:
+        matched = False
+        for text, weight in haystacks:
+            count = text.count(term)
+            if count:
+                matched = True
+                score += count * weight
+        if not matched:
+            return 0  # plainto_tsquery semantics: every term must match
+    return score
+
+
+def search_documents(store, org_id: str, query: str, limit: int = 5) -> list[dict]:
+    """Rank knowledge metadata by relevance and return path, title and snippets only."""
+    text = str(query or "").strip()
+    if not text:
+        return []
+    try:
+        number = int(limit)
+    except (TypeError, ValueError):
+        number = 5
+    number = max(1, min(SEARCH_LIMIT_MAX, number))
+
+    if store.is_memory:
+        terms = _query_terms(text)
+        if not terms:
+            return []
+        with store.db.lock:
+            scored = []
+            for row in store.db.knowledge_documents.values():
+                if row["org_id"] != org_id or row.get("status") != "active":
+                    continue
+                score = _memory_search_score(row, terms)
+                if score:
+                    scored.append((score, row))
+            scored.sort(key=lambda item: (-item[0], item[1]["path"]))
+            return [
+                {"path": row["path"], "title": row.get("title") or "", "snippet": make_snippet(row, text)}
+                for _score, row in scored[:number]
+            ]
+
+    metadata = "coalesce(title, '') || ' ' || path || ' ' || coalesce(summary, '')"
+    normalized = (
+        "regexp_replace(regexp_replace(" + metadata + ", "
+        "'([a-z0-9])([A-Z])', '\\1 \\2', 'g'), '[^A-Za-z0-9]+', ' ', 'g')"
+    )
+    # Index both the original metadata (so an exact alert name like StalePrices is one
+    # token) and a word-split form (so paths and natural-language queries match).
+    vector = f"to_tsvector('simple', {metadata} || ' ' || {normalized})"
+    with store.connection() as conn:
+        rows = conn.execute(
+            f"""
+            WITH q AS (
+                SELECT plainto_tsquery(
+                    'simple',
+                    regexp_replace(%s, '[^A-Za-z0-9]+', ' ', 'g')
+                ) AS query
+            )
+            SELECT path, title, summary, ts_rank({vector}, q.query) AS rank
+            FROM knowledge_documents, q
+            WHERE org_id = %s AND status = 'active' AND {vector} @@ q.query
+            ORDER BY rank DESC, path ASC
+            LIMIT %s
+            """,
+            (text, org_id, number),
+        ).fetchall()
+    return [
+        {"path": row["path"], "title": row.get("title") or "", "snippet": make_snippet(row, text)}
+        for row in rows
+    ]

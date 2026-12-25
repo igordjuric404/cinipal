@@ -38,6 +38,7 @@ from .store import channel_settings as store_channel_settings
 from .store import events as store_events
 from .store import hypotheses as store_hypotheses
 from .store import investigations as store_investigations
+from .store import knowledge as store_knowledge
 from .store import ledger as store_ledger
 from .store import limits as store_limits
 from .store import proposals as store_proposals
@@ -776,6 +777,25 @@ class Flow:
             time.sleep(2)
         return ""
 
+    def linked_runbook_input(self, alert_text: str) -> dict | None:
+        """The alert-linked runbook for an investigate input, capped per file at 20,000 chars."""
+        rule = kb.alert_rule_from_text(alert_text)
+        if not rule:
+            return None
+        try:
+            linked = store_knowledge.linked_document_for_alert(self.store, self.org_id, rule)
+        except Exception as e:
+            print(f"knowledge alert-link lookup failed: {M.redact(e)}", flush=True)
+            return None
+        if not linked:
+            return None
+        return {
+            "alert_rule": rule,
+            "path": linked["path"],
+            "title": linked.get("title") or "",
+            "text": str(linked.get("text") or "")[:20000],
+        }
+
     def run_incident(self, cid: str, name: str) -> None:
         judge_user = self.get_judge_starter(cid) if self.get_judge_starter else None
         actor = None
@@ -1033,9 +1053,19 @@ class Flow:
         inv_id: str,
         step_run: dict,
     ) -> dict:
-        result = self.agent_turn(cid, "investigate", status_ts, {
+        input_obj = {
             "incident_id": cid, "channel_name": name, "alert_text": alert_text, "started_at": now_iso(),
+        }
+        linked_runbook = self.linked_runbook_input(alert_text)
+        if linked_runbook:
+            input_obj["linked_runbook"] = linked_runbook
+        self.events.add(cid, "investigate_input", {
+            "alert_rule": kb.alert_rule_from_text(alert_text),
+            "linked_runbook_path": linked_runbook.get("path") if linked_runbook else None,
+            "linked_runbook_text": linked_runbook.get("text") if linked_runbook else "",
         }, investigation_id=inv_id)
+        result = self.agent_turn(cid, "investigate", status_ts, input_obj,
+                                 investigation_id=inv_id)
         if result is None:
             self._transition_session(inv_id, "failed")
             hook = self.on_investigate_failed

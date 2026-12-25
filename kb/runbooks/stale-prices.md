@@ -1,3 +1,8 @@
+---
+alerts: [StalePrices]
+summary: StalePrices runbook for old prices after a price-cache reset or supplier feed problem; check cache age, import lines and supplier lag before rebuild_price_cache.
+---
+
 # Runbook: stale prices on orders-sync
 
 Alert: `StalePrices` (`orders_sync_stale_price_ratio > 0.2`).

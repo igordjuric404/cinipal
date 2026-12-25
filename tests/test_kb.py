@@ -128,3 +128,15 @@ def test_metadata_falls_back_to_plain_files(tmp_path):
     assert len(meta["sha256"]) == 64
     assert meta["etag"] == f'"{meta["sha256"]}"'
     assert meta["size_bytes"] == len("# Plain\n".encode())
+
+
+def test_front_matter_alerts_parses_inline_list():
+    text = "---\nalerts: [StalePrices, OrdersSyncErrors]\n---\nbody"
+    assert kb.front_matter_alerts(text) == ["StalePrices", "OrdersSyncErrors"]
+    assert kb.front_matter_alerts("# no front matter") == []
+
+
+def test_alert_rule_from_standin_text():
+    text = ":rotating_light: *Alert firing: StalePrices*\nLabels: service=orders-sync\n"
+    assert kb.alert_rule_from_text(text) == "StalePrices"
+    assert kb.alert_rule_from_text("no alert here") is None

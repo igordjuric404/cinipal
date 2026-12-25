@@ -23,11 +23,12 @@ from .flow import Flow
 from .judge import START_ACTION, JudgeButton
 from .messages import redact
 from .sandbox import SandboxManager
+from .skills import SkillStore
+from .skills_api import skills_router
 from .store import DEFAULT_ORG_ID, PostgresStore, database_url_from_env, migrate
 from .store import feedback as store_feedback
 from .store import investigations as store_investigations
-from .skills import SkillStore
-from .skills_api import skills_router
+from .store import knowledge as store_knowledge
 
 
 def domain_guard(token: str) -> dict:
@@ -205,6 +206,7 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
             except PermissionError:
                 pass
 
+    kb.knowledge_search_token()
     handler = SocketModeHandler(app, os.environ["SLACK_APP_TOKEN"])
     api = FastAPI()
     api.include_router(skills_router(SkillStore(store, org_id)))
@@ -231,6 +233,15 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
             store=store,
         )
         return JSONResponse(body, status_code=200 if ok else 503)
+
+    @api.get("/internal/knowledge/search")
+    def internal_knowledge_search(request: Request, q: str, limit: int = 5):
+        expected = kb.knowledge_search_token()
+        provided = request.headers.get("authorization", "")
+        token = provided.removeprefix("Bearer ").strip() if provided.startswith("Bearer ") else ""
+        if not expected or not token or not hmac.compare_digest(token.encode(), expected.encode()):
+            raise HTTPException(status_code=401, detail="unauthenticated")
+        return {"results": store_knowledge.search_documents(store, org_id, q, limit=limit)}
 
     @api.get("/events")
     def get_events(channel: str | None = None):

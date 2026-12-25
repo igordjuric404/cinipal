@@ -68,7 +68,7 @@ up:
 # ---------------------------------------------------------------- fast checks
 # tests/compose.yml: unit tests and ruff in Docker, with no network, no .env and the code read-only.
 SHELLCHECK := docker run --rm -v "$(CURDIR)":/mnt:ro -w /mnt koalaman/shellcheck:v0.10.0 -S warning
-SHELL_SCRIPTS := agent/bin/cinipal-agent agent/bin/cinipal-logs agent/bin/cinipal-metrics \
+SHELL_SCRIPTS := agent/bin/cinipal-agent agent/bin/cinipal-logs agent/bin/cinipal-metrics agent/bin/cinipal-knowledge \
 	deploy/bootstrap.sh deploy/deploy.sh deploy/setup-vm.sh deploy/sim/entrypoint.sh e2e/lock.sh
 
 test:
