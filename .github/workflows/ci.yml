@@ -40,6 +40,15 @@ jobs:
       - name: Test lock matches
         run: shasum -a 256 -c --quiet e2e/LOCK.sha256
 
+  offline-gate:
+    name: Offline eval gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run offline eval change gate
+        run: docker compose -f tests/compose.yml run --rm unit python3 evals/gate.py --offline
+
   demo:
     name: Build images, demo test
     runs-on: ubuntu-24.04

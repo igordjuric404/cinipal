@@ -1,0 +1,13 @@
+# M13-04 Candidate model matrix for Promptfoo comparison (REQ-ENG-181).
+# Codex (D23/D24) is strictly forbidden in evals/benchmarks.
+models:
+  - id: cursor/composer-1
+    backend: cursor
+    model: composer-1
+    default: true
+  - id: cursor/grok-code-fast-1
+    backend: cursor
+    model: grok-code-fast-1
+  - id: claude/sonnet
+    backend: claude
+    model: sonnet
