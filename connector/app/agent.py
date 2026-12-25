@@ -7,6 +7,7 @@ import threading
 from collections import deque
 from typing import Callable
 
+from .injection import wrap_turn_input
 from .messages import redact
 
 IMAGE = os.environ.get("AGENT_IMAGE", "cinipal-agent:latest")
@@ -77,7 +78,7 @@ def run_turn(incident_id: str, turn: str, input_obj: dict, on_line: Callable[[di
 
     result = None
     try:
-        proc.stdin.write(json.dumps(input_obj) + "\n")
+        proc.stdin.write(json.dumps(wrap_turn_input(input_obj)) + "\n")
         proc.stdin.close()
         for raw in proc.stdout:
             raw = raw.strip()
