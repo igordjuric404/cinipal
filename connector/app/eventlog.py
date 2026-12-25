@@ -5,6 +5,7 @@ Each event also writes one append-only audit row (audit.py) with the same id."""
 from . import audit
 from .store import DEFAULT_ORG_ID, MemoryStore
 from .store import events as store_events
+from .store import workflows as store_workflows
 
 
 class EventLog:
@@ -22,10 +23,14 @@ class EventLog:
         *,
         investigation_id: str | None = None,
         history_row: dict | None = None,
+        step_run_id: str | None = None,
     ) -> dict:
         """`history_row` (store/action_history.py) is stored in the same transaction."""
         audit_event = audit.build_event(
             self.store, self.org_id, incident_id, type_, data, investigation_id=investigation_id
+        )
+        effective_step_run_id = (
+            step_run_id if step_run_id is not None else store_workflows.current_step_run_id()
         )
         row = store_events.append_event(
             self.store,
@@ -34,6 +39,7 @@ class EventLog:
             type_=type_,
             data=data,
             investigation_id=investigation_id,
+            step_run_id=effective_step_run_id,
             ts=audit_event.time,
             event_id=audit_event.event_id,
             audit_row=audit_event.to_row(),
