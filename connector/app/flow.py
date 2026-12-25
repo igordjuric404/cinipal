@@ -492,6 +492,16 @@ class Flow:
                 ))
             except Exception as e:
                 print(f"could not post cap refusal in {cid}: {M.redact(e)}", flush=True)
+            if trigger_class == "auto":
+                limits.escalate(
+                    channel_id=cid,
+                    reason=limits.ESCALATE_REASON_LIMIT_REACHED,
+                    limit_result=None,
+                    post_fn=self.post,
+                    events=self.events,
+                    trigger_source=trigger_source,
+                    adapter=self.paging_adapter,
+                )
             return
 
         inv_id = self.ensure_investigation(
