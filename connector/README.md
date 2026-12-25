@@ -48,9 +48,10 @@ first start.
 | `app/eventlog.py` | JSON-lines event log with an index in memory. |
 | `app/kb.py` | Knowledge base: seeding the volume, front matter, "seen before" count, runbook and note writes. |
 | `app/runbook.py` | Feature B: the runbook draft turn, its buttons, the edit modal, saved drafts. |
+| `app/issues.py`, `app/issue_match.py` | After the root cause: link the investigation to a known issue (same component, similar cause text), or propose a new issue. Only a click creates an issue or removes a link. |
 | `app/judge.py` | Demo only: the pinned judge button in `#incidents` and its guards. |
 
-Settings besides `.env`: `LOKI_URL`, `PROM_URL`, `GRAFANA_URL` are passed to the agent. If `.env` does not set them, the connector uses `http://lgtm:3100`, `http://lgtm:9090`, `http://lgtm:3000` (the lgtm container in this stack). Also `ORDERS_SYNC_URL` (default `http://orders-sync:8080`), `AGENT_IMAGE`, `AGENT_NETWORK`, `AGENT_TURN_TIMEOUT`, and `CINIPAL_ADMIN_SLACK_IDS` (comma-separated Slack user IDs treated as admins by `app/access.py` as an interim fallback until M04 roles are wired everywhere).
+Settings besides `.env`: `LOKI_URL`, `PROM_URL`, `GRAFANA_URL` are passed to the agent. If `.env` does not set them, the connector uses `http://lgtm:3100`, `http://lgtm:9090`, `http://lgtm:3000` (the lgtm container in this stack). Also `ORDERS_SYNC_URL` (default `http://orders-sync:8080`), `AGENT_IMAGE`, `AGENT_NETWORK`, `AGENT_TURN_TIMEOUT`, `ISSUE_MATCH_THRESHOLD` (default 0.55), and `CINIPAL_ADMIN_SLACK_IDS` (comma-separated Slack user IDs treated as admins by `app/access.py` as an interim fallback until M04 roles are wired everywhere).
 
 ## Run
 

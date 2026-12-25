@@ -191,7 +191,7 @@ def test_proactive_on_posts_all_milestones(tmp_path, monkeypatch):
     _run_incident_stubbed(monkeypatch, flow, "CINC1", "inc-0001-staleprices")
 
     top_level = [m for m in client.posted if not m.get("thread_ts")]
-    assert len(top_level) == 4  # ack, summary, root_cause, fix_proposal
+    assert len(top_level) == 5  # ack, summary, root_cause, fix_proposal, issue proposal
     assert not [e for e in flow.events.get("CINC1") if e["type"] == "post_skipped"]
 
 
