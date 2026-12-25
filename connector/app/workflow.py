@@ -856,7 +856,7 @@ class WorkflowRuntime:
         make_input: Callable[[], dict | None],
         on_line: Callable[[dict, str], None],
         *,
-        timeout: int,
+        timeout: int | None = None,
         name: str | None = None,
         investigation_id: str | None = None,
         workflow_id: str | None = None,
@@ -883,6 +883,7 @@ class WorkflowRuntime:
                     name=cname,
                     investigation_id=investigation_id,
                     workflow_id=wf_id,
+                    worker_id=self.worker_id,
                 )
                 fut.set_result(res)
             except BaseException as exc:
@@ -969,36 +970,23 @@ class WorkflowRuntime:
             return {"type": "cinipal_result", "ok": False, "error": "WorkflowRuntime has no Flow bound"}
         inv_id = investigation_id or None
 
-        def _do_turn(_step_run: dict | None = None) -> dict:
-            cname = spec["name"]
-            if not cname:
-                attempt = int(_step_run["attempt"]) if _step_run else 1
-                cname = workflow_container_name(workflow_id, turn, attempt)
-            return self.flow._execute_turn_once(
-                cid=cid,
-                turn=turn,
-                make_input=spec["make_input"],
-                on_line=spec["on_line"],
-                timeout=spec["timeout"],
-                name=cname,
-                investigation_id=inv_id,
-                workflow_id=workflow_id,
-            )
-
         if inv_id:
-            return run_durable_step(
-                self.store,
-                org_id,
-                investigation_id=inv_id,
-                workflow_id=workflow_id,
-                step_name=turn,
-                fn=_do_turn,
-                worker_id=self.worker_id,
-                is_safe=True,
-                lease_epoch=lease_epoch,
-                container_name=spec["name"],
-            )
-        return _do_turn(None)
+            existing = store_workflows.get_completed_step_run(self.store, org_id, workflow_id, turn)
+            if existing is not None:
+                return existing["result"]
+
+        return self.flow._execute_turn_once(
+            cid=cid,
+            turn=turn,
+            make_input=spec["make_input"],
+            on_line=spec["on_line"],
+            timeout=spec["timeout"],
+            name=spec["name"],
+            investigation_id=inv_id,
+            workflow_id=workflow_id,
+            worker_id=self.worker_id,
+            lease_epoch=lease_epoch,
+        )
 
     # ---------- High-level workflow submissions ----------
 
