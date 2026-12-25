@@ -61,6 +61,7 @@ class Flow:
         org_id: str = DEFAULT_ORG_ID,
         actor_client=None,
         limit_store=None,
+        paging_adapter=None,
     ):
         self.client = client
         self.bot_user_id = bot_user_id
@@ -68,6 +69,7 @@ class Flow:
         self.events = events
         self.store = store if store is not None else events.store
         self.limit_store = limit_store if limit_store is not None else self.store
+        self.paging_adapter = paging_adapter
         self.org_id = org_id
         self.actor_client = actor_client
         self.lock = threading.Lock()
@@ -530,6 +532,11 @@ class Flow:
                 },
                 investigation_id=inv_id,
             )
+            route = limits.analysis_route({
+                "trigger_class": trigger_class,
+                "trigger_source": trigger_source,
+                "decision": decision,
+            })
             refusal_text = limits.format_refusal_text(decision)
             try:
                 self.join(cid)
@@ -537,6 +544,17 @@ class Flow:
                 print(f"join before refusal notice failed: {M.redact(e)}", flush=True)
             if trigger_class == "human" and judge_user:
                 self.ephemeral(cid, judge_user, refusal_text)
+            elif route.is_escalate:
+                limits.escalate(
+                    channel_id=cid,
+                    reason=route.reason or limits.ESCALATE_REASON_LIMIT_REACHED,
+                    limit_result=decision,
+                    post_fn=self.post,
+                    events=self.events,
+                    investigation_id=inv_id,
+                    trigger_source=trigger_source,
+                    adapter=self.paging_adapter,
+                )
             else:
                 try:
                     self.post(cid, M.limit_refused_message(refusal_text))
