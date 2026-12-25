@@ -2,13 +2,18 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import type { Page } from "../../api/client";
-import { listMemoryProposals, type MemoryProposal, reviewMemoryProposal } from "../../api/knowledge";
 import { can, useMe } from "../../auth/session";
 import { EmptyState, ErrorNotice, Loading } from "../../ui/states";
+import {
+  listMemoryProposalsWithDiff,
+  type MemoryProposalWithDiff,
+  reviewMemoryProposalWithDiff,
+} from "./api";
+import { DiffView } from "./markdown";
 
 export const KNOWLEDGE_PROPOSALS_QUERY_KEY = ["knowledge", "proposals"] as const;
 
-type ProposalStatus = MemoryProposal["status"];
+type ProposalStatus = MemoryProposalWithDiff["status"];
 
 const ALL_STATUSES: ProposalStatus[] = ["pending", "approved", "rejected"];
 
@@ -37,20 +42,21 @@ export function ProposalsTab() {
   const rawStatus = searchParams.get("status") ?? "";
   const statusFilter = (ALL_STATUSES as string[]).includes(rawStatus) ? (rawStatus as ProposalStatus) : "";
   const [pendingId, setPendingId] = useState<string | null>(null);
+  const [diffMode, setDiffMode] = useState<"unified" | "split">("unified");
 
   const query = useQuery({
     queryKey: KNOWLEDGE_PROPOSALS_QUERY_KEY,
-    queryFn: listMemoryProposals,
+    queryFn: listMemoryProposalsWithDiff,
   });
 
   const review = useMutation({
     mutationFn: ({ id, decision }: { id: string; decision: "approve" | "reject" }) =>
-      reviewMemoryProposal(id, decision),
+      reviewMemoryProposalWithDiff(id, decision),
     onMutate: ({ id }) => {
       setPendingId(id);
     },
     onSuccess: (updated) => {
-      client.setQueryData<Page<MemoryProposal>>(KNOWLEDGE_PROPOSALS_QUERY_KEY, (prev) =>
+      client.setQueryData<Page<MemoryProposalWithDiff>>(KNOWLEDGE_PROPOSALS_QUERY_KEY, (prev) =>
         prev ? { ...prev, items: prev.items.map((item) => (item.id === updated.id ? updated : item)) } : prev,
       );
     },
@@ -87,8 +93,7 @@ export function ProposalsTab() {
   return (
     <section className="knowledge-section" aria-label="Memory proposals">
       <p className="knowledge-lead">
-        Review findings learned during investigations. Any Member or Admin can approve or reject proposals, and the
-        reviewer is recorded.
+        Review findings learned during investigations with unified or side-by-side diffs before approving or rejecting.
       </p>
 
       <div className="knowledge-filters" role="search" aria-label="Filter memory proposals">
@@ -132,6 +137,8 @@ export function ProposalsTab() {
                     {STATUS_LABELS[proposal.status]}
                   </span>
                 </div>
+
+                {proposal.diff && <DiffView diff={proposal.diff} mode={diffMode} onModeChange={setDiffMode} />}
 
                 <div className="knowledge-proposal-footer">
                   <div className="knowledge-proposal-meta">
