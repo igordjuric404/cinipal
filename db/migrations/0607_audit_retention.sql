@@ -135,3 +135,9 @@ DROP TRIGGER IF EXISTS audit_events_append_only ON public.audit_events;
 CREATE TRIGGER audit_events_append_only
     BEFORE UPDATE OR DELETE OR TRUNCATE ON public.audit_events
     FOR EACH STATEMENT EXECUTE FUNCTION public.audit_events_refuse_change();
+
+-- M01-05: also in 0105_action_history.sql, which runs before this file on a new database.
+ALTER TABLE public.audit_events
+    ADD COLUMN IF NOT EXISTS investigation_id uuid,
+    ADD COLUMN IF NOT EXISTS proposal_id text GENERATED ALWAYS AS (action_id) STORED,
+    ADD COLUMN IF NOT EXISTS dedupe_key uuid GENERATED ALWAYS AS (event_id) STORED;
