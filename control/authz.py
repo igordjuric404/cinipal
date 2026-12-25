@@ -57,6 +57,7 @@ ROUTE_PREFIX_PERMISSIONS: tuple[tuple[str, str], ...] = (
     ("/api/v1/triggers", "triggers.manage"),
     ("/api/v1/analytics", "analytics.read"),
     ("/admin/analytics", "analytics.read"),
+    ("/admin/usage", "analytics.read"),
     ("/admin/limits", "limits.manage"),
 )
 

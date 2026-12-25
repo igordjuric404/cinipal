@@ -10,7 +10,16 @@ const MEMBER: Permission[] = [
   "knowledge.write",
   "keys.manage_own",
 ];
-const ADMIN: Permission[] = [...MEMBER, "investigations.read_all", "events.read", "actions.policy", "connections.manage"];
+const ADMIN: Permission[] = [
+  ...MEMBER,
+  "investigations.read_all",
+  "events.read",
+  "actions.policy",
+  "connections.manage",
+  "triggers.manage",
+  "analytics.read",
+  "limits.manage",
+];
 
 export interface Account {
   id: string;
