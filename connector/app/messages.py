@@ -8,22 +8,18 @@ import base64
 import os
 import re
 
+from tools.registry import demo_fix_action_view
+
 MAX_SECTION = 2900  # Slack limit for a section text is 3000 characters.
 
-# The fixed list of fix actions, in plain code. The agent only picks a name and a
-# parameter value; this table decides what an Approve click runs:
+# The fixed list of fix actions, generated as a view of the canonical demo tool
+# records in tools.registry. The agent only picks a name and a parameter value;
+# this table decides what an Approve click runs:
 #   POST <ORDERS_SYNC_URL>/admin/fix/<path> with the JSON body {<param>: <value>} (or {}).
 # `service` is the service the action changes (the demo container serves both).
 # An action that is not in this table (for example `none` or `restart_service`) gets
 # no buttons: a person must decide.
-FIX_ACTIONS = {
-    "rebuild_price_cache": {"path": "rebuild-price-cache", "param": None, "service": "orders-sync"},
-    "lower_sync_rate": {"path": "lower-sync-rate", "param": "supplier", "service": "orders-sync"},
-    "restart_worker_pool": {"path": "restart-worker-pool", "param": "pool", "service": "orders-sync"},
-    "disable_flag": {"path": "disable-flag", "param": "flag", "service": "orders-sync"},
-    "restart_consumer": {"path": "restart-consumer", "param": "consumer", "service": "orders-sync"},
-    "reload_signing_key": {"path": "reload-signing-key", "param": "key_id", "service": "payment-webhook"},
-}
+FIX_ACTIONS = demo_fix_action_view()
 PARAM_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")  # whole value only: use fullmatch
 
 # The link to the provisioned Grafana dashboard (demo/grafana/dashboards/) in the root cause message.

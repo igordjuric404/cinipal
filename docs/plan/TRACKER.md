@@ -47,12 +47,12 @@ then run `make plan`. Tickets that wait on an open decision are not listed as re
 
 ## Board
 
-**167 live tickets in 18 epics** (10 dropped). Requirements done: 8 of 632. todo: 164 · in-progress: 0 · review: 0 · blocked: 0 · needs-attention: 0 · done: 3 · dropped: 10
+**167 live tickets in 18 epics** (10 dropped). Requirements done: 12 of 632. todo: 163 · in-progress: 0 · review: 0 · blocked: 0 · needs-attention: 0 · done: 4 · dropped: 10
 
 | Epic | Title | Phase | Status | Tickets | todo | in progress | review | blocked | attention | done |
 |---|---|---|---|---|---|---|---|---|---|---|
 | [M01](tickets/M01-state-store/EPIC.md) | State store and durable runs | 1 | todo | 6 | 5 | 0 | 0 | 0 | 0 | 1 |
-| [M02](tickets/M02-tool-layer/EPIC.md) | Tool layer and connector framework | 1 | todo | 15 | 14 | 0 | 0 | 0 | 0 | 0 |
+| [M02](tickets/M02-tool-layer/EPIC.md) | Tool layer and connector framework | 1 | todo | 15 | 13 | 0 | 0 | 0 | 0 | 1 |
 | [M03](tickets/M03-policy-engine/EPIC.md) | Policy engine and approval lifecycle | 1 | todo | 15 | 15 | 0 | 0 | 0 | 0 | 0 |
 | [M04](tickets/M04-web-app/EPIC.md) | Web app shell, sign-in, roles | 1 | todo | 15 | 14 | 0 | 0 | 0 | 0 | 0 |
 | [M05](tickets/M05-alert-ingestion/EPIC.md) | Alert ingestion and triggers | 1 | todo | 5 | 5 | 0 | 0 | 0 | 0 | 0 |
@@ -80,11 +80,11 @@ See "Needs your attention" above and [DECISIONS.md](DECISIONS.md).
 
 - none
 
-### Ready to start (15: todo, every dependency done)
+### Ready to start (16: todo, every dependency done)
 
 - [M01-02](tickets/M01-state-store/M01-02-durable-workflow-steps.md) P0 Durable investigation workflow and step records
-- [M02-01](tickets/M02-tool-layer/M02-01-tool-registry-permissions.md) P0 Tool registry and permission model
 - [M02-02](tickets/M02-tool-layer/M02-02-secret-store.md) P0 Encrypted secret store
+- [M03-01](tickets/M03-policy-engine/M03-01-tool-registry.md) P0 Tool registry and read/write classification
 - [M04-01](tickets/M04-web-app/M04-01-web-shell-browser-sign-in.md) P0 Web app shell and browser sign-in (OIDC PKCE, secure cookies, CSRF)
 - [M06-01](tickets/M06-audit-redaction/M06-01-audit-event-model.md) P0 Audit event model and append-only store
 - [M10-01](tickets/M10-knowledge/M10-01-knowledge-store-versions-tiers.md) P0 Knowledge store with document versions and durable agent state
@@ -97,6 +97,7 @@ See "Needs your attention" above and [DECISIONS.md](DECISIONS.md).
 - [M15-02](tickets/M15-workers-tasks/M15-02-owner-and-admin-checks.md) P1 Session owner and admin checks
 - [M15-03](tickets/M15-workers-tasks/M15-03-posting-controls.md) P1 Incident posting controls - proactive switch, pinned summary, mentions always answered
 - [M17-04](tickets/M17-gateway-hardening/M17-04-container-hardening.md) P1 Container hardening - non-root, no escalation, dropped capabilities
+- [M17-11](tickets/M17-gateway-hardening/M17-11-prompt-injection-defenses.md) P1 Prompt-injection defenses
 
 ### M01 State store and durable runs
 
@@ -113,7 +114,7 @@ See "Needs your attention" above and [DECISIONS.md](DECISIONS.md).
 
 | Ticket | Title | Prio | Size | Status | Depends on | Reqs |
 |---|---|---|---|---|---|---|
-| [M02-01](tickets/M02-tool-layer/M02-01-tool-registry-permissions.md) | Tool registry and permission model | P0 | M | todo | M01-01 | 4 |
+| [M02-01](tickets/M02-tool-layer/M02-01-tool-registry-permissions.md) | Tool registry and permission model | P0 | M | done | M01-01 | 4 |
 | [M02-02](tickets/M02-tool-layer/M02-02-secret-store.md) | Encrypted secret store | P0 | M | todo | M01-01 | 3 |
 | [M02-03](tickets/M02-tool-layer/M02-03-connection-model-verify.md) | Connection model, save-verify-rollback and health status | P0 | M | todo | M02-01, M02-02, M01-01 | 4 |
 | [M02-04](tickets/M02-tool-layer/M02-04-credential-injection.md) | Credential injection and write-credential isolation | P0 | M | todo | M02-02, M02-03 | 3 |
@@ -389,3 +390,4 @@ Newest last. One line per change: date, who, what. Never delete lines.
 | 2026-12-25 | Devin | Completed M01-01: added Postgres 16 compose service, org-scoped SQL migration + runner, `connector/app/store/` repositories, DB-backed EventLog/Flow restore, unit tests, and `scripts/state_check.py` (real Postgres check passed). |
 | 2026-12-25 | Devin | M17-07: added the gateway egress HTTP allow list with D18 fail-safe defaults, exact and wildcard host matching, IP-literal refusal and refusal events. |
 | 2026-12-25 | Devin | D25: updated plan tickets and decisions with approved build-vs-buy libraries (DBOS Python, official MCP SDK, Presidio, official vendor SDKs, Prism/WireMock, Authlib for M04-01, Promptfoo) and settled M02-02 vs M17-01 on a shared per-org DEK envelope-encryption model. |
+| 2026-12-25 | local-orchestrator | M02-01 done (Tool registry and permission model) |

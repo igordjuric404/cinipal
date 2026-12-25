@@ -8,6 +8,7 @@ WORKDIR /srv
 COPY connector/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY connector/app ./app
+COPY tools ./tools
 COPY db/migrations /opt/cinipal/migrations
 ENV PYTHONUNBUFFERED=1
 EXPOSE 8070

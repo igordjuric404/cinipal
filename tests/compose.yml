@@ -21,6 +21,7 @@ services:
       - ../api:/repo/api:ro
       - ../connector:/repo/connector:ro
       - ../control:/repo/control:ro
+      - ../tools:/repo/tools:ro
       - ../db:/repo/db:ro
       - ../demo:/repo/demo:ro
       - ../standin:/repo/standin:ro
