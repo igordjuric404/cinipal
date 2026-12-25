@@ -258,6 +258,36 @@ def _first_sentence(text: str) -> str:
     return m.group(1) if m else text
 
 
+def _ruled_out_entries(result: dict) -> list[dict]:
+    """Extract ruled-out entries from either `ruled_out` or `hypotheses` (status == 'ruled_out')."""
+    entries: list[dict] = []
+    raw_ruled = result.get("ruled_out") or []
+    if isinstance(raw_ruled, list) and raw_ruled:
+        for r in raw_ruled:
+            if not isinstance(r, dict):
+                continue
+            refs = r.get("evidence_refs") if isinstance(r.get("evidence_refs"), list) else []
+            entries.append({
+                "component": r.get("component") or "?",
+                "why": r.get("why") or "",
+                "evidence_refs": [str(x).strip() for x in refs if str(x or "").strip()],
+            })
+        return entries
+
+    raw_hyps = result.get("hypotheses") or []
+    if isinstance(raw_hyps, list):
+        for h in raw_hyps:
+            if not isinstance(h, dict) or h.get("status") != "ruled_out":
+                continue
+            refs = h.get("evidence_refs") if isinstance(h.get("evidence_refs"), list) else []
+            entries.append({
+                "component": h.get("component") or h.get("candidate_component") or "?",
+                "why": h.get("reason") or h.get("status_reason") or h.get("statement") or "",
+                "evidence_refs": [str(x).strip() for x in refs if str(x or "").strip()],
+            })
+    return entries
+
+
 def root_cause_message(result: dict, seen: dict | None = None) -> tuple[str, list]:
     """`seen`: kb.seen_before() of the runbook the agent cites (the count is plain code), or None.
     The agent's text is escaped (a `<!channel>` in it pings nobody); the evidence block too,
@@ -290,10 +320,18 @@ def root_cause_message(result: dict, seen: dict | None = None) -> tuple[str, lis
         # verbatim: Slack keeps the log lines exact (no auto links), so they still match Loki.
         blocks += [DIVIDER, _section("cinipal_root_cause_evidence", "\n".join(ev_lines), verbatim=True)]
 
-    ruled = result.get("ruled_out", [])
+    ruled = _ruled_out_entries(result)
     if ruled:
-        lines = ["*Ruled out*"] + [f"• `{esc(r.get('component', '?'))}`: {esc(_first_sentence(r.get('why', '')))}"
-                                   for r in ruled]
+        lines = ["*Ruled out*"]
+        for r in ruled:
+            comp = esc(r["component"])
+            why = esc(_first_sentence(r["why"]))
+            refs = [esc(ref) for ref in r["evidence_refs"]]
+            if refs:
+                refs_text = ", ".join(f"`{ref}`" for ref in refs)
+                lines.append(f"• `{comp}`: {why} (evidence: {refs_text})")
+            else:
+                lines.append(f"• `{comp}`: {why}")
         blocks += [DIVIDER, _section("cinipal_root_cause_ruled_out", "\n".join(lines))]
     return f"Root cause: {esc(rc.get('summary', 'n/a'))}", blocks
 
@@ -490,6 +528,23 @@ def cap_refused_message(
     text = f":no_entry_sign: {kind} ({reason}){until} or until an admin raises the cap."
     safe = _slack_escape(redact(text))
     return _cut(safe, 300), [_section("cinipal_cap_refused", _cut(safe, 1500))]
+
+
+def budget_refused_message(
+    *,
+    budget_class: str,
+    window: str,
+    limit: int,
+    resets_at_iso: str | None = None,
+) -> tuple[str, list]:
+    """Short notice when a new investigation is refused by the hourly/daily investigation budget."""
+    until = f" Resets at {resets_at_iso}." if resets_at_iso else ""
+    text = (
+        f":no_entry_sign: Investigation budget reached for `{budget_class}` "
+        f"({limit}/{window}).{until}"
+    )
+    safe = _slack_escape(redact(text))
+    return _cut(safe, 300), [_section("cinipal_budget_refused", _cut(safe, 1500))]
 
 
 def progress_from_line(obj: dict) -> str | None:

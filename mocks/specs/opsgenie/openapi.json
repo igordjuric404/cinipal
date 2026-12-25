@@ -1,0 +1,136 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "Opsgenie Alert API v2 (Cinipal pinned subset)",
+    "version": "2.0.0",
+    "x-source-url": "https://docs.opsgenie.com/docs/alert-api",
+    "x-pinned-date": "2026-12-25"
+  },
+  "components": {
+    "securitySchemes": {
+      "genieKey": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "Authorization"
+      }
+    },
+    "schemas": {
+      "ErrorResponse": {
+        "type": "object",
+        "required": ["message", "took", "requestId"],
+        "properties": {
+          "message": {"type": "string"},
+          "took": {"type": "number"},
+          "requestId": {"type": "string"}
+        }
+      },
+      "Alert": {
+        "type": "object",
+        "required": ["id", "alias", "message", "status", "acknowledged", "priority", "createdAt"],
+        "properties": {
+          "id": {"type": "string"},
+          "alias": {"type": "string"},
+          "message": {"type": "string"},
+          "status": {"type": "string", "enum": ["open", "closed"]},
+          "acknowledged": {"type": "boolean"},
+          "priority": {"type": "string", "enum": ["P1", "P2", "P3", "P4", "P5"]},
+          "createdAt": {"type": "string"},
+          "tags": {"type": "array", "items": {"type": "string"}}
+        }
+      },
+      "AlertListResponse": {
+        "type": "object",
+        "required": ["data", "paging", "took", "requestId"],
+        "properties": {
+          "data": {"type": "array", "items": {"$ref": "#/components/schemas/Alert"}},
+          "paging": {
+            "type": "object",
+            "properties": {
+              "next": {"type": "string", "nullable": true}
+            }
+          },
+          "took": {"type": "number"},
+          "requestId": {"type": "string"}
+        }
+      },
+      "AlertGetResponse": {
+        "type": "object",
+        "required": ["data", "took", "requestId"],
+        "properties": {
+          "data": {"$ref": "#/components/schemas/Alert"},
+          "took": {"type": "number"},
+          "requestId": {"type": "string"}
+        }
+      },
+      "ActionRequest": {
+        "type": "object",
+        "properties": {
+          "user": {"type": "string"},
+          "source": {"type": "string"},
+          "note": {"type": "string"}
+        }
+      },
+      "SuccessResponse": {
+        "type": "object",
+        "required": ["result", "took", "requestId"],
+        "properties": {
+          "result": {"type": "string"},
+          "took": {"type": "number"},
+          "requestId": {"type": "string"}
+        }
+      }
+    }
+  },
+  "paths": {
+    "/v2/alerts": {
+      "get": {
+        "operationId": "listAlerts",
+        "responses": {
+          "200": {"description": "OK", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AlertListResponse"}}}},
+          "401": {"description": "Unauthorized", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorResponse"}}}},
+          "429": {"description": "Rate limited", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorResponse"}}}}
+        }
+      }
+    },
+    "/v2/alerts/{identifier}": {
+      "get": {
+        "operationId": "getAlert",
+        "responses": {
+          "200": {"description": "OK", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AlertGetResponse"}}}},
+          "401": {"description": "Unauthorized", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorResponse"}}}},
+          "404": {"description": "Not Found", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorResponse"}}}}
+        }
+      }
+    },
+    "/v2/alerts/{identifier}/acknowledge": {
+      "post": {
+        "operationId": "acknowledgeAlert",
+        "requestBody": {
+          "required": false,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ActionRequest"}}}
+        },
+        "responses": {
+          "202": {"description": "Accepted", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/SuccessResponse"}}}},
+          "400": {"description": "Bad Request", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorResponse"}}}},
+          "401": {"description": "Unauthorized", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorResponse"}}}},
+          "404": {"description": "Not Found", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorResponse"}}}}
+        }
+      }
+    },
+    "/v2/alerts/{identifier}/close": {
+      "post": {
+        "operationId": "closeAlert",
+        "requestBody": {
+          "required": false,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ActionRequest"}}}
+        },
+        "responses": {
+          "202": {"description": "Accepted", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/SuccessResponse"}}}},
+          "400": {"description": "Bad Request", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorResponse"}}}},
+          "401": {"description": "Unauthorized", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorResponse"}}}},
+          "404": {"description": "Not Found", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorResponse"}}}}
+        }
+      }
+    }
+  }
+}

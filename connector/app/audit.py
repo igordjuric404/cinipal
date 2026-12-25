@@ -40,6 +40,8 @@ EVENT_MAP: dict[str, tuple[str, str, str]] = {
     "investigation_refused": ("investigation", "investigation_refused", "system"),
     "escalation_triggered": ("investigation", "escalation_triggered", "system"),
     "limit_check_unavailable": ("investigation", "limit_check_unavailable", "system"),
+    "stop_requested": ("investigation", "stop_requested", "user"),
+    "ended": ("investigation", "ended", "user"),
     "ask_received": ("chat", "question_received", "user"),
     "ask_answered": ("chat", "question_answered", "agent"),
     "ask_failed": ("chat", "question_failed", "system"),
@@ -79,6 +81,9 @@ EVENT_MAP: dict[str, tuple[str, str, str]] = {
     "auth.failed": ("auth", "auth.failed", "user"),
     "role.changed": ("auth", "role.changed", "user"),
     "api.request": ("api", "api.request", "user"),
+    # Access control denials (M15-02)
+    "follow_up_denied": ("auth", "follow_up_denied", "user"),
+    "access_denied": ("auth", "access_denied", "user"),
 }
 
 # Audit rows cannot be scrubbed later, so the payload takes only references and codes. Results,
@@ -90,7 +95,10 @@ PAYLOAD_KEYS = frozenset({
     "proactive_posting", "pin_summary", "setting", "proactive",
 })
 
-_NO_CHANGE_TYPES = frozenset({"fix_denied", "fix_click_after_end", "fix_click_rejected", "proposal_after_end"})
+_NO_CHANGE_TYPES = frozenset({
+    "fix_denied", "fix_click_after_end", "fix_click_rejected", "proposal_after_end",
+    "follow_up_denied", "access_denied",
+})
 _SOURCE_BY_TRIGGER = {
     "alert": "alert", "judge": "alert",
     "slack_mention": "chat", "slack_dm": "chat", "web": "chat", "api_user": "chat",

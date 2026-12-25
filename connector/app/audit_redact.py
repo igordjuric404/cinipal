@@ -91,7 +91,7 @@ ACTIVITY_ALLOWLIST: dict[str, frozenset[str]] = {
     # Investigation events
     "agent_started": frozenset({
         "type", "session_id", "container", "auth", "api_key_source",
-        "origin", "trigger_class", "trigger_source",
+        "origin", "trigger_class", "trigger_source", "owner_user_id", "started_by",
     }),
     "agent_resumed": frozenset({"type", "session_id", "container", "turn"}),
     "agent_retried": frozenset({"type", "turn", "container", "retry", "delay_s"}),
@@ -101,6 +101,8 @@ ACTIVITY_ALLOWLIST: dict[str, frozenset[str]] = {
     "investigation_refused": frozenset({"type", "ts", "trigger_class", "trigger_source", "origin"}),
     "escalation_triggered": frozenset({"type", "trigger_class", "trigger_source"}),
     "limit_check_unavailable": frozenset({"type", "trigger_class", "trigger_source"}),
+    "stop_requested": frozenset({"type", "actor_id", "end_reason", "session_id"}),
+    "ended": frozenset({"type", "actor_id", "end_reason", "session_id", "killed_containers"}),
     # Chat events
     "question_received": frozenset({
         "type", "ts", "thread_ts", "source", "trigger_class", "trigger_source", "origin",
@@ -178,6 +180,9 @@ ACTIVITY_ALLOWLIST: dict[str, frozenset[str]] = {
         "cost_basis", "input_tokens", "output_tokens", "turns", "count", "duration_ms",
         "investigation_id", "run_id", "session_id", "incident_id", "org_id", "user_id", "team_id",
     }),
+    # Access control denials (M15-02)
+    "follow_up_denied": frozenset({"type", "action", "surface", "session_id"}),
+    "access_denied": frozenset({"type", "action", "required_role"}),
 }
 
 DEFAULT_ALLOWLIST = frozenset({"type", "message_ts", "ts", "http_status", "ok"})

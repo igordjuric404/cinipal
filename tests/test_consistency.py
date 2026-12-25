@@ -12,6 +12,7 @@ import json
 import faults
 from app import messages as M
 from app import metering
+from app.store import CANDIDATE_COMPONENTS, HYPOTHESIS_STATUSES
 from conftest import ROOT, load_oracle
 
 ORACLE = load_oracle()
@@ -53,7 +54,10 @@ def test_schema_component_lists_are_identical():
     a = schema_enum("properties", "root_cause", "properties", "component")
     b = schema_enum("properties", "root_cause", "properties", "trigger_component")
     c = schema_enum("properties", "ruled_out", "items", "properties", "component")
-    assert a == b == c
+    d = schema_enum("properties", "hypotheses", "items", "properties", "component")
+    assert a == b == c == d
+    assert tuple(a) == CANDIDATE_COMPONENTS
+    assert tuple(schema_enum("properties", "hypotheses", "items", "properties", "status")) == HYPOTHESIS_STATUSES
 
 
 def test_oracle_matches_demo_kinds_and_fixes():
