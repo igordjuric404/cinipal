@@ -8,7 +8,7 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from .config import OrchestratorConfig
+from .config import OrchestratorConfig, is_credential_path
 from .state import StateStore
 
 
@@ -146,17 +146,49 @@ def build_worker_prompt(
     return "\n".join(parts) + "\n"
 
 
-def _commit_dirty_worktree(worktree_path: Path, ticket_id: str) -> None:
-    """If the worker left uncommitted changes in the worktree, commit them onto its branch."""
-    status = _git(worktree_path, "status", "--porcelain", check=False)
-    if not status.stdout.strip():
-        return
+def _dirty_worktree_paths(worktree_path: Path) -> list[str]:
+    """Return raw unquoted paths from `git status -z --porcelain -uall`."""
+    status = _git(worktree_path, "status", "-z", "--porcelain", "-uall", check=False)
+    if status.returncode != 0 or not status.stdout:
+        return []
+    tokens = status.stdout.split("\0")
+    paths: list[str] = []
+    i = 0
+    while i < len(tokens):
+        entry = tokens[i]
+        if not entry:
+            i += 1
+            continue
+        code = entry[:2]
+        path = entry[3:]
+        if path:
+            paths.append(path)
+        if code[0] in ("R", "C") or code[1] in ("R", "C"):
+            i += 1
+            if i < len(tokens) and tokens[i]:
+                paths.append(tokens[i])
+        i += 1
+    return paths
+
+
+def _commit_dirty_worktree(worktree_path: Path, ticket_id: str) -> str | None:
+    """If the worker left uncommitted changes in the worktree, commit them onto its branch.
+
+    Checks for forbidden credential/env files BEFORE staging so secrets are never written
+    into Git's object store. Returns an error string on violation, or None on success.
+    """
+    dirty_paths = _dirty_worktree_paths(worktree_path)
+    if not dirty_paths:
+        return None
+    forbidden = [p for p in dirty_paths if is_credential_path(p)]
+    if forbidden:
+        return f"Refusing to commit forbidden secret/env file(s): {', '.join(forbidden)}"
     _git(worktree_path, "add", "-A", check=False)
     # Never accidentally stage local orchestrator metadata
     _git(worktree_path, "reset", "-q", "--", ".local-orchestrator", ".worktrees", check=False)
     staged = _git(worktree_path, "diff", "--cached", "--name-only", check=False)
     if not staged.stdout.strip():
-        return
+        return None
     _git(
         worktree_path,
         "-c", "user.name=Cinipal Local Orchestrator",
@@ -164,6 +196,7 @@ def _commit_dirty_worktree(worktree_path: Path, ticket_id: str) -> None:
         "commit", "-m", f"wip({ticket_id}): worker output",
         check=False,
     )
+    return None
 
 
 def diff_summary(repo_dir: Path, base_branch: str, head_branch: str) -> str:
@@ -278,7 +311,24 @@ def run_worker_attempt(
             state.set_worker_pid(tid, None)
 
     if not timed_out and returncode == 0:
-        _commit_dirty_worktree(worktree_path, tid)
+        commit_err = _commit_dirty_worktree(worktree_path, tid)
+        if commit_err:
+            return WorkerResult(
+                ticket_id=tid,
+                attempt=attempt,
+                model=model,
+                ticket_class=ticket_class,
+                ok=False,
+                returncode=0,
+                timed_out=False,
+                worktree_path=worktree_path,
+                branch=branch,
+                log_path=log_path,
+                export_path=export_path,
+                prompt_path=prompt_path,
+                error=commit_err,
+                diff_summary="",
+            )
         changed = _git(worktree_path, "diff", "--name-only", f"{config.main_branch}..{branch}", check=False)
         summary = diff_summary(worktree_path, config.main_branch, branch)
         if not changed.stdout.strip():

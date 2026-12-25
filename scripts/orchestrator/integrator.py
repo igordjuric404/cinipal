@@ -11,15 +11,10 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from .config import CHECKPOINT_BY_ID, LOCKED_PREFIXES, OrchestratorConfig
+from .config import CHECKPOINT_BY_ID, LOCKED_PREFIXES, OrchestratorConfig, is_credential_path
 from .scheduler import load_plan_state
 from .state import StateStore
 from .worker import diff_summary, remove_worktree
-
-CREDENTIAL_FILE_RE = re.compile(
-    r"(^|/)(\.env(\..+)?|.*\.pem|.*\.key|.*\.p12|.*\.pfx|kek|id_rsa|id_ed25519)$",
-    re.IGNORECASE,
-)
 
 
 @dataclass
@@ -117,7 +112,7 @@ def check_diff_guardrails(
         if norm == "docs/plan/TRACKER.md":
             violations.append("Workers must not edit docs/plan/TRACKER.md (owned by integrator).")
             continue
-        if norm != ".env.example" and CREDENTIAL_FILE_RE.search(norm):
+        if is_credential_path(norm):
             violations.append(f"Forbidden secret/env file in diff: {rel}")
             continue
         if not allow_locked and any(norm.startswith(prefix) for prefix in LOCKED_PREFIXES):

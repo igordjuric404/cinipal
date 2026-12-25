@@ -1,8 +1,20 @@
 """Configuration, model routing, checkpoint definitions, and diff guardrails."""
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
+
+CREDENTIAL_FILE_RE = re.compile(
+    r"(^|/)(\.env(\..+)?|.*\.pem|.*\.key|.*\.p12|.*\.pfx|kek|id_rsa|id_ed25519)$",
+    re.IGNORECASE,
+)
+
+
+def is_credential_path(path: str) -> bool:
+    """Return True if a repo-relative path looks like a secret/env/credential file."""
+    norm = path.replace("\\", "/")
+    return norm != ".env.example" and bool(CREDENTIAL_FILE_RE.search(norm))
 
 RISKY_CORE_TICKETS: frozenset[str] = frozenset({
     "M01-02",

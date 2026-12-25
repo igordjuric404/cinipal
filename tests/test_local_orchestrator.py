@@ -517,6 +517,11 @@ def test_integration_diff_guardrails_reject_env_tracker_and_locked_files(tmp_pat
     assert summary.failed_needs_attention == ["M02-01"]
     assert head_before == head_after
     assert "TRACKER.md" in orch.state.get_ticket("M02-01")["last_error"]
+    # Attempt 1 created .env; verify it was rejected BEFORE auto-commit (never written to git history)
+    hist = orch.state.get_ticket("M02-01")["history"]
+    assert "Refusing to commit forbidden secret/env" in hist[0]["error"]
+    git_log_all = _git(repo, "log", "--all", "--stat").stdout
+    assert ".env" not in git_log_all
 
     # Also verify locked file guardrail directly
     _git(repo, "checkout", "-b", "work/locked-test")
