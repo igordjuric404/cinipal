@@ -14,21 +14,20 @@ import threading
 import time
 import urllib.error
 import uuid
-from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 
 from slack_sdk import WebClient
 
-from connectors.demo import ensure_demo_connections_for_store
+from connectors.demo import ensure_builtin_connections_for_store
 from tools.executor import ActionExecutor, ActionNotSentError
-from tools.registry import ToolBlockedError, demo_connection_id, registry_for_store, seed_demo_tools
+from tools.registry import ToolBlockedError, demo_connection_id, registry_for_store, seed_builtin_tools
 
 from . import audit, budget, caps, causal, kb, limits, metering
 from . import messages as M
 from .actor import ActorResult
-from .agent import TIMEOUT, container_name, run_turn
+from .agent import TIMEOUT, run_turn
 from .eventlog import EventLog
 from .feedback import FeedbackHandler
 from .issues import Issues
@@ -44,6 +43,7 @@ from .store import ledger as store_ledger
 from .store import limits as store_limits
 from .store import proposals as store_proposals
 from .store import sessions as store_sessions
+from .workflow import WorkflowRuntime, dispatch_external_write, workflow_container_name
 
 PREFIX = os.environ.get("INCIDENT_CHANNEL_PREFIX", "inc-")
 ORDERS_SYNC_URL = os.environ.get("ORDERS_SYNC_URL", "http://orders-sync:8080")
@@ -131,8 +131,8 @@ class Flow:
         self.actor_client = actor_client
         self.tool_registry = tool_registry or registry_for_store(self.store)
         if tool_registry is None:
-            ensure_demo_connections_for_store(self.store, org_id)
-            seed_demo_tools(self.tool_registry, org_id)
+            ensure_builtin_connections_for_store(self.store, org_id)
+            seed_builtin_tools(self.tool_registry, org_id)
         self.lock = threading.Lock()
         self.seen_channels: set[str] = set()
         self.investigations: dict[tuple[str, str], str] = {}  # (channel id, thread_ts) -> investigation id
@@ -141,8 +141,7 @@ class Flow:
         self.session_owners: dict[str, str] = {}  # channel id -> owner_user_id
         self.session_owner_labels: dict[str, str] = {}  # channel id -> human-readable owner label
         self.proposals: dict[str, dict] = {}  # proposal id -> {state, channel, ts, fix, plan, investigation_id}
-        self.queues: dict[str, ThreadPoolExecutor] = {}  # channel id -> its turn queue (one worker)
-        self.turn_numbers: dict[str, int] = {}  # channel id -> number of the last agent container
+        self.workflow = WorkflowRuntime(self.store, self.org_id, flow=self)
         self.names: dict[str, str] = {}  # channel id -> channel name
         self.asked: set[tuple[str, str]] = set()  # (channel id, message ts) of mentions already handled
         self.asking: set[tuple[str, str]] = set()  # mentions being handled now (no reply posted yet)
@@ -619,20 +618,17 @@ class Flow:
     def start(self, target, *args) -> None:
         threading.Thread(target=target, args=args, daemon=True).start()
 
-    # ---------- the per-channel turn queue ----------
+    # ---------- durable per-investigation workflow queue (M01-02 / DBOS) ----------
 
-    def next_container(self, cid: str, turn: str) -> str:
-        with self.lock:
-            n = self.turn_numbers.get(cid, 0) + 1
-            self.turn_numbers[cid] = n
-        return container_name(cid, turn, n)
-
-    def channel_queue(self, cid: str) -> ThreadPoolExecutor:
-        with self.lock:
-            queue = self.queues.get(cid)
-            if queue is None:
-                queue = self.queues[cid] = ThreadPoolExecutor(max_workers=1, thread_name_prefix=f"turns-{cid}")
-            return queue
+    def next_container(
+        self,
+        cid: str,
+        turn: str,
+        *,
+        workflow_id: str | None = None,
+        attempt: int | None = None,
+    ) -> str:
+        return self.workflow.next_container(cid, turn, workflow_id=workflow_id, attempt=attempt)
 
     def run_agent(
         self,
@@ -644,7 +640,7 @@ class Flow:
         name: str | None = None,
         investigation_id: str | None = None,
     ) -> dict:
-        """Run one turn after the earlier turns of this channel, and wait for its result.
+        """Run one turn after the earlier turns of this investigation, and wait for its result.
 
         make_input() runs when the turn's time comes (so it sees the session of the turn
         before it). It returns the input, or None: then no container runs and the result
@@ -662,14 +658,25 @@ class Flow:
         timeout: int = TIMEOUT,
         name: str | None = None,
         investigation_id: str | None = None,
-    ) -> Future:
-        """Like run_agent, but returns at once: the future gives the result."""
-        return self.channel_queue(cid).submit(
-            self._run_queued, cid, turn, make_input, on_line, timeout, name, investigation_id
+    ) -> Any:
+        """Enqueue one turn on the durable investigation workflow queue; handle gives `.result()`."""
+        resolved_inv_id = investigation_id
+        if resolved_inv_id is None:
+            with self.lock:
+                resolved_inv_id = self.investigations.get((cid, ""))
+        return self.workflow.submit_agent_turn(
+            cid,
+            turn,
+            make_input,
+            on_line,
+            timeout=timeout,
+            name=name,
+            investigation_id=resolved_inv_id,
         )
 
-    def _run_queued(
+    def _execute_turn_once(
         self,
+        *,
         cid: str,
         turn: str,
         make_input,
@@ -677,6 +684,7 @@ class Flow:
         timeout: int,
         name: str | None,
         investigation_id: str | None = None,
+        workflow_id: str | None = None,
     ) -> dict:
         try:
             input_obj = make_input()
@@ -686,9 +694,10 @@ class Flow:
             if resolved_inv_id is None:
                 with self.lock:
                     resolved_inv_id = self.investigations.get((cid, ""))
+            wf_id = workflow_id or f"turn-{cid}-{turn}-{uuid.uuid4().hex[:8]}"
             for attempt in range(len(RETRY_DELAYS) + 1):
                 if attempt or not name:
-                    name = self.next_container(cid, turn)
+                    name = workflow_container_name(wf_id, turn, attempt + 1)
                 meter = None
                 try:
                     meter = metering.TurnMeter(
@@ -724,7 +733,8 @@ class Flow:
                     return res
                 delay = RETRY_DELAYS[attempt]
                 self.events.add(cid, "agent_retry", {"turn": turn, "container": name, "retry": attempt + 1,
-                                                     "delay_s": delay, "error": M.redact(error)[:300]})
+                                                     "delay_s": delay, "error": M.redact(error)[:300]},
+                                investigation_id=resolved_inv_id)
                 time.sleep(delay)
         except Exception as e:  # the caller posts the error
             return {"type": "cinipal_result", "ok": False, "error": f"the agent turn crashed: {M.redact(e)}"}
@@ -1006,6 +1016,24 @@ class Flow:
             if starter_id:
                 self.session_owners[cid] = starter_id
 
+        self.workflow.submit_investigate(
+            investigation_id=inv_id,
+            cid=cid,
+            channel_name=name,
+            alert_text=alert_text,
+            status_ts=status_ts,
+            session_row_id=sess["id"],
+        ).get_result()
+
+    def _run_investigate_step(
+        self,
+        cid: str,
+        name: str,
+        alert_text: str,
+        status_ts: str,
+        inv_id: str,
+        step_run: dict,
+    ) -> dict:
         result = self.agent_turn(cid, "investigate", status_ts, {
             "incident_id": cid, "channel_name": name, "alert_text": alert_text, "started_at": now_iso(),
         }, investigation_id=inv_id)
@@ -1017,9 +1045,18 @@ class Flow:
                     hook(cid)
                 except Exception as e:
                     print(f"the investigate-failed callback failed: {M.redact(e)}", flush=True)
-            return
+            return {"ok": False}
         self._transition_session(inv_id, "idle")
-        body = result.get("result") or {}
+        return {"ok": True, "body": result.get("result") or {}}
+
+    def _run_post_root_cause_step(
+        self,
+        cid: str,
+        inv_id: str,
+        body: dict,
+        session_row_id: str,
+        _step_run: dict,
+    ) -> dict:
         try:
             body, causal_check = causal.apply_causal_consistency(
                 body,
@@ -1034,7 +1071,7 @@ class Flow:
             # Feature B: "Seen before" is counted by plain code from the KB notes of the cited runbook.
             seen = kb.seen_before((body.get("seen_before") or {}).get("source"))
             rc_message = M.root_cause_message(
-                body, seen, investigation_id=inv_id, session_id=sess["id"]
+                body, seen, investigation_id=inv_id, session_id=session_row_id
             )
             rc_ts = self.post(cid, rc_message, proactive=True)
             self.events.add(
@@ -1051,10 +1088,34 @@ class Flow:
                 },
                 investigation_id=inv_id,
             )
+            return {
+                "ok": True,
+                "body": body,
+                "rc_ts": rc_ts,
+                "rc_message": list(rc_message),
+                "fix_target_mismatch": causal_check.fix_target_mismatch,
+            }
+        except Exception as e:
+            self.fail(cid, "I could not post the result.", str(e))
+            return {"ok": False, "error": str(e)}
+
+    def _run_propose_fix_step(
+        self,
+        cid: str,
+        inv_id: str,
+        body: dict,
+        status_ts: str,
+        rc_info: dict,
+        _step_run: dict,
+    ) -> dict:
+        if not rc_info.get("ok"):
+            return {"ok": False}
+        try:
             fix = body.get("fix") or {"action": "none", "target": "?", "reason": "no fix in the result"}
             proposal_id = "prop-" + uuid.uuid4().hex[:12]
             with self.lock:
                 ended = self.ended_channels.get(cid)  # the judge incident ended: no active buttons
+            target_warning = rc_info.get("fix_target_mismatch")
             plan = M.fix_plan(fix)
             blocked_error = None
             if plan["runnable"]:
@@ -1071,7 +1132,7 @@ class Flow:
                         fix,
                         proposal_id,
                         f"*{ended}*" if ended else None,
-                        target_warning=causal_check.fix_target_mismatch,
+                        target_warning=target_warning,
                     ),
                     proactive=True,
                 )
@@ -1104,7 +1165,7 @@ class Flow:
                                 fix,
                                 proposal_id,
                                 f"*{late}*",
-                                target_warning=causal_check.fix_target_mismatch,
+                                target_warning=target_warning,
                             ),
                         )
             if ended or (blocked_error is None and plan["runnable"] and late):
@@ -1132,8 +1193,12 @@ class Flow:
             self.update_summary(cid, status_ts, done_line)
         except Exception as e:
             self.fail(cid, "I could not post the result.", str(e))
-            return
-        self.issues.after_root_cause(cid, inv_id, body, rc_ts, rc_message)
+            return {"ok": False, "error": str(e)}
+        rc_msg = rc_info.get("rc_message")
+        rc_tuple = (rc_msg[0], rc_msg[1]) if isinstance(rc_msg, (list, tuple)) and len(rc_msg) == 2 else None
+        if rc_tuple is not None:
+            self.issues.after_root_cause(cid, inv_id, body, rc_info.get("rc_ts"), rc_tuple)
+        return {"ok": True, "proposal_id": proposal_id}
 
     def agent_turn(
         self,
@@ -1391,21 +1456,82 @@ class Flow:
             cid, inv_id, approver_id=user_id,
             credential_used=", ".join(placeholders) or "orders_sync_internal",  # names, never values
         )
-        try:
-            response = executor.execute(
+        response = None
+        transport_exc: Exception | None = None
+
+        def _send_outbound() -> dict:
+            nonlocal response, transport_exc
+            try:
+                response = executor.execute(
+                    action_id=proposal_id,
+                    approved_by=user_id,
+                    connection_id=demo_connection_id(plan["service"]),
+                    plugin_id="orders-sync",
+                    config=connection_config,
+                    tool_name=plan["action"],
+                    params=plan["params"],
+                    integration_key=plan["service"],
+                    incident_id=cid,
+                    investigation_id=inv_id,
+                    result_limit=MAX_RESULT_BYTES,
+                )
+                return {
+                    "outcome": "succeeded" if 200 <= response.status < 300 else "failed",
+                    "http_status": response.status,
+                    "detail": None,
+                }
+            except Exception as exc:
+                transport_exc = exc
+                outcome_kind = classify_transport_error(exc)
+                return {
+                    "outcome": outcome_kind,
+                    "http_status": None,
+                    "detail": str(exc)[:500],
+                }
+
+        if inv_id:
+            dispatch_res = dispatch_external_write(
+                self.store,
+                self.org_id,
                 action_id=proposal_id,
-                approved_by=user_id,
-                connection_id=demo_connection_id(plan["service"]),
-                plugin_id="orders-sync",
-                config=connection_config,
-                tool_name=plan["action"],
-                params=plan["params"],
-                integration_key=plan["service"],
-                incident_id=cid,
                 investigation_id=inv_id,
-                result_limit=MAX_RESULT_BYTES,
+                workflow_id=f"verify-{proposal_id}",
+                worker_id=self.workflow.worker_id,
+                send_fn=_send_outbound,
             )
-        except Exception as e:
+            if not dispatch_res.get("dispatched_now"):
+                if dispatch_res.get("outcome") == "unknown":
+                    hist = history_row({"http_status": None, "outcome": "unknown", "error": "prior dispatch without outcome"})
+                    self.events.add(
+                        cid,
+                        "fix_unknown",
+                        {
+                            **exec_ctx,
+                            "action": plan["action"], "target": plan["service"], "param_names": param_names,
+                            "proposal_id": proposal_id, "outcome": "unknown", "reconcile_required": True,
+                        },
+                        investigation_id=inv_id,
+                        history_row=hist,
+                    )
+                    with self.lock:
+                        p["state"] = "unknown"
+                    store_proposals.update_proposal_state(self.store, self.org_id, proposal_id, "unknown")
+                    self.update_quiet(
+                        cid, p["ts"],
+                        M.fix_proposal_message(fix, proposal_id, f"*Approved by <@{user_id}>*. Outcome unknown."),
+                    )
+                    self.fail(
+                        cid,
+                        f"Fix outcome is Unknown (prior dispatch did not record an outcome). "
+                        f"Do not retry automatically — please check {plan['service']} to confirm whether the fix ran.",
+                        "reconcile_required",
+                    )
+                return
+        else:
+            _send_outbound()
+
+        if transport_exc is not None:
+            e = transport_exc
             outcome = classify_transport_error(e)
             hist = history_row({"http_status": None, "outcome": outcome, "error": str(e)})
             event_payload = {
@@ -1437,6 +1563,7 @@ class Flow:
             else:
                 self.fail(cid, "The fix call did not reach orders-sync.", str(e))
             return
+        assert response is not None
         status = response.status
         executed_at = now_iso()
         self.events.add(cid, "fix_executed", {

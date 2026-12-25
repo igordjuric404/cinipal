@@ -1,0 +1,131 @@
+"""Repository functions for skills and their supporting files. The rules are in app/skills.py."""
+
+import hashlib
+import uuid
+
+from . import knowledge
+from .db import now_utc, to_iso
+
+PUBLISHED = "published"
+
+
+class SkillNameTaken(Exception):
+    """The org already has a skill, or a knowledge document, at this name."""
+
+
+def _norm(row: dict) -> dict:
+    return {
+        "id": str(row["id"]),
+        "org_id": str(row["org_id"]),
+        "name": row["name"],
+        "description": row["description"],
+        "body": row["body"],
+        "status": row["status"],
+        "created_at": to_iso(row["created_at"]),
+        "updated_at": to_iso(row["updated_at"]),
+    }
+
+
+def create_skill(store, org_id: str, *, name: str, description: str, body: str, path: str, text: str,
+                 created_by: str | None = None) -> dict:
+    """Insert the skill and version 1 of its document together, or raise SkillNameTaken."""
+    document = {"path": path, "body": text, "kind": "skill", "title": name, "source": "skill",
+                "created_by": created_by}
+    if store.is_memory:
+        with store.db.lock:
+            if (org_id, name) in store.db.skills or (org_id, path) in store.db.knowledge_documents:
+                raise SkillNameTaken(name)
+            now = now_utc()
+            row = {"id": str(uuid.uuid4()), "org_id": org_id, "name": name, "description": description,
+                   "body": body, "status": PUBLISHED, "created_at": now, "updated_at": now}
+            store.db.skills[(org_id, name)] = row
+        knowledge.put_document_version(store, org_id, **document)
+        return _norm(row)
+
+    with store.connection() as conn, conn.transaction():
+        # A concurrent insert of the same name makes this wait for the other transaction to end.
+        row = conn.execute(
+            """
+            INSERT INTO skills (org_id, name, description, body, status)
+            VALUES (%s, %s, %s, %s, %s)
+            ON CONFLICT (org_id, name) DO NOTHING
+            RETURNING id, org_id, name, description, body, status, created_at, updated_at
+            """,
+            (org_id, name, description, body, PUBLISHED),
+        ).fetchone()
+        if row is None:
+            raise SkillNameTaken(name)
+        if not knowledge.put_document_version(store, org_id, conn=conn, **document)["created_document"]:
+            raise SkillNameTaken(name)  # rolls both rows back
+    return _norm(row)
+
+
+def get_skill(store, org_id: str, name: str) -> dict | None:
+    if store.is_memory:
+        with store.db.lock:
+            row = store.db.skills.get((org_id, name))
+            return _norm(row) if row else None
+    with store.connection() as conn:
+        row = conn.execute(
+            """
+            SELECT id, org_id, name, description, body, status, created_at, updated_at
+            FROM skills
+            WHERE org_id = %s AND name = %s
+            """,
+            (org_id, name),
+        ).fetchone()
+    return _norm(row) if row else None
+
+
+def list_published(store, org_id: str) -> list[tuple[str, str]]:
+    """(name, description) of every published skill, by name."""
+    if store.is_memory:
+        with store.db.lock:
+            return sorted((row["name"], row["description"]) for (row_org, _), row in store.db.skills.items()
+                          if row_org == org_id and row["status"] == PUBLISHED)
+    with store.connection() as conn:
+        rows = conn.execute(
+            'SELECT name, description FROM skills WHERE org_id = %s AND status = %s ORDER BY name COLLATE "C"',
+            (org_id, PUBLISHED),
+        ).fetchall()
+    return [(row["name"], row["description"]) for row in rows]
+
+
+def put_file(store, org_id: str, skill_id: str, *, path: str, content: bytes,
+             created_by: str | None = None) -> dict:
+    """Create or replace one supporting file. `path` is relative to the skill folder."""
+    sha = hashlib.sha256(content).hexdigest()
+    if store.is_memory:
+        with store.db.lock:
+            created = (skill_id, path) not in store.db.skill_files
+            store.db.skill_files[(skill_id, path)] = {
+                "org_id": org_id, "skill_id": skill_id, "path": path, "content": content,
+                "size_bytes": len(content), "sha256": sha, "created_by": created_by,
+            }
+    else:
+        with store.connection() as conn:
+            created = conn.execute(
+                """
+                INSERT INTO skill_files (org_id, skill_id, path, content, size_bytes, sha256, created_by)
+                VALUES (%s, %s, %s, %s, %s, %s, %s)
+                ON CONFLICT (skill_id, path) DO UPDATE
+                SET content = EXCLUDED.content, size_bytes = EXCLUDED.size_bytes,
+                    sha256 = EXCLUDED.sha256, created_by = EXCLUDED.created_by, updated_at = now()
+                RETURNING (xmax = 0) AS created
+                """,
+                (org_id, skill_id, path, content, len(content), sha, created_by),
+            ).fetchone()["created"]
+    return {"path": path, "size_bytes": len(content), "sha256": sha, "created": created}
+
+
+def get_file(store, org_id: str, skill_id: str, path: str) -> bytes | None:
+    if store.is_memory:
+        with store.db.lock:
+            row = store.db.skill_files.get((skill_id, path))
+            return row["content"] if row and row["org_id"] == org_id else None
+    with store.connection() as conn:
+        row = conn.execute(
+            "SELECT content FROM skill_files WHERE org_id = %s AND skill_id = %s AND path = %s",
+            (org_id, skill_id, path),
+        ).fetchone()
+    return bytes(row["content"]) if row else None

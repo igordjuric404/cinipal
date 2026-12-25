@@ -13,10 +13,10 @@ from slack_bolt.adapter.socket_mode import SocketModeHandler
 from slack_bolt.request import BoltRequest
 from slack_sdk import WebClient
 
-from connectors.demo import ensure_demo_connections_for_store
-from tools.registry import registry_for_store, seed_demo_tools
+from connectors.demo import ensure_builtin_connections_for_store
+from tools.registry import registry_for_store, seed_builtin_tools
 
-from . import kb, legacy_import, metering
+from . import kb, legacy_import, metering, workflow
 from .actor import actor_client_from_env
 from .eventlog import EventLog
 from .flow import Flow
@@ -26,6 +26,8 @@ from .sandbox import SandboxManager
 from .store import DEFAULT_ORG_ID, PostgresStore, database_url_from_env, migrate
 from .store import feedback as store_feedback
 from .store import investigations as store_investigations
+from .skills import SkillStore
+from .skills_api import skills_router
 
 
 def domain_guard(token: str) -> dict:
@@ -51,6 +53,8 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
         database_url = database_url_from_env()
         migrate.apply_migrations(database_url)
         store = PostgresStore(database_url)
+    if not store.is_memory and os.environ.get("CINIPAL_DISABLE_DBOS", "") != "1":
+        workflow.init_dbos(store.database_url)
     if actor_client is None:
         actor_client = actor_client_from_env()
     event_log_path = os.environ.get("EVENT_LOG_PATH", "/data/events.jsonl")
@@ -66,8 +70,8 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
     events = EventLog(event_log_path, store=store, org_id=org_id)
     sandbox = SandboxManager(events=events, store=store, org_id=org_id)
     tool_registry = registry_for_store(store)
-    ensure_demo_connections_for_store(store, org_id)
-    seed_demo_tools(tool_registry, org_id)
+    ensure_builtin_connections_for_store(store, org_id)
+    seed_builtin_tools(tool_registry, org_id)
     flow = Flow(
         app.client, auth["user_id"], auth.get("bot_id", ""), events,
         store=store, org_id=org_id, actor_client=actor_client, tool_registry=tool_registry,
@@ -203,6 +207,7 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
 
     handler = SocketModeHandler(app, os.environ["SLACK_APP_TOKEN"])
     api = FastAPI()
+    api.include_router(skills_router(SkillStore(store, org_id)))
 
     @api.get("/healthz")
     def healthz():

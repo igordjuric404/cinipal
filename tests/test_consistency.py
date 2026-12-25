@@ -9,9 +9,18 @@ when one of them drifts, so adding a kind or a fix cannot silently miss a file.
 """
 import ast
 import json
+import re
 
 import faults
-from tools.registry import InMemoryToolRegistry, ToolKind, ToolPermission, seed_demo_tools
+from tools.registry import (
+    AGENT_READ_TOOLS,
+    DEFAULT_ORG_ID,
+    InMemoryToolRegistry,
+    ToolKind,
+    ToolPermission,
+    seed_builtin_tools,
+    seed_demo_tools,
+)
 from app import messages as M
 from app import metering
 from app.store import CANDIDATE_COMPONENTS, HYPOTHESIS_STATUSES
@@ -45,6 +54,20 @@ def test_registered_fix_action_names_equal_fix_actions_keys():
     for row in rows:
         assert row.kind is ToolKind.WRITE
         assert row.permission is ToolPermission.NEEDS_APPROVAL
+
+
+def test_registry_write_set_equals_fix_actions_keys():
+    registry = InMemoryToolRegistry()
+    seed_builtin_tools(registry)
+    writes = registry.list_tools(DEFAULT_ORG_ID, kind=ToolKind.WRITE)
+    assert sorted(row.name for row in writes) == sorted(M.FIX_ACTIONS)
+
+
+def test_registry_read_tools_equal_the_agent_allowlist():
+    script = (ROOT / "agent" / "bin" / "cinipal-agent").read_text()
+    lines = re.findall(r"--allowedTools (.+)", script)
+    assert len(lines) == 1
+    assert set(re.findall(r'"([^"]+)"', lines[0])) == {tool.allow_rule for tool in AGENT_READ_TOOLS}
 
 
 def test_param_rule_is_the_same_in_connector_and_demo():

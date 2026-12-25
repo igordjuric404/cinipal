@@ -1,5 +1,6 @@
-"""Unit tests for M02-01: tool registration, classification defaults and permissions."""
+"""Unit tests for M02-01 and M03-01: tool registration, classification and permissions."""
 
+import json
 import uuid
 from unittest.mock import MagicMock
 
@@ -10,6 +11,7 @@ from app.store import DEFAULT_ORG_ID, MemoryStore, proposals
 from conftest import ROOT
 
 from tools.registry import (
+    AGENT_READ_TOOLS,
     DEMO_CONNECTION_IDS,
     DEMO_FIX_TOOLS,
     ClassifiedBy,
@@ -17,6 +19,8 @@ from tools.registry import (
     ToolBlockedError,
     ToolKind,
     ToolPermission,
+    ToolSpec,
+    seed_builtin_tools,
     seed_demo_tools,
 )
 
@@ -187,3 +191,114 @@ def test_migration_creates_tools_table_with_constraints():
     assert "check (permission in ('blocked', 'needs_approval', 'always_allow'))" in compact
     assert "check (classified_by in ('plugin', 'admin', 'mcp_hint', 'default'))" in compact
     assert "unique (org_id, connection_id, name)" in compact
+
+
+def test_builtin_read_tools_are_reads_that_are_always_allowed():
+    registry = InMemoryToolRegistry()
+    seed_builtin_tools(registry, ORG)
+    reads = registry.list_tools(ORG, kind="read")
+
+    assert {row.name for row in reads} == {"cinipal-logs", "cinipal-metrics", "kb-read"}
+    for row in reads:
+        assert row.org_id == ORG
+        assert row.default_permission is ToolPermission.ALWAYS_ALLOW
+        assert row.permission is ToolPermission.ALWAYS_ALLOW
+
+
+def test_seeding_twice_adds_no_rows_and_keeps_created_at():
+    registry = InMemoryToolRegistry()
+    first = {row.id: row.created_at for row in seed_builtin_tools(registry, ORG)}
+    second = {row.id: row.created_at for row in seed_builtin_tools(registry, ORG)}
+    assert first == second
+    assert len(first) == len(DEMO_FIX_TOOLS) + len(AGENT_READ_TOOLS)
+
+
+def test_a_registration_cannot_set_a_looser_permission():
+    registry = InMemoryToolRegistry()
+    row = registry.register({
+        **tool_dict("new_write", "write"),
+        "permission": "always_allow",
+        "default_permission": "always_allow",
+    })
+    assert row.default_permission is ToolPermission.NEEDS_APPROVAL
+    assert row.permission is ToolPermission.NEEDS_APPROVAL
+    with pytest.raises(TypeError):
+        ToolSpec(org_id=ORG, connection_id=conn_id(), name="x", default_permission="always_allow")
+
+
+def test_unregistered_name_is_blocked():
+    registry = InMemoryToolRegistry()
+    seed_builtin_tools(registry, ORG)
+    orders = DEMO_CONNECTION_IDS["orders-sync"]
+    other_org = str(uuid.uuid4())
+
+    assert registry.permission_for_name(ORG, orders, "rebuild_price_cache") is ToolPermission.NEEDS_APPROVAL
+    assert registry.permission_for_name(ORG, orders, "drop_database") is ToolPermission.BLOCKED
+    assert registry.permission_for_name(ORG, conn_id(), "rebuild_price_cache") is ToolPermission.BLOCKED
+    assert registry.permission_for_name(other_org, orders, "rebuild_price_cache") is ToolPermission.BLOCKED
+
+
+@pytest.mark.parametrize(("extra", "kind"), [
+    ({"is_mcp": True}, ToolKind.WRITE),
+    ({"is_mcp": True, "kind": "read"}, ToolKind.WRITE),
+    ({"is_mcp": True, "kind": "read", "mcp_confirmed_read_only": False}, ToolKind.WRITE),
+    ({"is_mcp": True, "kind": "read", "mcp_confirmed_read_only": "false"}, ToolKind.WRITE),
+    ({"classified_by": "mcp_hint", "kind": "read"}, ToolKind.WRITE),
+    ({"is_mcp": True, "kind": "write", "mcp_confirmed_read_only": True}, ToolKind.WRITE),
+    ({"is_mcp": True, "mcp_confirmed_read_only": True}, ToolKind.READ),
+    ({"is_mcp": True, "kind": "read", "mcp_confirmed_read_only": True}, ToolKind.READ),
+    ({"mcp_confirmed_read_only": True}, ToolKind.WRITE),
+])
+def test_mcp_tool_is_a_write_unless_confirmed_read_only(extra, kind):
+    fields = {**tool_dict("mcp_tool"), **extra}
+    row = InMemoryToolRegistry().register(fields)
+    assert row.kind is kind
+    assert row.permission is row.default_permission
+    assert ToolSpec(**fields).default_permission is row.default_permission
+
+
+def test_classify_cannot_make_an_unconfirmed_mcp_tool_a_read():
+    row = InMemoryToolRegistry().classify({**tool_dict("mcp_tool"), "is_mcp": True}, "read")
+    assert row.kind is ToolKind.WRITE
+    assert row.permission is ToolPermission.NEEDS_APPROVAL
+
+
+def test_mcp_tool_that_loses_its_confirmation_needs_approval_again():
+    registry = InMemoryToolRegistry()
+    spec = {**tool_dict("mcp_tool"), "is_mcp": True}
+    assert registry.register({**spec, "mcp_confirmed_read_only": True}).permission is ToolPermission.ALWAYS_ALLOW
+    assert registry.register(spec).permission is ToolPermission.NEEDS_APPROVAL
+
+
+def test_list_write_actions_reports_default_policy_and_approval_requirement():
+    registry = InMemoryToolRegistry()
+    seed_builtin_tools(registry, ORG)
+    registry.register({**tool_dict("other_org_write", "write"), "org_id": str(uuid.uuid4())})
+
+    actions = registry.list_write_actions(ORG)
+    assert {a["name"] for a in actions} == EXPECTED_FIX_ACTION_NAMES
+    for action in actions:
+        assert action["org_id"] == ORG
+        assert action["default_permission"] == "needs_approval"
+        assert action["approval_required"] is True
+    assert json.loads(json.dumps(actions)) == actions
+
+    by_name = {a["name"]: a["tool_id"] for a in actions}
+    registry.set_permission(by_name["disable_flag"], "always_allow")
+    registry.set_permission(by_name["restart_consumer"], "blocked")
+    after = {a["name"]: a for a in registry.list_write_actions(ORG)}
+    for name, permission in (("disable_flag", "always_allow"), ("restart_consumer", "blocked")):
+        assert after[name]["default_permission"] == "needs_approval"
+        assert after[name]["permission"] == permission
+        assert after[name]["approval_required"] is False
+
+    with pytest.raises(ValueError):
+        registry.list_write_actions("")
+
+
+def test_migration_0301_derives_the_default_permission_from_kind():
+    sql = (ROOT / "db" / "migrations" / "0301_tool_default_permission.sql").read_text(encoding="utf-8")
+    compact = " ".join(sql.lower().split())
+    assert "default_permission text not null generated always as" in compact
+    assert "case kind when 'read' then 'always_allow' else 'needs_approval' end" in compact
+    assert "created_at timestamptz" in compact

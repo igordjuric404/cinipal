@@ -8,6 +8,7 @@ from psycopg.types.json import Jsonb
 from common.crypto import CryptoConfigError
 
 from .db import now_utc, str_uuid
+from .workflows import current_step_run_id
 
 LEDGER_KINDS: tuple[str, ...] = ("message", "evidence", "analysis", "sandbox")
 PURPOSE_LEDGER_PAYLOAD = "ledger_entries.payload"
@@ -67,6 +68,7 @@ def _norm_evidence(row: dict, *, crypto=None) -> dict:
         "id": ev_id,
         "org_id": org_id,
         "investigation_id": str(row["investigation_id"]),
+        "step_run_id": str_uuid(row.get("step_run_id")),
         "source": row["source"],
         "query_text": query_text,
         "range_start": row["range_start"],
@@ -88,6 +90,7 @@ def append_ledger_entry(
     crypto=None,
 ) -> dict:
     _validate_kind(kind)
+    effective_step_run_id = step_run_id if step_run_id is not None else current_step_run_id()
     payload_val = copy.deepcopy(payload) if payload is not None else {}
     enc = _resolve_crypto(store, crypto)
     if enc is not None:
@@ -105,7 +108,7 @@ def append_ledger_entry(
                 "id": store.db.next_ledger_id(),
                 "org_id": org_id,
                 "investigation_id": investigation_id,
-                "step_run_id": step_run_id,
+                "step_run_id": effective_step_run_id,
                 "kind": kind,
                 "payload": stored_payload,
                 "payload_ciphertext": payload_ct,
@@ -125,7 +128,7 @@ def append_ledger_entry(
             RETURNING id, org_id, investigation_id, step_run_id, kind, payload,
                       payload_ciphertext, payload_aad_id, created_at
             """,
-            (org_id, investigation_id, step_run_id, kind, Jsonb(stored_payload), payload_ct, aad_id),
+            (org_id, investigation_id, effective_step_run_id, kind, Jsonb(stored_payload), payload_ct, aad_id),
         ).fetchone()
     return _norm_ledger(row, crypto=enc)
 
@@ -187,6 +190,7 @@ def add_evidence(
 ) -> dict:
     """Record a shared evidence row and also append a matching 'evidence' ledger entry."""
     ev_id = str(uuid.uuid4())
+    effective_step_run_id = step_run_id if step_run_id is not None else current_step_run_id()
     result_val = copy.deepcopy(result) if result is not None else {}
     ledger_payload = {
         "evidence_id": ev_id,
@@ -219,6 +223,7 @@ def add_evidence(
                 "id": ev_id,
                 "org_id": org_id,
                 "investigation_id": investigation_id,
+                "step_run_id": effective_step_run_id,
                 "source": source,
                 "query_text": stored_query_text,
                 "query_text_ciphertext": qt_ct,
@@ -234,7 +239,7 @@ def add_evidence(
                 "id": store.db.next_ledger_id(),
                 "org_id": org_id,
                 "investigation_id": investigation_id,
-                "step_run_id": step_run_id,
+                "step_run_id": effective_step_run_id,
                 "kind": "evidence",
                 "payload": stored_ledger_payload,
                 "payload_ciphertext": ledger_payload_ct,
@@ -248,12 +253,12 @@ def add_evidence(
             row = conn.execute(
                 """
                 INSERT INTO evidence (
-                    id, org_id, investigation_id, source, query_text,
+                    id, org_id, investigation_id, step_run_id, source, query_text,
                     query_text_ciphertext, range_start, range_end,
                     result_hash, result, result_ciphertext
                 )
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-                RETURNING id, org_id, investigation_id, source, query_text,
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                RETURNING id, org_id, investigation_id, step_run_id, source, query_text,
                           query_text_ciphertext, range_start, range_end,
                           result_hash, result, result_ciphertext, created_at
                 """,
@@ -261,6 +266,7 @@ def add_evidence(
                     ev_id,
                     org_id,
                     investigation_id,
+                    effective_step_run_id,
                     source,
                     stored_query_text,
                     qt_ct,
@@ -282,7 +288,7 @@ def add_evidence(
                 (
                     org_id,
                     investigation_id,
-                    step_run_id,
+                    effective_step_run_id,
                     Jsonb(stored_ledger_payload),
                     ledger_payload_ct,
                     ledger_aad_id,
@@ -305,7 +311,7 @@ def list_evidence_by_investigation(store, org_id: str, investigation_id: str, *,
     with store.connection() as conn:
         rows = conn.execute(
             """
-            SELECT id, org_id, investigation_id, source, query_text,
+            SELECT id, org_id, investigation_id, step_run_id, source, query_text,
                    query_text_ciphertext, range_start, range_end,
                    result_hash, result, result_ciphertext, created_at
             FROM evidence
@@ -331,7 +337,7 @@ def list_evidence_by_source(store, org_id: str, source: str, *, crypto=None) -> 
     with store.connection() as conn:
         rows = conn.execute(
             """
-            SELECT id, org_id, investigation_id, source, query_text,
+            SELECT id, org_id, investigation_id, step_run_id, source, query_text,
                    query_text_ciphertext, range_start, range_end,
                    result_hash, result, result_ciphertext, created_at
             FROM evidence

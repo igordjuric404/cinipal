@@ -1,6 +1,7 @@
 """Unit tests for M02-03: connections, save-verify-rollback, health and destinations."""
 
 import logging
+import os
 import tempfile
 from pathlib import Path
 from dataclasses import dataclass, field
@@ -9,10 +10,11 @@ from typing import Any, Mapping
 import pytest
 from fastapi.testclient import TestClient
 
+from app.store import PostgresStore, migrate
 from common.crypto import EnvelopeCrypto, LocalFileKekProvider
 from connectors import OrdersSyncPlugin, validate_json_schema, validate_schema_document
 from connectors.base import ConnectorPlugin, HealthResult, SecretValues
-from connectors.demo import ensure_demo_connections
+from connectors.demo import ensure_builtin_connections, ensure_builtin_connections_for_store, ensure_demo_connections
 from connectors.service import ConnectionService, ConnectionValidationError
 from connectors.store import (
     DestinationNotApprovedError,
@@ -25,7 +27,7 @@ from control.passwords import hash_password
 from control.settings import Settings
 from control.store import DEFAULT_ORG_ID, MemoryAuthStore
 from secrets_store import MemorySecretRepo, SecretStore
-from tools.registry import DEMO_CONNECTION_IDS
+from tools.registry import DEMO_CONNECTION_IDS, InMemoryToolRegistry, PostgresToolRegistry, seed_builtin_tools
 
 ORG = DEFAULT_ORG_ID
 GOOD_SECRET = "good-token-MARKER-7d31"
@@ -234,6 +236,31 @@ def test_demo_connection_seed_uses_fixed_ids_and_keeps_write_disabled():
         assert row.write_enabled is False
         assert row.config["base_url"] == "http://orders-sync:8080"
         assert row.environments == ()
+
+
+def test_every_builtin_tool_has_a_seeded_connection():
+    connections = InMemoryConnectionStore()
+
+    rows = ensure_builtin_connections(connections, ORG)
+    again = ensure_builtin_connections(connections, ORG)
+
+    assert rows == again
+    assert all(row.write_enabled is False for row in rows)
+    tools = seed_builtin_tools(InMemoryToolRegistry(), ORG)
+    assert {tool.connection_id for tool in tools} == {row.id for row in rows}
+
+
+@pytest.mark.skipif(not os.environ.get("DATABASE_URL"), reason="DATABASE_URL not set")
+def test_builtin_tools_satisfy_the_connection_foreign_key_on_postgres():
+    url = os.environ["DATABASE_URL"]
+    migrate.apply_migrations(url)
+    store = PostgresStore(url)
+    for _ in range(2):
+        ensure_builtin_connections_for_store(store, DEFAULT_ORG_ID)
+        seed_builtin_tools(PostgresToolRegistry(store), DEFAULT_ORG_ID)
+
+    names = {row["name"] for row in PostgresToolRegistry(store).list_write_actions(DEFAULT_ORG_ID)}
+    assert "rebuild_price_cache" in names
 
 
 def test_orders_sync_config_schema_is_valid_and_enforced():
