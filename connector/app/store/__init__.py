@@ -1,6 +1,17 @@
 """Postgres state store package for the Cinipal connector."""
 
-from . import audit, events, hypotheses, investigations, ledger, limits, migrate, proposals, sessions
+from . import (
+    action_history,
+    audit,
+    events,
+    hypotheses,
+    investigations,
+    ledger,
+    limits,
+    migrate,
+    proposals,
+    sessions,
+)
 from .db import DEFAULT_ORG_ID, DEFAULT_ORG_NAME, PostgresStore, create_org, database_url_from_env, get_org
 from .hypotheses import (
     CANDIDATE_COMPONENTS,
@@ -24,6 +35,7 @@ __all__ = [
     "MemoryStore",
     "PostgresStore",
     "SESSION_STATUSES",
+    "action_history",
     "audit",
     "create_org",
     "database_url_from_env",
