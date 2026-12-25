@@ -44,7 +44,6 @@ COPY agent/bin/cinipal-agent agent/bin/cinipal-logs agent/bin/cinipal-metrics ag
 COPY agent/prompt-*.md agent/schema-*.json agent/cursor-cli-config.json /opt/cinipal/
 COPY agent/cursor-cli-config.json /home/agent/.cursor/cli-config.json
 COPY agent/fixtures/ /opt/cinipal/fixtures/
-COPY evals/fixtures/replay-review.jsonl /opt/cinipal/fixtures/replay-review.jsonl
 RUN chmod 755 /usr/local/bin/cinipal-agent /usr/local/bin/cinipal-logs /usr/local/bin/cinipal-metrics /usr/local/bin/cinipal-cursor-validate \
  && chmod 444 /home/agent/.cursor/cli-config.json \
  && chmod -R a+rX,go-w /kb /opt/cinipal
