@@ -78,3 +78,12 @@ Use Way 1 for updates. Way 2 unpacks over old files and does not remove them.
 - `bootstrap failed`: the SSH user needs passwordless sudo.
 - A failed deploy leaves the laptop connector stopped. Run `make up` on the laptop to start it again.
 - `not healthy after 5 min`: look at `docker compose ps` and the connector logs on the VM.
+
+## Container hardening and exceptions
+
+All first-party Cinipal services (`orders-sync`, `standin`, `web`) and per-turn `cinipal-agent` containers run non-root (`USER 1000:1000` or `USER agent`), with all Linux capabilities dropped (`cap_drop: [ALL]`), privilege escalation disabled (`security_opt: ["no-new-privileges:true"]`), and read-only root filesystems (`read_only: true`) with writable named volumes and `/tmp` tmpfs. Run `python3 scripts/hardening_check.py` against a running stack to verify live containers.
+
+Documented exceptions:
+- **`connector`**: mounts `/var/run/docker.sock` to spawn per-turn `cinipal-agent` containers (`docker run`). It still drops all Linux capabilities (`cap_drop: [ALL]`), enables `no-new-privileges:true`, and uses `read_only: true`, but retains root access for the host Docker socket until the runner split is adopted.
+- **`postgres`**: upstream `postgres:16-alpine` starts its entrypoint as root to initialize `/var/lib/postgresql/data` and immediately drops privileges to UID 70 (`postgres`). It drops all capabilities except `CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `SETGID`, `SETUID` and sets `no-new-privileges:true`.
+- **`lgtm`**: upstream `grafana/otel-lgtm` is a bundled multi-process demo image (Grafana, Loki, Prometheus, OTel Collector) that manages its own internal users and writable paths.
