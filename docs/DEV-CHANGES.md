@@ -9,6 +9,18 @@ Section B (git and branches) and item 20 (nightly CI) were left out on request.
 
 ---
 
+## 2026-12-25: setup-checklist demo override
+
+- `SETUP_CHECKLIST_DEFAULT_STATE=closed` closes the new org setup checklist at connector start.
+  The connector compose file uses that value because the demo stack is already wired together;
+  this keeps `make up`, `make demo-ready` and the locked e2e investigations working. Set it to
+  `open` to exercise the onboarding gate. `SETUP_REQUIRED_INTEGRATIONS` is a comma-separated
+  integration list and defaults to `slack,orders-sync`.
+- `scripts/setup_checklist_check.py` is the non-locked live check for the gate and for
+  `GET /healthz?detail=connections`; run it like the other scripts in `CLAUDE.md`.
+
+---
+
 ## 2026-12-25: make targets run the demo profile (M02-06)
 
 - The `Makefile` exports `CINIPAL_DEMO_PROFILE=1` unless it is already set, and `deploy/setup-vm.sh` sets it, so

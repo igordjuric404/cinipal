@@ -56,6 +56,9 @@ services:
       ISSUE_MATCH_THRESHOLD: ${ISSUE_MATCH_THRESHOLD:-0.55}
       # M10-06: bearer key of the internal /skills routes. Empty: the routes are off.
       SKILLS_API_KEY: ${SKILLS_API_KEY:-}
+      # The demo stack is already wired up; closed is forced at start. Set open to enforce onboarding.
+      SETUP_CHECKLIST_DEFAULT_STATE: ${SETUP_CHECKLIST_DEFAULT_STATE:-closed}
+      SETUP_REQUIRED_INTEGRATIONS: ${SETUP_REQUIRED_INTEGRATIONS:-slack,orders-sync}
       # M01-01: Postgres state store.
       DATABASE_URL: ${DATABASE_URL:-postgresql://${POSTGRES_USER:-cinipal}:${POSTGRES_PASSWORD:-cinipal}@postgres:5432/${POSTGRES_DB:-cinipal}}
       # M01-04: DBOS gives a restarted connector the unfinished work of the worker with the same id.

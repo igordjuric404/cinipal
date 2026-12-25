@@ -26,7 +26,7 @@ from connectors.store import PostgresConnectionStore
 from secrets_store.store import secret_repo_for_store
 from tools.registry import registry_for_store, seed_builtin_tools
 
-from . import approval_schedule, kb, legacy_import, metering, retention, retention_schedule, workflow
+from . import approval_schedule, kb, legacy_import, metering, retention, retention_schedule, setup_checklist, workflow
 from .actor import actor_client_from_env
 from .approvals_api import router as approvals_router
 from .eventlog import EventLog
@@ -69,7 +69,7 @@ def require_knowledge_token(request: Request) -> None:
         raise HTTPException(status_code=401, detail="unauthenticated")
 
 
-def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=None):
+def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=None, connection_store=None):
     bot_token = os.environ["SLACK_BOT_TOKEN"]
     app = App(token=bot_token)
     if store is None:
@@ -96,11 +96,21 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
     seed_builtin_tools(tool_registry, org_id)
     policy_store = policy_store_for_store(store)
     seed_default_policies(policy_store, org_id, registry=tool_registry)
+    if connection_store is None and not getattr(store, "is_memory", False):
+        connection_store = PostgresConnectionStore(store.database_url)
+    checklist_default = os.environ.get("SETUP_CHECKLIST_DEFAULT_STATE", "open").strip().lower()
+    if checklist_default == "closed":
+        # The demo stack is pre-wired. Force the gate closed at every connector start so
+        # make up/demo-ready keeps working even after a checklist experiment.
+        setup_checklist.put_state(store, org_id, "closed")
+    else:
+        setup_checklist.ensure_state(store, org_id, checklist_default)
+    setup_checklist.refresh_checklist(store, org_id, connection_store=connection_store)
     flow = Flow(
         app.client, auth["user_id"], auth.get("bot_id", ""), events,
         store=store, org_id=org_id, actor_client=actor_client,
         tool_registry=tool_registry, policy_store=policy_store,
-        secret_store=write_secrets,
+        secret_store=write_secrets, connection_store=connection_store,
     )
     # Feature D2: the judge button in #incidents (connector/app/judge.py).
     # At every end of a judge incident, the fix buttons of its channel stop working; a failed
@@ -184,6 +194,11 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
     def on_setting_pin(ack, body):
         ack()
         flow.start(flow.on_setting_click, body, "pin_summary")
+
+    @app.action("connect_integration")
+    def on_connect_integration(ack, body):
+        ack()
+        flow.start(flow.on_connect_click, body)
 
     # Feature B: the runbook draft. Only these clicks write to the knowledge base.
     @app.action("runbook_approve")
@@ -342,7 +357,7 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
         return {"ok": True, "channelId": cid, "channelType": "incident"}
 
     @api.get("/healthz")
-    def healthz():
+    def healthz(detail: str | None = None):
         connected = handler.client.is_connected()
         body = {
             "ok": connected,
@@ -350,6 +365,20 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
             "bot_user_id": auth["user_id"],
             "team_domain": os.environ.get("SLACK_TEAM_DOMAIN", ""),
         }
+        if detail == "connections":
+            slack_row = {
+                "id": "slack",
+                "name": "slack",
+                "integration": "slack",
+                "status": "healthy" if connected else "unhealthy",
+                "last_health_at": None,
+                "detail": "socket mode connected" if connected else "socket mode disconnected",
+            }
+            counts, connections = setup_checklist.connection_health_view(
+                store, org_id, connection_store=connection_store, extra_rows=(slack_row,)
+            )
+            body["connections"] = counts
+            body["connection_details"] = connections
         return JSONResponse(body, status_code=200 if connected else 503)
 
     @api.get("/readyz")

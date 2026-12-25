@@ -8,7 +8,7 @@ Only one connector may be connected to Slack at a time (hard rule 6). Stop any c
 
 ## What it does
 
-1. `channel_created` with a name that starts with `INCIDENT_CHANNEL_PREFIX`: join, post "I am on it" (`cinipal_ack`).
+1. `channel_created` with a name that starts with `INCIDENT_CHANNEL_PREFIX`: while the org setup checklist is open, post the checklist instead. Otherwise join and post "I am on it" (`cinipal_ack`).
 2. Read the channel history every 2 s, up to 20 s, for the incident tool's first message. Its text is the alert context.
 3. Run the agent turn `investigate` with `docker run` (spec 4.4). One status message (`cinipal_status`) shows the tool the agent runs now.
 4. Post the root cause (`cinipal_root_cause`).
@@ -25,7 +25,7 @@ Channels named `inc-preflight-...` get a one-button message instead (preflight s
 
 | Endpoint | Effect |
 |---|---|
-| `GET /healthz` | `{ok, socket_mode, bot_user_id, team_domain}`. 503 while Socket Mode is not connected. |
+| `GET /healthz` | `{ok, socket_mode, bot_user_id, team_domain}`. 503 while Socket Mode is not connected. `GET /healthz?detail=connections` adds per-integration connected/needs-attention counts and redacted connection details. |
 | `GET /events?channel=<id>` | Event log of one incident. Without `channel`: all events. |
 | `POST /test/slack-action` | Only with `E2E_TEST_HOOKS=1`. Body: a `block_actions` payload. The event `fix_approved` then has `click_source: "test-hook"`. |
 | `POST /skills` | Create a skill. Body: the bytes of a `SKILL.md`. Any upload file name is ignored. |

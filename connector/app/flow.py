@@ -43,7 +43,7 @@ from tools.registry import (
 
 from . import (
     access, actions, agent, approvals, audit, budget, calls, caps, causal, instructions, kb, limits, metering,
-    parallel_tests, postmortem, retention, scratchpad, verify,
+    parallel_tests, postmortem, retention, scratchpad, setup_checklist, verify,
 )
 from . import agent as agent_mod
 from . import messages as M
@@ -134,6 +134,7 @@ class Flow:
         connection_store=None,
         sleep: Callable[[float], None] = time.sleep,
         secret_store: SecretStore | None = None,
+        setup_required_integrations=None,
     ):
         self.client = client
         self.bot_user_id = bot_user_id
@@ -151,6 +152,7 @@ class Flow:
         self.secret_store = secret_store
         self.tool_registry = tool_registry or registry_for_store(self.store)
         self.tool_overrides = overrides_for_store(self.store)
+        self.setup_required_integrations = setup_required_integrations
         if tool_registry is None:
             ensure_builtin_connections_for_store(self.store, org_id, secret_store=self.secret_store)
             seed_builtin_tools(self.tool_registry, org_id)
@@ -680,6 +682,55 @@ class Flow:
         )
         respond(text=msg, response_type="ephemeral")
 
+    def setup_gate_decision(self) -> dict:
+        """Current setup-gate decision. No row means the legacy/demo path is not gated."""
+        return setup_checklist.refresh_checklist(
+            self.store,
+            self.org_id,
+            connection_store=self.connection_store,
+            required=self.setup_required_integrations,
+            create=False,
+        )
+
+    def _setup_gate_open(
+        self, cid: str, *, thread_ts: str | None = None, user: str | None = None, ts: str | None = None
+    ) -> bool:
+        decision = self.setup_gate_decision()
+        if not decision.get("open"):
+            return False
+        missing = [row.get("integration") for row in decision.get("missing") or []]
+        data = {"reason": "setup_checklist_open", "missing_integrations": missing}
+        if thread_ts:
+            data["thread_ts"] = thread_ts
+        if ts:
+            data["ts"] = ts
+        if user:
+            data["user"] = user
+        self.events.add(cid, "investigation_refused", data)
+        try:
+            if thread_ts:
+                self.reply(cid, thread_ts, M.setup_checklist_message(decision))
+            else:
+                self.join(cid)
+                self.post(cid, M.setup_checklist_message(decision))
+        except Exception as e:
+            print(f"could not post the setup checklist: {M.redact(e)}", flush=True)
+        return True
+
+    def on_connect_click(self, body: dict) -> None:
+        """Point the clicker at the web integrations connection flow."""
+        user = (body.get("user") or {}).get("id") or ""
+        channel = (body.get("channel") or {}).get("id") or (body.get("container") or {}).get("channel_id") or ""
+        action = (body.get("actions") or [{}])[0]
+        integration = str(action.get("value") or "this integration")
+        if channel and user:
+            self.ephemeral(
+                channel,
+                user,
+                f"Connection setup for {integration} is not available in Slack yet. "
+                f"Open the integrations page to connect it: {M.INTEGRATIONS_URL}",
+            )
+
     def _respond_tool_list(self, command: dict, respond) -> None:
         """REQ-SLK-017: only the write tools that are switched on for the org."""
         if self.actor_client is not None:
@@ -1168,6 +1219,8 @@ class Flow:
             return True
 
     def _start_channel_investigation(self, cid: str, name: str, *, already_joined: bool = False) -> None:
+        if not name.startswith(PREFIX + "preflight-") and self._setup_gate_open(cid):
+            return
         target = self.run_preflight if name.startswith(PREFIX + "preflight-") else self.run_incident
         if already_joined:
             self.start(target, cid, name, True)
@@ -3284,6 +3337,10 @@ class Flow:
             with self.lock:
                 self.asked.add((cid, ts))
             self.events.add(cid, "ask_outside", {"ts": ts, "user": user, "source": source, "channel_name": name})
+            return
+        if self._setup_gate_open(cid, thread_ts=thread_ts, user=user, ts=ts):
+            with self.lock:
+                self.asked.add((cid, ts))
             return
 
         thread_inv = (

@@ -287,3 +287,27 @@ def test_root_cause_message_has_a_reinvestigate_button_for_an_investigation():
 
 def test_reinvestigate_ended_text():
     assert reinvestigate.ENDED_TEXT == "This incident has ended."
+
+
+def test_setup_checklist_blocks_stay_within_slack_limits_and_offer_connect():
+    decision = {
+        "indexing_complete": False,
+        "integrations": {
+            "slack": {"integration": "slack", "status": "not_connected", "label": "Not connected", "required": True, "connections": 0},
+            "orders-sync": {"integration": "orders-sync", "status": "not_connected", "label": "Not connected", "required": True, "connections": 1},
+        },
+    }
+    text, blocks = M.setup_checklist_message(decision)
+    assert "Setup is not complete" in text
+    assert len(blocks) <= 50
+    for block in blocks:
+        if block.get("type") == "section":
+            assert len(block["text"]["text"]) <= 3000
+    accessories = [
+        block.get("accessory") for block in blocks
+        if (block.get("accessory") or {}).get("action_id") == "connect_integration"
+    ]
+    assert len(accessories) == 2
+    assert {item["value"] for item in accessories} == {"slack", "orders-sync"}
+    assert len(accessories[0]["text"]["text"]) <= 75
+    assert accessories[0]["url"].endswith("/integrations")

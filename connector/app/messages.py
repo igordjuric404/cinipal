@@ -23,6 +23,9 @@ MAX_MESSAGE_BLOCKS = 50
 # no buttons: a person must decide.
 FIX_ACTIONS = demo_fix_action_view()
 PARAM_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")  # whole value only: use fullmatch
+CONNECT_ACTION = "connect_integration"
+CONTROL_PUBLIC_URL = (os.environ.get("CINIPAL_PUBLIC_URL") or "http://localhost:3100").rstrip("/")
+INTEGRATIONS_URL = f"{CONTROL_PUBLIC_URL}/integrations"
 
 # The link to the provisioned Grafana dashboard (demo/grafana/dashboards/) in the root cause message.
 GRAFANA_PUBLIC_URL = (os.environ.get("GRAFANA_PUBLIC_URL") or "http://localhost:3000").rstrip("/")
@@ -1055,3 +1058,52 @@ def progress_from_line(obj: dict) -> str | None:
     except (AttributeError, TypeError):
         return None
     return None
+
+
+def setup_checklist_message(decision: dict) -> tuple[str, list]:
+    """The onboarding gate message: one row per integration and Connect for each missing one."""
+    integrations = decision.get("integrations") or {}
+    rows = sorted(integrations.values(), key=lambda row: (not row.get("required"), row.get("integration") or ""))
+    missing = [row for row in rows if row.get("required") and row.get("status") != "connected"]
+    text = "Setup is not complete; investigations are paused."
+    lines = [
+        ":construction: *Finish Cinipal setup*",
+        "Investigations do not start while this checklist is open.",
+    ]
+    blocks = [_section("cinipal_setup_checklist", "\n".join(lines))]
+    shown = rows[:40]  # Slack accepts at most 50 blocks; the intro, footer and dividers need room.
+    for row in shown:
+        key = str(row.get("integration") or "unknown")
+        label = str(row.get("label") or row.get("status") or "Not connected")
+        count = row.get("connections") or 0
+        count_text = f" ({count} connection{'s' if count != 1 else ''})" if count else ""
+        row_text = f"*{_esc(key)}*{_esc(count_text)} — {_esc(label)}"
+        detail = redact(str(row.get("detail") or "")).strip()
+        if detail:
+            row_text += f"\n`{_esc(_cut(detail, 180))}`"
+        block = {
+            "type": "section",
+            "block_id": f"setup_{re.sub(r'[^A-Za-z0-9_-]', '_', key)[:80]}",
+            "text": {"type": "mrkdwn", "text": _cut(row_text, 500)},
+        }
+        if row.get("required") and row.get("status") != "connected":
+            block["accessory"] = {
+                "type": "button",
+                "action_id": CONNECT_ACTION,
+                "text": {"type": "plain_text", "text": "Connect"},
+                "value": key[:1800],
+                "url": INTEGRATIONS_URL,
+            }
+        blocks.append(block)
+    if len(rows) > len(shown):
+        blocks.append(_section("cinipal_setup_more", f"…and {len(rows) - len(shown)} more integrations."))
+    if not decision.get("indexing_complete"):
+        blocks.append(_section(
+            "cinipal_setup_indexing", ":hourglass_flowing_sand: Waiting for the knowledge index to finish."
+        ))
+    elif missing:
+        blocks.append(_section("cinipal_setup_indexing_done", "Knowledge indexing is complete."))
+    fallback_items = ", ".join(f"{row.get('integration')}: {row.get('status')}" for row in missing[:5])
+    if fallback_items:
+        text += " Missing: " + fallback_items
+    return text, blocks[:50]
