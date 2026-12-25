@@ -46,11 +46,11 @@ then run `make plan`. Tickets that wait on an open decision are not listed as re
 
 ## Board
 
-**167 live tickets in 18 epics** (10 dropped). Requirements done: 0 of 632. todo: 167 · in-progress: 0 · review: 0 · blocked: 0 · needs-attention: 0 · done: 0 · dropped: 10
+**167 live tickets in 18 epics** (10 dropped). Requirements done: 3 of 632. todo: 166 · in-progress: 0 · review: 0 · blocked: 0 · needs-attention: 0 · done: 1 · dropped: 10
 
 | Epic | Title | Phase | Status | Tickets | todo | in progress | review | blocked | attention | done |
 |---|---|---|---|---|---|---|---|---|---|---|
-| [M01](tickets/M01-state-store/EPIC.md) | State store and durable runs | 1 | todo | 6 | 6 | 0 | 0 | 0 | 0 | 0 |
+| [M01](tickets/M01-state-store/EPIC.md) | State store and durable runs | 1 | todo | 6 | 5 | 0 | 0 | 0 | 0 | 1 |
 | [M02](tickets/M02-tool-layer/EPIC.md) | Tool layer and connector framework | 1 | todo | 15 | 14 | 0 | 0 | 0 | 0 | 0 |
 | [M03](tickets/M03-policy-engine/EPIC.md) | Policy engine and approval lifecycle | 1 | todo | 15 | 15 | 0 | 0 | 0 | 0 | 0 |
 | [M04](tickets/M04-web-app/EPIC.md) | Web app shell, sign-in, roles | 1 | todo | 15 | 14 | 0 | 0 | 0 | 0 | 0 |
@@ -79,12 +79,21 @@ See "Needs your attention" above and [DECISIONS.md](DECISIONS.md).
 
 - none
 
-### Ready to start (8: todo, every dependency done)
+### Ready to start (17: todo, every dependency done)
 
-- [M01-01](tickets/M01-state-store/M01-01-postgres-state-store.md) P0 Postgres state store with org-scoped schema and step ledger
+- [M01-02](tickets/M01-state-store/M01-02-durable-workflow-steps.md) P0 Durable investigation workflow and step records
+- [M02-01](tickets/M02-tool-layer/M02-01-tool-registry-permissions.md) P0 Tool registry and permission model
+- [M02-02](tickets/M02-tool-layer/M02-02-secret-store.md) P0 Encrypted secret store
+- [M04-01](tickets/M04-web-app/M04-01-web-shell-browser-sign-in.md) P0 Web app shell and browser sign-in (OIDC PKCE, secure cookies, CSRF)
 - [M06-01](tickets/M06-audit-redaction/M06-01-audit-event-model.md) P0 Audit event model and append-only store
+- [M10-01](tickets/M10-knowledge/M10-01-knowledge-store-versions-tiers.md) P0 Knowledge store with document versions and durable agent state
 - [M13-08](tickets/M13-evals-models/M13-08-codex-verify-backend.md) P0 Agent backend layer and Codex backend for verification only (enforced)
+- [M02-11](tickets/M02-tool-layer/M02-11-investigation-budgets.md) P1 Investigation budgets and usage limits
+- [M07-01](tickets/M07-investigation-core/M07-01-hypothesis-ledger.md) P1 Hypothesis ledger: candidates, status, ruled-out evidence
+- [M10-12](tickets/M10-knowledge/M10-12-link-investigations-to-issues.md) P1 Link investigations to Issues
+- [M10-13](tickets/M10-knowledge/M10-13-feedback-capture-thumbs.md) P1 Thumbs feedback capture on investigations
 - [M11-01](tickets/M11-surfaces/M11-01-rest-base-envelope.md) P1 REST base path, error envelope and Retry-After
+- [M12-03](tickets/M12-metering-analytics/M12-03-usage-ledger-cost.md) P1 Usage ledger and per-turn token and cost capture
 - [M15-02](tickets/M15-workers-tasks/M15-02-owner-and-admin-checks.md) P1 Session owner and admin checks
 - [M15-03](tickets/M15-workers-tasks/M15-03-posting-controls.md) P1 Incident posting controls - proactive switch, pinned summary, mentions always answered
 - [M17-04](tickets/M17-gateway-hardening/M17-04-container-hardening.md) P1 Container hardening - non-root, no escalation, dropped capabilities
@@ -94,7 +103,7 @@ See "Needs your attention" above and [DECISIONS.md](DECISIONS.md).
 
 | Ticket | Title | Prio | Size | Status | Depends on | Reqs |
 |---|---|---|---|---|---|---|
-| [M01-01](tickets/M01-state-store/M01-01-postgres-state-store.md) | Postgres state store with org-scoped schema and step ledger | P0 | M | todo | — | 3 |
+| [M01-01](tickets/M01-state-store/M01-01-postgres-state-store.md) | Postgres state store with org-scoped schema and step ledger | P0 | M | done | — | 3 |
 | [M01-02](tickets/M01-state-store/M01-02-durable-workflow-steps.md) | Durable investigation workflow and step records | P0 | M | todo | M01-01 | 2 |
 | [M01-03](tickets/M01-state-store/M01-03-per-call-retry-timeout.md) | Per-call retry and timeout for model and tool calls | P0 | S | todo | M01-02 | 1 |
 | [M01-04](tickets/M01-state-store/M01-04-durable-background-tasks.md) | Durable background tasks across restarts | P0 | M | todo | M01-01, M01-02, M01-06 | 1 |
@@ -378,3 +387,4 @@ Newest last. One line per change: date, who, what. Never delete lines.
 | 2026-12-15 | Claude | Slack tokens checked (both bots ok in cinipal.slack.com, all scopes granted, Socket Mode ok). Codex CLI reinstalled (0.177.4, ChatGPT login); one smoke call ok. D23 Codex verification-only, hook + tests added; ticket M13-08 added. `.env` backend set to codex until the Cursor key exists. |
 | 2026-12-15 | Claude | D24: Codex model pinned to `gpt-6-luna` (smoke call ok); hook blocks any Codex run without it. |
 | 2026-12-25 | Devin | Aligned `PLAN.md` §4 with decisions D5 (`make lock`) and D6 (build-agent commits); recorded owner sign-off on D19 (credentials). |
+| 2026-12-25 | Devin | Completed M01-01: added Postgres 16 compose service, org-scoped SQL migration + runner, `connector/app/store/` repositories, DB-backed EventLog/Flow restore, unit tests, and `scripts/state_check.py` (real Postgres check passed). |

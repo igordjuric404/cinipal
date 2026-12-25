@@ -1,0 +1,24 @@
+# Included by the root docker-compose.yml (project name cinipal).
+# Postgres 16 state store, bound to 127.0.0.1 only.
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-cinipal}
+      POSTGRES_USER: ${POSTGRES_USER:-cinipal}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-cinipal}
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - cinipal-pg:/var/lib/postgresql/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-cinipal} -d ${POSTGRES_DB:-cinipal}"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+      start_period: 10s
+
+volumes:
+  cinipal-pg:
+    name: cinipal-pg

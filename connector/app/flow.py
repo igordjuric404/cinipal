@@ -24,6 +24,12 @@ from . import messages as M
 from .agent import TIMEOUT, container_name, run_turn
 from .eventlog import EventLog
 from .runbook import Runbooks
+from .store import DEFAULT_ORG_ID, InvalidSessionTransitionError
+from .store import events as store_events
+from .store import investigations as store_investigations
+from .store import ledger as store_ledger
+from .store import proposals as store_proposals
+from .store import sessions as store_sessions
 
 PREFIX = os.environ.get("INCIDENT_CHANNEL_PREFIX", "inc-")
 ORDERS_SYNC_URL = os.environ.get("ORDERS_SYNC_URL", "http://orders-sync:8080")
@@ -43,15 +49,27 @@ def now_iso() -> str:
 
 
 class Flow:
-    def __init__(self, client: WebClient, bot_user_id: str, bot_id: str, events: EventLog):
+    def __init__(
+        self,
+        client: WebClient,
+        bot_user_id: str,
+        bot_id: str,
+        events: EventLog,
+        store=None,
+        org_id: str = DEFAULT_ORG_ID,
+    ):
         self.client = client
         self.bot_user_id = bot_user_id
         self.bot_id = bot_id
         self.events = events
+        self.store = store if store is not None else events.store
+        self.org_id = org_id
         self.lock = threading.Lock()
         self.seen_channels: set[str] = set()
+        self.investigations: dict[tuple[str, str], str] = {}  # (channel id, thread_ts) -> investigation id
+        self.session_rows: dict[str, str] = {}  # investigation id -> sessions.id
         self.sessions: dict[str, str] = {}  # channel id -> agent session id
-        self.proposals: dict[str, dict] = {}  # proposal id -> {state, channel, ts, fix}
+        self.proposals: dict[str, dict] = {}  # proposal id -> {state, channel, ts, fix, plan, investigation_id}
         self.queues: dict[str, ThreadPoolExecutor] = {}  # channel id -> its turn queue (one worker)
         self.turn_numbers: dict[str, int] = {}  # channel id -> number of the last agent container
         self.names: dict[str, str] = {}  # channel id -> channel name
@@ -65,16 +83,86 @@ class Flow:
         self.restore()
         self.runbooks = Runbooks(self)  # feature B: the runbook draft after "Recovered"
 
+    def _proposal_entry(self, row: dict) -> dict:
+        fix = {
+            "action": row["action"],
+            "target": row["target"],
+            "params": row["params"],
+            "reason": row["reason"],
+        }
+        return {
+            "state": row["state"],
+            "channel": row["slack_channel_id"],
+            "ts": row["slack_ts"],
+            "fix": fix,
+            "plan": M.fix_plan(fix),
+            "investigation_id": row["investigation_id"],
+        }
+
+    def ensure_investigation(self, cid: str, thread_ts: str = "", owner_id: str | None = None) -> str:
+        key = (cid, thread_ts)
+        with self.lock:
+            existing = self.investigations.get(key)
+        if existing:
+            return existing
+        inv = store_investigations.get_or_create_by_slack_thread(
+            self.store, self.org_id, cid, thread_ts, owner_id=owner_id
+        )
+        with self.lock:
+            self.investigations[key] = inv["id"]
+        return inv["id"]
+
+    def _transition_session(self, inv_id: str, next_status: str) -> None:
+        with self.lock:
+            sid = self.session_rows.get(inv_id)
+        if not sid:
+            latest = store_sessions.get_latest_session(self.store, self.org_id, inv_id)
+            if not latest:
+                return
+            sid = latest["id"]
+            with self.lock:
+                self.session_rows[inv_id] = sid
+        try:
+            store_sessions.transition_session(self.store, self.org_id, sid, next_status)
+        except (InvalidSessionTransitionError, KeyError) as e:
+            print(f"session transition skipped ({inv_id} -> {next_status}): {e}", flush=True)
+
     def restore(self) -> None:
-        """After a restart: the session of each channel (last `agent_started`) and the mentions
-        already handled, from the event log."""
-        for ev in self.events.get():
+        """After a restart: restore investigations, sessions, proposals and handled mentions from Postgres."""
+        inv_to_slack: dict[str, tuple[str, str]] = {}
+        for inv in store_investigations.list_investigations(self.store, self.org_id):
+            cid = inv.get("slack_channel_id")
+            tts = inv.get("thread_ts")
+            if cid is not None and tts is not None:
+                self.investigations[(cid, tts)] = inv["id"]
+                inv_to_slack[inv["id"]] = (cid, tts)
+
+        for sess in store_sessions.list_sessions(self.store, self.org_id):
+            inv_id = sess["investigation_id"]
+            if inv_id not in self.session_rows:
+                self.session_rows[inv_id] = sess["id"]
+            agent_sid = sess.get("agent_session_id")
+            slack_key = inv_to_slack.get(inv_id)
+            if agent_sid and slack_key:
+                cid, tts = slack_key
+                if tts == "" or cid not in self.sessions:
+                    self.sessions[cid] = agent_sid
+
+        for prop in store_proposals.list_proposals(self.store, self.org_id):
+            self.proposals[prop["id"]] = self._proposal_entry(prop)
+
+        for ev in store_events.list_events(self.store, self.org_id):
             cid, data = ev.get("incident_id") or "", ev.get("data") or {}
-            if ev.get("type") == "agent_started" and data.get("session_id"):
+            if ev.get("type") == "agent_started" and data.get("session_id") and cid not in self.sessions:
                 self.sessions[cid] = data["session_id"]
             elif ev.get("type") in ("ask_received", "ask_outside") and data.get("ts"):
                 self.asked.add((cid, data["ts"]))
-        print(f"restored from the event log: {len(self.sessions)} sessions, {len(self.asked)} mentions", flush=True)
+
+        print(
+            f"restored from Postgres: {len(self.sessions)} sessions, "
+            f"{len(self.proposals)} proposals, {len(self.asked)} mentions",
+            flush=True,
+        )
 
     # ---------- helpers ----------
 
@@ -186,19 +274,33 @@ class Flow:
         return ""
 
     def run_incident(self, cid: str, name: str) -> None:
+        inv_id = self.ensure_investigation(cid, "")
+        volume_name = f"cinipal-agent-state-{cid}"
+        store_investigations.assign_sandbox(self.store, self.org_id, inv_id, volume_name)
+        store_ledger.append_ledger_entry(
+            self.store, self.org_id, inv_id, "sandbox", {"volume_name": volume_name}
+        )
         try:
             self.join(cid)
             self.post(cid, M.ack_message())
             alert_text = self.wait_for_alert(cid) or f"(no alert message found in {ALERT_WAIT_SECONDS} s) channel {name}"
+            store_ledger.append_ledger_entry(
+                self.store, self.org_id, inv_id, "message", {"role": "alert", "text": alert_text}
+            )
             status_ts = self.post(cid, M.status_message("Starting the investigation..."))
         except Exception as e:
             self.fail(cid, "I could not start on this incident.", str(e))
             return
 
+        sess = store_sessions.create_session(self.store, self.org_id, inv_id, status="running")
+        with self.lock:
+            self.session_rows[inv_id] = sess["id"]
+
         result = self.agent_turn(cid, "investigate", status_ts, {
             "incident_id": cid, "channel_name": name, "alert_text": alert_text, "started_at": now_iso(),
-        })
+        }, investigation_id=inv_id)
         if result is None:
+            self._transition_session(inv_id, "failed")
             hook = self.on_investigate_failed
             if hook:
                 try:
@@ -206,12 +308,22 @@ class Flow:
                 except Exception as e:
                     print(f"the investigate-failed callback failed: {M.redact(e)}", flush=True)
             return
+        self._transition_session(inv_id, "idle")
         body = result.get("result") or {}
         try:
+            store_ledger.append_ledger_entry(
+                self.store, self.org_id, inv_id, "analysis", {"turn": "investigate", "result": body}
+            )
+            store_ledger.add_evidence(
+                self.store, self.org_id, inv_id, source="investigate", result=body
+            )
             # Feature B: "Seen before" is counted by plain code from the KB notes of the cited runbook.
             seen = kb.seen_before((body.get("seen_before") or {}).get("source"))
             rc_ts = self.post(cid, M.root_cause_message(body, seen))
-            self.events.add(cid, "root_cause_posted", {"message_ts": rc_ts, "result": body, "seen_before": seen})
+            self.events.add(
+                cid, "root_cause_posted", {"message_ts": rc_ts, "result": body, "seen_before": seen},
+                investigation_id=inv_id,
+            )
             fix = body.get("fix") or {"action": "none", "target": "?", "reason": "no fix in the result"}
             proposal_id = "prop-" + uuid.uuid4().hex[:12]
             with self.lock:
@@ -221,22 +333,46 @@ class Flow:
             if plan["runnable"]:
                 with self.lock:
                     late = None if ended else self.ended_channels.get(cid)  # ended while posting
-                    self.proposals[proposal_id] = {"state": "ended" if ended or late else "pending", "channel": cid,
-                                                   "ts": ts, "fix": fix, "plan": plan}
+                    prop_state = "ended" if ended or late else "pending"
+                    self.proposals[proposal_id] = {
+                        "state": prop_state, "channel": cid, "ts": ts, "fix": fix, "plan": plan,
+                        "investigation_id": inv_id,
+                    }
+                store_proposals.create_proposal(
+                    self.store,
+                    self.org_id,
+                    proposal_id=proposal_id,
+                    investigation_id=inv_id,
+                    slack_channel_id=cid,
+                    slack_ts=ts,
+                    action=str(fix.get("action") or ""),
+                    target=str(plan["service"] or fix.get("target") or ""),
+                    params=plan["params"],
+                    reason=str(fix.get("reason") or ""),
+                    state=prop_state,
+                )
                 if late:
                     self.update_quiet(cid, ts, M.fix_proposal_message(fix, proposal_id, f"*{late}*"))
             if ended or (plan["runnable"] and late):
-                self.events.add(cid, "proposal_after_end", {"proposal_id": proposal_id})
+                self.events.add(cid, "proposal_after_end", {"proposal_id": proposal_id}, investigation_id=inv_id)
             self.events.add(cid, "fix_proposed", {
                 "proposal_id": proposal_id, "action": fix.get("action"),
                 "target": plan["service"] or fix.get("target"), "params": plan["params"],
                 "allowed": plan["runnable"], "message_ts": ts,
-            })
+            }, investigation_id=inv_id)
             self.update(cid, status_ts, M.status_message("Investigation done. The root cause and the fix proposal are below."))
         except Exception as e:
             self.fail(cid, "I could not post the result.", str(e))
 
-    def agent_turn(self, cid: str, turn: str, status_ts: str, input_obj: dict, name: str | None = None) -> dict | None:
+    def agent_turn(
+        self,
+        cid: str,
+        turn: str,
+        status_ts: str,
+        input_obj: dict,
+        name: str | None = None,
+        investigation_id: str | None = None,
+    ) -> dict | None:
         """Run one turn (through the channel queue), show progress in the status message.
         Returns the cinipal_result, or None after it posted an error.
 
@@ -250,11 +386,16 @@ class Flow:
                 return
             state["logged"] = session_id
             self.sessions[cid] = session_id
+            if investigation_id:
+                with self.lock:
+                    row_id = self.session_rows.get(investigation_id)
+                if row_id:
+                    store_sessions.set_agent_session_id(self.store, self.org_id, row_id, session_id)
             auth = "api_key" if key_source in ("ANTHROPIC_API_KEY", "apiKeyHelper") else "subscription"
             self.events.add(cid, "agent_started", {
                 "session_id": session_id, "container": container,
                 "host": socket.gethostname(), "auth": auth, "api_key_source": key_source,
-            })
+            }, investigation_id=investigation_id)
 
         def on_line(obj: dict, container: str) -> None:
             if obj.get("type") == "system" and obj.get("subtype") == "init" and obj.get("session_id"):
@@ -288,6 +429,7 @@ class Flow:
             stale = [(pid, p) for pid, p in self.proposals.items() if p["channel"] == cid and p["state"] == "pending"]
             for _, p in stale:
                 p["state"] = "ended"
+        store_proposals.end_pending_for_channel(self.store, self.org_id, cid)
         for pid, p in stale:
             self.update_quiet(cid, p["ts"], M.fix_proposal_message(p["fix"], pid, f"*{text}*"))
         self.events.add(cid, "proposals_ended", {"reset": reset, "pending_proposals": len(stale)})
@@ -307,6 +449,14 @@ class Flow:
         proposal_id = action.get("value", "")
         user_id = (body.get("user") or {}).get("id", "")
         source = body.get("_cinipal_click_source", "slack")
+        with self.lock:
+            p = self.proposals.get(proposal_id)
+        if p is None and proposal_id:
+            row = store_proposals.get_proposal(self.store, self.org_id, proposal_id)
+            if row is not None:
+                p = self._proposal_entry(row)
+                with self.lock:
+                    self.proposals[proposal_id] = p
         with self.lock:
             p = self.proposals.get(proposal_id)
             ended = self._ended_text(p) if p else None
@@ -331,6 +481,13 @@ class Flow:
                 p["state"] = "approved" if approve else "denied"
         if ended:
             return self.ended_click(p, proposal_id, user_id, approve, source, ended)
+        store_proposals.update_proposal_state(
+            self.store,
+            self.org_id,
+            proposal_id,
+            "approved" if approve else "denied",
+            decided_by=user_id,
+        )
         cid, ts, fix = p["channel"], p["ts"], p["fix"]
         word = "Approved" if approve else "Denied"
         decision = f"*{word} by <@{user_id}>*" + ("" if approve else ". No fix will run.")
@@ -389,22 +546,31 @@ class Flow:
             return
         with self.lock:
             p["state"] = "executed"
+        store_proposals.update_proposal_state(self.store, self.org_id, proposal_id, "executed")
+
+        inv_id = p.get("investigation_id") or self.investigations.get((cid, ""))
+        if inv_id:
+            self._transition_session(inv_id, "follow_up_running")
 
         # Spec 4.3.1: agent_resumed once, at the start of the verify turn.
         session_id = self.sessions.get(cid, "")
         verify_name = self.next_container(cid, "verify")
         self.events.add(cid, "agent_resumed", {
             "session_id": session_id, "container": verify_name, "host": socket.gethostname(),
-        })
+        }, investigation_id=inv_id)
         res = self.agent_turn(cid, "verify", status_ts, {
             "incident_id": cid, "session_id": session_id,
             "fix": {"action": plan["action"], "params": plan["params"], "target": plan["service"],
                     "executed_at": executed_at, "approved_by": user_id},
-        }, name=verify_name)
+        }, name=verify_name, investigation_id=inv_id)
         if res is None:
+            if inv_id:
+                self._transition_session(inv_id, "failed")
             # The turn ended with an error (already logged). Still log the end once.
-            self.events.add(cid, "agent_finished", {"session_id": session_id, "ok": False})
+            self.events.add(cid, "agent_finished", {"session_id": session_id, "ok": False}, investigation_id=inv_id)
             return
+        if inv_id:
+            self._transition_session(inv_id, "idle")
         body = res.get("result") or {}
         try:
             rec_ts = self.post(cid, M.recovery_message(body))
@@ -489,9 +655,18 @@ class Flow:
             return
         with self.lock:
             self.asked.add((cid, ts))
+        thread_inv_id = self.ensure_investigation(cid, thread_ts, owner_id=user)
+        store_ledger.append_ledger_entry(
+            self.store,
+            self.org_id,
+            thread_inv_id,
+            "message",
+            {"role": "user", "user": user, "ts": ts, "thread_ts": thread_ts, "text": question},
+        )
         # Logged after the reply: restore() reads it as "handled".
         self.events.add(cid, "ask_received", {"ts": ts, "thread_ts": thread_ts, "user": user, "source": source,
-                                              "question": question, "reply_ts": reply_ts})
+                                              "question": question, "reply_ts": reply_ts},
+                        investigation_id=thread_inv_id)
         self.start(self.answer_question, cid, ts, reply_ts, question, user, time.time())
 
     def answer_question(self, cid: str, ts: str, reply_ts: str, question: str, user: str, t0: float) -> None:

@@ -1,0 +1,212 @@
+"""Repository functions and status transition rules for investigation sessions."""
+
+import uuid
+
+from .db import now_utc
+
+SESSION_STATUSES: tuple[str, ...] = (
+    "running",
+    "idle",
+    "follow_up_running",
+    "failed",
+    "cancelled",
+)
+
+ALLOWED_TRANSITIONS: dict[str, frozenset[str]] = {
+    "running": frozenset({"idle", "failed", "cancelled"}),
+    "idle": frozenset({"follow_up_running", "running", "cancelled"}),
+    "follow_up_running": frozenset({"idle", "failed", "cancelled"}),
+    "failed": frozenset(),
+    "cancelled": frozenset(),
+}
+
+
+class InvalidSessionTransitionError(ValueError):
+    """Raised when a session status transition is not allowed."""
+
+
+def validate_status(status: str) -> None:
+    if status not in ALLOWED_TRANSITIONS:
+        raise InvalidSessionTransitionError(f"unknown session status: {status!r}")
+
+
+def validate_transition(current_status: str, next_status: str) -> None:
+    validate_status(current_status)
+    validate_status(next_status)
+    if next_status not in ALLOWED_TRANSITIONS[current_status]:
+        raise InvalidSessionTransitionError(
+            f"invalid session transition: {current_status!r} -> {next_status!r}"
+        )
+
+
+def _norm_session(row: dict) -> dict:
+    return {
+        "id": str(row["id"]),
+        "org_id": str(row["org_id"]),
+        "investigation_id": str(row["investigation_id"]),
+        "agent_session_id": row["agent_session_id"],
+        "status": row["status"],
+        "updated_at": row["updated_at"],
+    }
+
+
+def create_session(
+    store,
+    org_id: str,
+    investigation_id: str,
+    *,
+    agent_session_id: str = "",
+    status: str = "running",
+) -> dict:
+    validate_status(status)
+    sid = str(uuid.uuid4())
+    if store.is_memory:
+        with store.db.lock:
+            row = {
+                "id": sid,
+                "org_id": org_id,
+                "investigation_id": investigation_id,
+                "agent_session_id": agent_session_id,
+                "status": status,
+                "updated_at": now_utc(),
+            }
+            store.db.sessions[sid] = row
+            return dict(row)
+    with store.connection() as conn:
+        row = conn.execute(
+            """
+            INSERT INTO sessions (id, org_id, investigation_id, agent_session_id, status)
+            VALUES (%s, %s, %s, %s, %s)
+            RETURNING id, org_id, investigation_id, agent_session_id, status, updated_at
+            """,
+            (sid, org_id, investigation_id, agent_session_id, status),
+        ).fetchone()
+    return _norm_session(row)
+
+
+def get_session(store, org_id: str, session_id: str) -> dict | None:
+    if store.is_memory:
+        with store.db.lock:
+            row = store.db.sessions.get(session_id)
+            if not row or row["org_id"] != org_id:
+                return None
+            return dict(row)
+    with store.connection() as conn:
+        row = conn.execute(
+            """
+            SELECT id, org_id, investigation_id, agent_session_id, status, updated_at
+            FROM sessions
+            WHERE org_id = %s AND id = %s
+            """,
+            (org_id, session_id),
+        ).fetchone()
+    return _norm_session(row) if row else None
+
+
+def get_latest_session(store, org_id: str, investigation_id: str) -> dict | None:
+    if store.is_memory:
+        with store.db.lock:
+            matches = [
+                dict(r)
+                for r in store.db.sessions.values()
+                if r["org_id"] == org_id and r["investigation_id"] == investigation_id
+            ]
+            if not matches:
+                return None
+            matches.sort(key=lambda r: r["updated_at"], reverse=True)
+            return matches[0]
+    with store.connection() as conn:
+        row = conn.execute(
+            """
+            SELECT id, org_id, investigation_id, agent_session_id, status, updated_at
+            FROM sessions
+            WHERE org_id = %s AND investigation_id = %s
+            ORDER BY updated_at DESC
+            LIMIT 1
+            """,
+            (org_id, investigation_id),
+        ).fetchone()
+    return _norm_session(row) if row else None
+
+
+def list_sessions(store, org_id: str, *, investigation_id: str | None = None) -> list[dict]:
+    if store.is_memory:
+        with store.db.lock:
+            rows = [
+                dict(r)
+                for r in store.db.sessions.values()
+                if r["org_id"] == org_id
+                and (investigation_id is None or r["investigation_id"] == investigation_id)
+            ]
+            rows.sort(key=lambda r: r["updated_at"], reverse=True)
+            return rows
+    clauses = ["org_id = %s"]
+    params: list = [org_id]
+    if investigation_id is not None:
+        clauses.append("investigation_id = %s")
+        params.append(investigation_id)
+    sql = (
+        "SELECT id, org_id, investigation_id, agent_session_id, status, updated_at "
+        f"FROM sessions WHERE {' AND '.join(clauses)} ORDER BY updated_at DESC"
+    )
+    with store.connection() as conn:
+        rows = conn.execute(sql, params).fetchall()
+    return [_norm_session(r) for r in rows]
+
+
+def set_agent_session_id(store, org_id: str, session_id: str, agent_session_id: str) -> dict | None:
+    if store.is_memory:
+        with store.db.lock:
+            row = store.db.sessions.get(session_id)
+            if not row or row["org_id"] != org_id:
+                return None
+            row["agent_session_id"] = agent_session_id
+            row["updated_at"] = now_utc()
+            return dict(row)
+    with store.connection() as conn:
+        row = conn.execute(
+            """
+            UPDATE sessions
+            SET agent_session_id = %s, updated_at = now()
+            WHERE org_id = %s AND id = %s
+            RETURNING id, org_id, investigation_id, agent_session_id, status, updated_at
+            """,
+            (agent_session_id, org_id, session_id),
+        ).fetchone()
+    return _norm_session(row) if row else None
+
+
+def transition_session(store, org_id: str, session_id: str, next_status: str) -> dict:
+    validate_status(next_status)
+    if store.is_memory:
+        with store.db.lock:
+            row = store.db.sessions.get(session_id)
+            if not row or row["org_id"] != org_id:
+                raise KeyError(f"session not found: {session_id}")
+            validate_transition(row["status"], next_status)
+            row["status"] = next_status
+            row["updated_at"] = now_utc()
+            return dict(row)
+    with store.connection() as conn:
+        with conn.transaction():
+            current = conn.execute(
+                """
+                SELECT status FROM sessions
+                WHERE org_id = %s AND id = %s
+                FOR UPDATE
+                """,
+                (org_id, session_id),
+            ).fetchone()
+            if not current:
+                raise KeyError(f"session not found: {session_id}")
+            validate_transition(current["status"], next_status)
+            row = conn.execute(
+                """
+                UPDATE sessions
+                SET status = %s, updated_at = now()
+                WHERE org_id = %s AND id = %s
+                RETURNING id, org_id, investigation_id, agent_session_id, status, updated_at
+                """,
+                (next_status, org_id, session_id),
+            ).fetchone()
+    return _norm_session(row)

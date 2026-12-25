@@ -15,6 +15,7 @@ services:
       - ../pyproject.toml:/repo/pyproject.toml:ro
       - ../tests:/repo/tests:ro
       - ../connector:/repo/connector:ro
+      - ../db:/repo/db:ro
       - ../demo:/repo/demo:ro
       - ../standin:/repo/standin:ro
       - ../agent:/repo/agent:ro

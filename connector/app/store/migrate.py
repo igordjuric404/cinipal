@@ -1,0 +1,81 @@
+"""Plain SQL migration runner for db/migrations/NNNN_name.sql."""
+
+import os
+import re
+from pathlib import Path
+
+import psycopg
+
+MIGRATION_RE = re.compile(r"^(\d{4})_([a-zA-Z0-9_-]+)\.sql$")
+
+SCHEMA_MIGRATIONS_DDL = """
+CREATE TABLE IF NOT EXISTS schema_migrations (
+    version text PRIMARY KEY,
+    name text NOT NULL,
+    applied_at timestamptz NOT NULL DEFAULT now()
+);
+"""
+
+
+def default_migrations_dir() -> Path:
+    env_dir = os.environ.get("MIGRATIONS_DIR", "").strip()
+    if env_dir:
+        return Path(env_dir)
+    docker_dir = Path("/opt/cinipal/migrations")
+    if docker_dir.is_dir():
+        return docker_dir
+    return Path(__file__).resolve().parents[3] / "db" / "migrations"
+
+
+def list_migration_files(migrations_dir: Path | None = None) -> list[tuple[str, str, Path]]:
+    root = migrations_dir or default_migrations_dir()
+    if not root.is_dir():
+        raise FileNotFoundError(f"migrations directory not found: {root}")
+    found: list[tuple[str, str, Path]] = []
+    for path in sorted(root.iterdir()):
+        if not path.is_file():
+            continue
+        match = MIGRATION_RE.match(path.name)
+        if match:
+            found.append((match.group(1), path.name, path))
+    return found
+
+
+def apply_migrations(conn_or_url: str | psycopg.Connection, migrations_dir: Path | None = None) -> list[str]:
+    """Apply pending SQL migrations in order and record each in schema_migrations.
+
+    Idempotent: calling again after all migrations are applied returns [].
+    """
+    files = list_migration_files(migrations_dir)
+    if isinstance(conn_or_url, str):
+        with psycopg.connect(conn_or_url) as conn:
+            return _apply_with_conn(conn, files)
+    return _apply_with_conn(conn_or_url, files)
+
+
+def _apply_with_conn(conn: psycopg.Connection, files: list[tuple[str, str, Path]]) -> list[str]:
+    with conn.transaction():
+        conn.execute(SCHEMA_MIGRATIONS_DDL)
+        rows = conn.execute("SELECT version FROM schema_migrations").fetchall()
+        applied = {row[0] for row in rows}
+
+    newly_applied: list[str] = []
+    for version, name, path in files:
+        if version in applied:
+            continue
+        sql = path.read_text(encoding="utf-8")
+        with conn.transaction():
+            # Re-check inside transaction in case another worker applied it concurrently.
+            exists = conn.execute(
+                "SELECT 1 FROM schema_migrations WHERE version = %s",
+                (version,),
+            ).fetchone()
+            if exists:
+                continue
+            conn.execute(sql)
+            conn.execute(
+                "INSERT INTO schema_migrations (version, name) VALUES (%s, %s)",
+                (version, name),
+            )
+            newly_applied.append(version)
+    return newly_applied

@@ -1,6 +1,8 @@
 services:
   connector:
-    build: .
+    build:
+      context: ..
+      dockerfile: connector/Dockerfile
     image: cinipal-connector:latest
     # Only the keys the connector reads (app/*.py). Values come from the root .env
     # (compose interpolation); the shell (make e2e) can override the per-run settings.
@@ -28,6 +30,11 @@ services:
       JUDGE_COOLDOWN_S: ${JUDGE_COOLDOWN_S:-180}
       JUDGE_HANG_S: ${JUDGE_HANG_S:-600}
       JUDGE_DAILY_CAP: ${JUDGE_DAILY_CAP:-30}
+      # M01-01: Postgres state store.
+      DATABASE_URL: ${DATABASE_URL:-postgresql://${POSTGRES_USER:-cinipal}:${POSTGRES_PASSWORD:-cinipal}@postgres:5432/${POSTGRES_DB:-cinipal}}
+    depends_on:
+      postgres:
+        condition: service_healthy
     ports:
       - "127.0.0.1:8070:8070"
     volumes:
@@ -37,6 +44,7 @@ services:
       # At each start the connector copies the repo's kb/ files (the seed) that are missing in it.
       - cinipal-kb:/kb
       - ../kb:/opt/cinipal/kb-seed:ro
+      - ../db/migrations:/opt/cinipal/migrations:ro
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8070/healthz', timeout=3)"]

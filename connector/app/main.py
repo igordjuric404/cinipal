@@ -16,6 +16,7 @@ from .eventlog import EventLog
 from .flow import Flow
 from .judge import START_ACTION, JudgeButton
 from .messages import redact
+from .store import DEFAULT_ORG_ID, PostgresStore, database_url_from_env, migrate
 
 
 def domain_guard(token: str) -> dict:
@@ -34,11 +35,15 @@ def domain_guard(token: str) -> dict:
     return auth
 
 
-def build(auth: dict):
+def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID):
     bot_token = os.environ["SLACK_BOT_TOKEN"]
     app = App(token=bot_token)
-    events = EventLog(os.environ.get("EVENT_LOG_PATH", "/data/events.jsonl"))
-    flow = Flow(app.client, auth["user_id"], auth.get("bot_id", ""), events)
+    if store is None:
+        database_url = database_url_from_env()
+        migrate.apply_migrations(database_url)
+        store = PostgresStore(database_url)
+    events = EventLog(os.environ.get("EVENT_LOG_PATH", "/data/events.jsonl"), store=store, org_id=org_id)
+    flow = Flow(app.client, auth["user_id"], auth.get("bot_id", ""), events, store=store, org_id=org_id)
     # Feature D2: the judge button in #incidents (connector/app/judge.py).
     # At every end of a judge incident, the fix buttons of its channel stop working; a failed
     # investigate turn ends the judge incident at once.
@@ -149,11 +154,15 @@ def build(auth: dict):
 def main() -> None:
     auth = domain_guard(os.environ.get("SLACK_BOT_TOKEN", ""))
     print(f"connector: Slack guard passed for {auth.get('url')} as {auth.get('user_id')}", flush=True)
+    database_url = database_url_from_env()
+    applied = migrate.apply_migrations(database_url)
+    print(f"connector: applied {len(applied)} migrations: {applied}", flush=True)
+    store = PostgresStore(database_url)
     try:
         print(kb.seed(), flush=True)  # feature B: copy missing kb/ seed files into the cinipal-kb volume
     except Exception as e:
         print(f"KB seed failed: {type(e).__name__}: {e}", flush=True)
-    handler, api, judge = build(auth)
+    handler, api, judge = build(auth, store=store)
     handler.connect()  # does not block; the HTTP server keeps the process alive
     judge.start()      # the start message in #incidents, then the watchdog (a thread)
     uvicorn.run(api, host="0.0.0.0", port=int(os.environ.get("CONNECTOR_PORT", "8070")))

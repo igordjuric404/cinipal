@@ -1,45 +1,53 @@
-"""Event log: one JSON object per line in a file, plus an index in memory."""
+"""Event log backed by the Postgres events table (or in-memory store in unit tests)."""
 
-import json
-import os
-import threading
-from collections import defaultdict
-from datetime import datetime, timezone
+from .store import DEFAULT_ORG_ID, MemoryStore
+from .store import events as store_events
 
 
 class EventLog:
-    def __init__(self, path: str):
+    def __init__(self, path: str = "/data/events.jsonl", store=None, org_id: str = DEFAULT_ORG_ID):
+        # Kept as an attribute for callers (e.g. runbook.py) that derive data paths from it.
         self.path = path
-        self.lock = threading.Lock()
-        self.by_incident: dict[str, list] = defaultdict(list)
-        self.all: list = []
-        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-        if os.path.exists(path):
-            with open(path) as f:
-                for line in f:
-                    try:
-                        self._index(json.loads(line))
-                    except json.JSONDecodeError:
-                        pass
+        self.store = store if store is not None else MemoryStore()
+        self.org_id = org_id
 
-    def _index(self, ev: dict) -> None:
-        self.all.append(ev)
-        self.by_incident[ev.get("incident_id", "")].append(ev)
-
-    def add(self, incident_id: str, type_: str, data: dict | None = None) -> dict:
+    def add(
+        self,
+        incident_id: str,
+        type_: str,
+        data: dict | None = None,
+        *,
+        investigation_id: str | None = None,
+    ) -> dict:
+        row = store_events.append_event(
+            self.store,
+            self.org_id,
+            incident_id=incident_id,
+            type_=type_,
+            data=data,
+            investigation_id=investigation_id,
+        )
         ev = {
-            "ts": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
-            "incident_id": incident_id,
-            "type": type_,
-            "data": data or {},
+            "ts": row["ts"],
+            "incident_id": row["incident_id"],
+            "type": row["type"],
+            "data": row["data"],
         }
-        with self.lock:
-            with open(self.path, "a") as f:
-                f.write(json.dumps(ev) + "\n")
-            self._index(ev)
         print(f"event {incident_id} {type_}", flush=True)
         return ev
 
-    def get(self, incident_id: str | None = None) -> list:
-        with self.lock:
-            return list(self.by_incident.get(incident_id, [])) if incident_id else list(self.all)
+    def get(self, incident_id: str | None = None) -> list[dict]:
+        rows = store_events.list_events(
+            self.store,
+            self.org_id,
+            incident_id=incident_id,
+        )
+        return [
+            {
+                "ts": r["ts"],
+                "incident_id": r["incident_id"],
+                "type": r["type"],
+                "data": r["data"],
+            }
+            for r in rows
+        ]

@@ -3,6 +3,7 @@
 name: cinipal
 
 include:
+  - db/compose.yml
   - demo/compose.yml
   - standin/compose.yml
   - connector/compose.yml

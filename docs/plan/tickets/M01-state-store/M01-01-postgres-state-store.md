@@ -3,7 +3,7 @@ id: M01-01
 title: Postgres state store with org-scoped schema and step ledger
 epic: M01
 priority: P0
-status: todo
+status: done
 size: M
 depends_on: []
 reqs: [REQ-ENG-131, REQ-ENG-138, REQ-ENG-066]
@@ -43,14 +43,14 @@ Create the Postgres state store that holds sessions, proposals, events and a dur
 
 ## Acceptance criteria
 
-- [ ] `make up` starts `postgres`, waits for it to be healthy, and the connector applies the migrations at start.
-- [ ] The migration test (see Tests) finds `org_id NOT NULL` on every table except `schema_migrations`.
-- [ ] `session_status` has exactly the five values `running, idle, follow_up_running, failed, cancelled`; an invalid transition raises an error (unit test).
-- [ ] A pending proposal written before a connector restart is still `pending` after it, and its Approve click reaches the executor (`scripts/state_check.py`).
-- [ ] A ledger row of each kind (`message`, `evidence`, `analysis`, `sandbox`) can be written by one store client and read by a second, separate client with the same `org_id` (unit test with two clients on one database).
-- [ ] Evidence rows are readable by `investigation_id` and by source across investigations within one org; rows of another org are not returned.
-- [ ] Two simultaneous threads in one Slack channel map to distinct investigations; their owners, evidence, cancellation and resume do not cross threads.
-- [ ] `GET :8070/events?channel=<id>` returns the same fields as before (`ts`, `incident_id`, `type`, `data`), checked by the locked e2e suite.
+- [x] `make up` starts `postgres`, waits for it to be healthy, and the connector applies the migrations at start.
+- [x] The migration test (see Tests) finds `org_id NOT NULL` on every table except `schema_migrations`.
+- [x] `session_status` has exactly the five values `running, idle, follow_up_running, failed, cancelled`; an invalid transition raises an error (unit test).
+- [x] A pending proposal written before a connector restart is still `pending` after it, and its Approve click reaches the executor (`scripts/state_check.py`).
+- [x] A ledger row of each kind (`message`, `evidence`, `analysis`, `sandbox`) can be written by one store client and read by a second, separate client with the same `org_id` (unit test with two clients on one database).
+- [x] Evidence rows are readable by `investigation_id` and by source across investigations within one org; rows of another org are not returned.
+- [x] Two simultaneous threads in one Slack channel map to distinct investigations; their owners, evidence, cancellation and resume do not cross threads.
+- [x] `GET :8070/events?channel=<id>` returns the same fields as before (`ts`, `incident_id`, `type`, `data`), checked by the locked e2e suite.
 
 ## Tests
 
