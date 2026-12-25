@@ -7,6 +7,7 @@ import threading
 from collections import deque
 from typing import Callable
 
+from .backends import DailyTurnCounter, normalize_backend
 from .messages import redact
 
 IMAGE = os.environ.get("AGENT_IMAGE", "cinipal-agent:latest")
@@ -34,7 +35,7 @@ def docker_command(incident_id: str, turn: str, name: str) -> list[str]:
         "--network", NETWORK,
         "--cap-drop=ALL",
         "--security-opt=no-new-privileges",
-        "-e", "CLAUDE_CODE_OAUTH_TOKEN", "-e", "AGENT_MODEL", "-e", "AGENT_MODE",
+        "-e", "CLAUDE_CODE_OAUTH_TOKEN", "-e", "AGENT_BACKEND", "-e", "AGENT_MODEL", "-e", "AGENT_MODE",
         "-e", "LOKI_URL", "-e", "PROM_URL", "-e", "GRAFANA_URL",
         "-v", f"cinipal-agent-state-{incident_id}:/state",
         # Feature B: the knowledge base volume, read-only for every turn (only a click writes to it).
@@ -44,14 +45,26 @@ def docker_command(incident_id: str, turn: str, name: str) -> list[str]:
 
 
 def run_turn(incident_id: str, turn: str, input_obj: dict, on_line: Callable[[dict], None],
-             name: str, timeout: int = TIMEOUT) -> dict:
+             name: str, timeout: int = TIMEOUT,
+             turn_counter: DailyTurnCounter | None = None) -> dict:
     """Run one turn in the container `name`. Calls on_line(obj) for each JSON line of stdout.
     Returns the last `cinipal_result` object, or {"ok": False, "error": ...}."""
     env = dict(os.environ)
     # An empty value counts as not set.
-    for k, v in {**URL_DEFAULTS, "AGENT_MODEL": "sonnet", "AGENT_MODE": "real"}.items():
+    for k, v in {**URL_DEFAULTS, "AGENT_BACKEND": "claude", "AGENT_MODEL": "sonnet", "AGENT_MODE": "real"}.items():
         if not env.get(k):
             env[k] = v
+
+    if env.get("AGENT_MODE") != "replay":
+        try:
+            backend = normalize_backend(env.get("AGENT_BACKEND"))
+        except ValueError as e:
+            return {"type": "cinipal_result", "ok": False, "error": str(e)}
+        if backend == "codex":
+            counter = turn_counter or DailyTurnCounter()
+            allowed, refusal = counter.check_and_increment(backend)
+            if not allowed:
+                return {"type": "cinipal_result", "ok": False, "backend": backend, "error": refusal}
     # A left-over container with this name (from before a connector restart) would block the run.
     subprocess.run(["docker", "rm", "-f", name], capture_output=True)
 

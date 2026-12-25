@@ -30,12 +30,18 @@ PARAM_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")  # whole value only: u
 GRAFANA_PUBLIC_URL = (os.environ.get("GRAFANA_PUBLIC_URL") or "http://localhost:3000").rstrip("/")
 DASHBOARD_PATH = "/d/acme-overview"
 
-_TOKEN_RE = re.compile(r"(xox[abpre]-[A-Za-z0-9-]+|xapp-[A-Za-z0-9-]+|sk-ant-[A-Za-z0-9_-]+)")
+_TOKEN_RE = re.compile(
+    r"(xox[abpre]-[A-Za-z0-9-]+|xapp-[A-Za-z0-9-]+|sk-ant-[A-Za-z0-9_-]+"
+    r"|sk-proj-[A-Za-z0-9_-]+|sk-svcacct-[A-Za-z0-9_-]+|sk-[A-Za-z0-9]{20,}"
+    r"|eyJ[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,})"
+)
 _SECRET_KEYS = (
     "SLACK_BOT_TOKEN",
     "SLACK_APP_TOKEN",
     "STANDIN_SLACK_BOT_TOKEN",
     "CLAUDE_CODE_OAUTH_TOKEN",
+    "OPENAI_API_KEY",
+    "CODEX_AUTH_TOKEN",
     "CINIPAL_CONNECTOR_SERVICE_KEY",
     "E2E_TEST_TOKEN",
 )

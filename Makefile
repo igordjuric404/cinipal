@@ -118,6 +118,7 @@ demo-ready:
 # The full check before a deploy or a demo. Uses Slack and Claude (real agent runs cost money).
 # Stops at the first failure. e2e-ask runs once, so its 7-minute spacing rule holds.
 gate:
+	python3 scripts/check_backend_guard.py gate
 	$(MAKE) lint
 	$(MAKE) test
 	$(MAKE) e2e-demo
