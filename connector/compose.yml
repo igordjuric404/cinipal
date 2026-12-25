@@ -36,6 +36,8 @@ services:
       LOKI_URL: ${LOKI_URL:-http://lgtm:3100}
       PROM_URL: ${PROM_URL:-http://lgtm:9090}
       GRAFANA_URL: ${GRAFANA_URL:-http://lgtm:3000}
+      CINIPAL_TOOLS_URL: ${CINIPAL_TOOLS_URL:-http://tools:8075}
+      TOOLS_TOKEN_SECRET: ${TOOLS_TOKEN_SECRET:-cinipal-dev-tool-token-secret}
       # The dashboard link in the root cause message (people open it in a browser).
       GRAFANA_PUBLIC_URL: ${GRAFANA_PUBLIC_URL:-http://localhost:3000}
       # Feature D2: the judge button guards. The tests pass short timers.

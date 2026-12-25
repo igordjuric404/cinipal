@@ -14,6 +14,7 @@ LEDGER_KINDS: tuple[str, ...] = ("message", "evidence", "analysis", "sandbox")
 PURPOSE_LEDGER_PAYLOAD = "ledger_entries.payload"
 PURPOSE_EVIDENCE_QUERY_TEXT = "evidence.query_text"
 PURPOSE_EVIDENCE_RESULT = "evidence.result"
+PURPOSE_EVIDENCE_RESULT_REDACTED = "evidence.result_redacted"
 
 
 def _resolve_crypto(store, crypto):
@@ -64,16 +65,30 @@ def _norm_evidence(row: dict, *, crypto=None) -> dict:
     else:
         result = copy.deepcopy(row["result"]) if row["result"] is not None else {}
 
+    red_ct = row.get("result_redacted_ciphertext")
+    if red_ct is not None:
+        if crypto is None:
+            raise CryptoConfigError("encrypted evidence row requires an EnvelopeCrypto instance")
+        result_redacted = crypto.decrypt_text(org_id, PURPOSE_EVIDENCE_RESULT_REDACTED, ev_id, bytes(red_ct))
+    else:
+        result_redacted = row.get("result_redacted") or ""
+
+    result_sha256 = row.get("result_sha256") or row.get("result_hash") or ""
     return {
         "id": ev_id,
         "org_id": org_id,
         "investigation_id": str(row["investigation_id"]),
         "step_run_id": str_uuid(row.get("step_run_id")),
+        "connection_id": str_uuid(row.get("connection_id")),
+        "tool": row.get("tool") or "",
         "source": row["source"],
         "query_text": query_text,
         "range_start": row["range_start"],
         "range_end": row["range_end"],
-        "result_hash": row["result_hash"],
+        "result_hash": row.get("result_hash") or result_sha256,
+        "result_sha256": result_sha256,
+        "result_redacted": result_redacted,
+        "row_count": int(row.get("row_count") or 0),
         "result": result,
         "created_at": row["created_at"],
     }
@@ -184,34 +199,49 @@ def add_evidence(
     range_start=None,
     range_end=None,
     result_hash: str = "",
+    result_sha256: str | None = None,
     result: dict | None = None,
+    result_redacted: str = "",
+    row_count: int = 0,
+    connection_id: str | None = None,
+    tool: str = "",
     step_run_id: str | None = None,
     crypto=None,
 ) -> dict:
     """Record a shared evidence row and also append a matching 'evidence' ledger entry."""
     ev_id = str(uuid.uuid4())
     effective_step_run_id = step_run_id if step_run_id is not None else current_step_run_id()
+    effective_sha256 = result_sha256 if result_sha256 is not None else result_hash
+    effective_hash = result_hash or effective_sha256
     result_val = copy.deepcopy(result) if result is not None else {}
     ledger_payload = {
         "evidence_id": ev_id,
         "source": source,
+        "connection_id": connection_id,
+        "tool": tool,
         "query_text": query_text,
-        "result_hash": result_hash,
+        "result_hash": effective_hash,
+        "result_sha256": effective_sha256,
+        "row_count": int(row_count),
     }
     enc = _resolve_crypto(store, crypto)
     if enc is not None:
         qt_ct = enc.encrypt_text(org_id, PURPOSE_EVIDENCE_QUERY_TEXT, ev_id, query_text)
         res_ct = enc.encrypt_json(org_id, PURPOSE_EVIDENCE_RESULT, ev_id, result_val)
+        red_ct = enc.encrypt_text(org_id, PURPOSE_EVIDENCE_RESULT_REDACTED, ev_id, result_redacted)
         stored_query_text = ""
         stored_result: dict = {}
+        stored_result_redacted = ""
         ledger_aad_id = str(uuid.uuid4())
         ledger_payload_ct = enc.encrypt_json(org_id, PURPOSE_LEDGER_PAYLOAD, ledger_aad_id, ledger_payload)
         stored_ledger_payload: dict = {}
     else:
         qt_ct = None
         res_ct = None
+        red_ct = None
         stored_query_text = query_text
         stored_result = result_val
+        stored_result_redacted = result_redacted
         ledger_aad_id = None
         ledger_payload_ct = None
         stored_ledger_payload = ledger_payload
@@ -224,12 +254,18 @@ def add_evidence(
                 "org_id": org_id,
                 "investigation_id": investigation_id,
                 "step_run_id": effective_step_run_id,
+                "connection_id": connection_id,
+                "tool": tool,
                 "source": source,
                 "query_text": stored_query_text,
                 "query_text_ciphertext": qt_ct,
                 "range_start": range_start,
                 "range_end": range_end,
-                "result_hash": result_hash,
+                "result_hash": effective_hash,
+                "result_sha256": effective_sha256,
+                "result_redacted": stored_result_redacted,
+                "result_redacted_ciphertext": red_ct,
+                "row_count": int(row_count),
                 "result": stored_result,
                 "result_ciphertext": res_ct,
                 "created_at": now,
@@ -253,26 +289,34 @@ def add_evidence(
             row = conn.execute(
                 """
                 INSERT INTO evidence (
-                    id, org_id, investigation_id, step_run_id, source, query_text,
-                    query_text_ciphertext, range_start, range_end,
-                    result_hash, result, result_ciphertext
+                    id, org_id, investigation_id, step_run_id, connection_id, tool, source,
+                    query_text, query_text_ciphertext, range_start, range_end,
+                    result_hash, result_sha256, result_redacted, result_redacted_ciphertext,
+                    row_count, result, result_ciphertext
                 )
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-                RETURNING id, org_id, investigation_id, step_run_id, source, query_text,
-                          query_text_ciphertext, range_start, range_end,
-                          result_hash, result, result_ciphertext, created_at
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                RETURNING id, org_id, investigation_id, step_run_id, connection_id, tool, source,
+                          query_text, query_text_ciphertext, range_start, range_end,
+                          result_hash, result_sha256, result_redacted, result_redacted_ciphertext,
+                          row_count, result, result_ciphertext, created_at
                 """,
                 (
                     ev_id,
                     org_id,
                     investigation_id,
                     effective_step_run_id,
+                    connection_id,
+                    tool,
                     source,
                     stored_query_text,
                     qt_ct,
                     range_start,
                     range_end,
-                    result_hash,
+                    effective_hash,
+                    effective_sha256,
+                    stored_result_redacted,
+                    red_ct,
+                    int(row_count),
                     Jsonb(stored_result),
                     res_ct,
                 ),
@@ -311,9 +355,10 @@ def list_evidence_by_investigation(store, org_id: str, investigation_id: str, *,
     with store.connection() as conn:
         rows = conn.execute(
             """
-            SELECT id, org_id, investigation_id, step_run_id, source, query_text,
-                   query_text_ciphertext, range_start, range_end,
-                   result_hash, result, result_ciphertext, created_at
+            SELECT id, org_id, investigation_id, step_run_id, connection_id, tool, source,
+                   query_text, query_text_ciphertext, range_start, range_end,
+                   result_hash, result_sha256, result_redacted, result_redacted_ciphertext,
+                   row_count, result, result_ciphertext, created_at
             FROM evidence
             WHERE org_id = %s AND investigation_id = %s
             ORDER BY created_at ASC
@@ -337,9 +382,10 @@ def list_evidence_by_source(store, org_id: str, source: str, *, crypto=None) -> 
     with store.connection() as conn:
         rows = conn.execute(
             """
-            SELECT id, org_id, investigation_id, step_run_id, source, query_text,
-                   query_text_ciphertext, range_start, range_end,
-                   result_hash, result, result_ciphertext, created_at
+            SELECT id, org_id, investigation_id, step_run_id, connection_id, tool, source,
+                   query_text, query_text_ciphertext, range_start, range_end,
+                   result_hash, result_sha256, result_redacted, result_redacted_ciphertext,
+                   row_count, result, result_ciphertext, created_at
             FROM evidence
             WHERE org_id = %s AND source = %s
             ORDER BY created_at DESC

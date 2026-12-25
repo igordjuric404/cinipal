@@ -33,7 +33,7 @@ from tools.registry import (
 from . import audit, budget, caps, causal, kb, limits, metering
 from . import messages as M
 from .actor import ActorResult
-from .agent import TIMEOUT, run_turn
+from .agent import TIMEOUT, run_turn, turn_context
 from .eventlog import EventLog
 from .feedback import FeedbackHandler
 from .issues import Issues
@@ -733,7 +733,8 @@ class Flow:
                             print(f"metering line update failed: {M.redact(e)}", flush=True)
                     on_line(obj, n)
 
-                res = run_turn(cid, turn, input_obj, _on_line, name, timeout)
+                with turn_context(self.org_id, resolved_inv_id):
+                    res = run_turn(cid, turn, input_obj, _on_line, name, timeout)
                 if meter is not None:
                     try:
                         meter.finish(res)

@@ -3,4 +3,5 @@
 !connector/requirements.txt
 !control/requirements.txt
 !demo/requirements.txt
+!tools/requirements.txt
 !tests/requirements.txt
