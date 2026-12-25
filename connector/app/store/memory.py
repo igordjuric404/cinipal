@@ -52,6 +52,8 @@ class MemoryDatabase:
         self.step_runs: dict[str, dict] = {}
         self.action_dispatches: dict[str, dict] = {}
         self.investigation_leases: dict[str, dict] = {}
+        self.tasks: dict[str, dict] = {}
+        self.judge_guards: dict[str, dict] = {}
         self.knowledge_documents: dict[tuple[str, str], dict] = {}
         self.knowledge_versions: list[dict] = []
         self.skills: dict[tuple[str, str], dict] = {}

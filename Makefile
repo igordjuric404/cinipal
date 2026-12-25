@@ -123,12 +123,23 @@ e2e-scenarios-hermetic:
 	$(DC) up -d --build --wait lgtm orders-sync
 	$(DC) run --rm e2e scenarios_check.py --phase demo $(if $(KINDS),--kinds $(KINDS))
 
+# The judge guards live in Postgres. The recipes of the judge tests (locked, e2e/mk/tests-cd.mk)
+# only wipe the old file, so they get this extra prerequisite.
+.PHONY: judge-reset
+judge-reset:
+	-$(DC) stop connector
+	$(DC) up -d --wait postgres
+	$(DC) run --rm --no-deps -T connector python -m app.judge_reset
+
+e2e-judges e2e-judges-real: judge-reset
+
 # Back to the normal demo state after tests. The judge state is wiped with the connector stopped,
 # so the connector does not write it back. Then normal settings (hooks off, the person invited),
 # no faults, and a read-only check of the pinned button and the faults.
 demo-ready:
 	-$(DC) stop connector
 	-$(DC) run --rm --no-deps -T --entrypoint sh connector -c 'rm -f /data/judge-state.json /data/judge-state.json.corrupt*'
+	$(MAKE) judge-reset
 	$(MAKE) up
 	$(MAKE) reset
 	$(DC) run --rm -v "$(CURDIR)/scripts:/checks:ro" e2e /checks/end_state.py

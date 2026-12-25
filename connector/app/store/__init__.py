@@ -17,6 +17,7 @@ from . import (
     proposals,
     sessions,
     skills,
+    tasks,
     workflows,
 )
 from .db import DEFAULT_ORG_ID, DEFAULT_ORG_NAME, PostgresStore, create_org, database_url_from_env, get_org
@@ -69,5 +70,6 @@ __all__ = [
     "proposals",
     "sessions",
     "skills",
+    "tasks",
     "workflows",
 ]

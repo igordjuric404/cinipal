@@ -181,7 +181,7 @@ def test_legacy_runbook_drafts_json_is_imported_once(tmp_path):
     assert first.legacy_imported == 1
     assert first.get("rb-legacy123")["text"] == "legacy"
     assert not legacy.exists()
-    assert (tmp_path / "runbook-drafts.json.imported").exists()
+    assert list(tmp_path.glob("runbook-drafts.json*")) == []  # the raw file leaves the data directory (D21)
 
     second = DraftStore(MemoryStore(shared), legacy_path=str(legacy))
     assert second.legacy_imported == 0

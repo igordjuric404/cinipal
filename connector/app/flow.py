@@ -23,7 +23,7 @@ from slack_sdk import WebClient
 from connectors.demo import ensure_builtin_connections_for_store
 from tools.registry import ToolBlockedError, demo_connection_id, registry_for_store, seed_builtin_tools
 
-from . import audit, budget, caps, causal, kb, limits, metering
+from . import agent, audit, budget, caps, causal, kb, limits, metering
 from . import messages as M
 from .actor import ActorResult
 from .agent import TIMEOUT, run_turn
@@ -42,7 +42,9 @@ from .store import ledger as store_ledger
 from .store import limits as store_limits
 from .store import proposals as store_proposals
 from .store import sessions as store_sessions
-from .workflow import WorkflowRuntime, dispatch_external_write, workflow_container_name
+from .store import tasks as store_tasks
+from .tasks import TaskManager
+from .workflow import WorkflowRuntime, dispatch_external_write, turn_container_name
 
 PREFIX = os.environ.get("INCIDENT_CHANNEL_PREFIX", "inc-")
 ORDERS_SYNC_URL = os.environ.get("ORDERS_SYNC_URL", "http://orders-sync:8080")
@@ -141,6 +143,7 @@ class Flow:
         self.session_owner_labels: dict[str, str] = {}  # channel id -> human-readable owner label
         self.proposals: dict[str, dict] = {}  # proposal id -> {state, channel, ts, fix, plan, investigation_id}
         self.workflow = WorkflowRuntime(self.store, self.org_id, flow=self)
+        self.tasks = TaskManager(self)  # M01-04: work that outlives a restart
         self.names: dict[str, str] = {}  # channel id -> channel name
         self.asked: set[tuple[str, str]] = set()  # (channel id, message ts) of mentions already handled
         self.asking: set[tuple[str, str]] = set()  # mentions being handled now (no reply posted yet)
@@ -354,7 +357,8 @@ class Flow:
         print(
             f"restored from Postgres: {len(self.sessions)} sessions, "
             f"{len(self.proposals)} proposals, {len(self.asked)} mentions, "
-            f"{len(self.channel_settings)} channel settings",
+            f"{len(self.channel_settings)} channel settings, "
+            f"{len(self.tasks.list(states=store_tasks.OPEN_STATES))} open tasks",
             flush=True,
         )
 
@@ -694,9 +698,13 @@ class Flow:
                 with self.lock:
                     resolved_inv_id = self.investigations.get((cid, ""))
             wf_id = workflow_id or f"turn-{cid}-{turn}-{uuid.uuid4().hex[:8]}"
+            sandbox = (store_investigations.get_sandbox(self.store, self.org_id, resolved_inv_id)
+                       if resolved_inv_id else None)
+            volume = ({"volume": sandbox["volume_name"]}
+                      if sandbox and sandbox["volume_name"] != agent.state_volume(cid) else {})
             for attempt in range(len(RETRY_DELAYS) + 1):
                 if attempt or not name:
-                    name = workflow_container_name(wf_id, turn, attempt + 1)
+                    name = turn_container_name(cid, turn, wf_id, attempt + 1)
                 meter = None
                 try:
                     meter = metering.TurnMeter(
@@ -719,7 +727,7 @@ class Flow:
                             print(f"metering line update failed: {M.redact(e)}", flush=True)
                     on_line(obj, n)
 
-                res = run_turn(cid, turn, input_obj, _on_line, name, timeout)
+                res = run_turn(cid, turn, input_obj, _on_line, name, timeout, **volume)
                 if meter is not None:
                     try:
                         meter.finish(res)
@@ -728,7 +736,7 @@ class Flow:
                 error = str(res.get("error") or "")
                 if res.get("ok") or attempt == len(RETRY_DELAYS) or not RETRYABLE_RE.search(error):
                     if res.get("ok") and res.get("session_id"):
-                        self.sessions[cid] = res["session_id"]
+                        self._remember_session(cid, resolved_inv_id, res["session_id"])
                     return res
                 delay = RETRY_DELAYS[attempt]
                 self.events.add(cid, "agent_retry", {"turn": turn, "container": name, "retry": attempt + 1,
@@ -738,6 +746,19 @@ class Flow:
         except Exception as e:  # the caller posts the error
             return {"type": "cinipal_result", "ok": False, "error": f"the agent turn crashed: {M.redact(e)}"}
         return {"type": "cinipal_result", "ok": False, "error": "no attempt ran"}
+
+    def _remember_session(self, cid: str, inv_id: str | None, session_id: str) -> None:
+        """Keep the newest agent session, also for a task that resumes it after a restart."""
+        if self.sessions.get(cid) == session_id:
+            return
+        self.sessions[cid] = session_id
+        if not inv_id:
+            return
+        with self.lock:
+            row_id = self.session_rows.get(inv_id)
+        if row_id:
+            store_sessions.set_agent_session_id(self.store, self.org_id, row_id, session_id)
+        store_tasks.set_agent_session(self.store, self.org_id, inv_id, session_id)
 
     # ---------- point 1: a new channel ----------
 
@@ -1033,6 +1054,8 @@ class Flow:
         inv_id: str,
         step_run: dict,
     ) -> dict:
+        if step_run["attempt"] > 1:
+            agent.remove_volume_agents(agent.state_volume(cid))
         result = self.agent_turn(cid, "investigate", status_ts, {
             "incident_id": cid, "channel_name": name, "alert_text": alert_text, "started_at": now_iso(),
         }, investigation_id=inv_id)
@@ -1156,6 +1179,8 @@ class Flow:
                         reason=str(fix.get("reason") or ""),
                         state=prop_state,
                     )
+                    if prop_state == "pending":
+                        self.tasks.park_fix(cid, inv_id, proposal_id)
                     if late and ts:
                         self.update_quiet(
                             cid,
@@ -1299,7 +1324,8 @@ class Flow:
             stale = [(pid, p) for pid, p in self.proposals.items() if p["channel"] == cid and p["state"] == "pending"]
             for _, p in stale:
                 p["state"] = "ended"
-        store_proposals.end_pending_for_channel(self.store, self.org_id, cid)
+        for row in store_proposals.end_pending_for_channel(self.store, self.org_id, cid):
+            self.tasks.closed(row["id"], "ended")
         for pid, p in stale:
             self.update_quiet(cid, p["ts"], M.fix_proposal_message(p["fix"], pid, f"*{text}*"))
         self.events.add(cid, "proposals_ended", {"reset": reset, "pending_proposals": len(stale)})
@@ -1400,13 +1426,18 @@ class Flow:
                 **self._action_audit_context(cid, inv_id, approver_id=user_id, origin=click_origin),
                 "user_id": user_id, "proposal_id": proposal_id,
             }, investigation_id=inv_id)
+            self.tasks.closed(proposal_id, "denied")
             return
         self.events.add(cid, "fix_approved", {
             **self._action_audit_context(cid, inv_id, approver_id=user_id, origin=click_origin),
             "user_id": user_id, "user_name": user.get("real_name") or user.get("name", ""),
             "proposal_id": proposal_id, "click_source": source,
         }, investigation_id=inv_id)
-        self.execute(cid, p, proposal_id, user_id)
+        task = self.tasks.fix_task(proposal_id)
+        if task:
+            self.tasks.approved(task)
+        else:
+            self.execute(cid, p, proposal_id, user_id)
 
     def ended_click(self, p: dict, proposal_id: str, user_id: str, approve: bool, source: str, text: str) -> None:
         """A click on a proposal of an ended judge incident: no fix runs; the buttons go away."""
@@ -1423,8 +1454,33 @@ class Flow:
     # ---------- point 6: run the fix, then verify ----------
 
     def execute(self, cid: str, p: dict, proposal_id: str, user_id: str) -> None:
-        """Run the approved fix: the path and the parameter come from the fixed table
-        (messages.FIX_ACTIONS), never from free text of the agent."""
+        """Run the approved fix of a proposal that has no task (it cannot survive a restart)."""
+        info = self._send_fix(cid, p, proposal_id, user_id)
+        if not info["proceed_verify"]:
+            return
+        inv_id = p.get("investigation_id") or self.investigations.get((cid, ""))
+        session_id = self.sessions.get(cid, "")
+        res = self._verify_fix(cid, inv_id, info, session_id, self.next_container(cid, "verify"))
+        if res.get("recovered"):
+            self.runbooks.draft(cid, info["fix"], user_id)
+
+    def run_execute_fix_step(self, row: dict, workflow_id: str, _step_run: dict) -> dict:
+        """The fix of a task (tasks.py): `row` is its approved proposal."""
+        with self.lock:
+            p = self.proposals.get(row["id"])
+            if p is None:
+                p = self.proposals[row["id"]] = self._proposal_entry(row)
+        return self._send_fix(row["slack_channel_id"], p, row["id"], row["decided_by"] or "", workflow_id)
+
+    def run_verify_step(self, task: dict, info: dict, workflow_id: str, step_run: dict) -> dict:
+        cid = task["payload"]["channel"]
+        name = turn_container_name(cid, "verify", workflow_id, step_run["attempt"])
+        return self._verify_fix(cid, task["investigation_id"], info, task["agent_session_id"] or "", name)
+
+    def _send_fix(self, cid: str, p: dict, proposal_id: str, user_id: str, workflow_id: str | None = None) -> dict:
+        """Send the approved fix once: the path and the parameter come from the fixed table
+        (messages.FIX_ACTIONS), never from free text of the agent. Returns `proceed_verify` and,
+        when true, what the verify turn needs."""
         fix, plan = p["fix"], p["plan"]
         inv_id = p.get("investigation_id") or self.investigations.get((cid, ""))
 
@@ -1479,7 +1535,7 @@ class Flow:
                 self.org_id,
                 action_id=proposal_id,
                 investigation_id=inv_id,
-                workflow_id=f"verify-{proposal_id}",
+                workflow_id=workflow_id or f"fix-{proposal_id}",
                 worker_id=self.workflow.worker_id,
                 send_fn=_send_outbound,
             )
@@ -1510,7 +1566,11 @@ class Flow:
                         f"Do not retry automatically — please check {plan['service']} to confirm whether the fix ran.",
                         "reconcile_required",
                     )
-                return
+                    return {"proceed_verify": False, "outcome": "unknown", "error": "reconcile_required"}
+                if dispatch_res.get("outcome") == "already_failed":
+                    self.fail(cid, "The fix call failed.", dispatch_res["dispatch"].get("outcome_detail") or
+                              f"HTTP status {dispatch_res['dispatch'].get('http_status')}")
+                    return {"proceed_verify": False, "outcome": "failed", "error": "the fix call failed"}
         else:
             _send_outbound()
 
@@ -1546,52 +1606,62 @@ class Flow:
                 )
             else:
                 self.fail(cid, "The fix call did not reach orders-sync.", str(e))
-            return
-        assert response is not None
-        status = response.status
+            return {"proceed_verify": False, "outcome": outcome, "error": str(e)}
         executed_at = now_iso()
-        self.events.add(cid, "fix_executed", {
-            **exec_ctx,
-            "action": plan["action"], "target": plan["service"], "param_names": param_names,
-            "http_status": status, "proposal_id": proposal_id,
-        }, investigation_id=inv_id, history_row=history_row({
-            "http_status": status, "body": response.body.decode("utf-8", errors="replace"),
-        }))
+        if response is not None:
+            status, body = response.status, response.body.decode("utf-8", errors="replace")
+        else:  # a worker sent it, recorded the success and stopped before it could say so
+            status, body = dispatch_res["dispatch"]["http_status"], ""
+        if response is not None or not self._fix_logged(cid, proposal_id):
+            self.events.add(cid, "fix_executed", {
+                **exec_ctx,
+                "action": plan["action"], "target": plan["service"], "param_names": param_names,
+                "http_status": status, "proposal_id": proposal_id,
+            }, investigation_id=inv_id, history_row=history_row({"http_status": status, "body": body}))
         self.update_quiet(cid, p["ts"], M.fix_proposal_message(fix, proposal_id, f"*Approved by <@{user_id}>*. Fix ran."))
         try:
             fix_res_ts = self.post(cid, M.fix_result_message(fix, status, user_id), proactive=True)
         except Exception as e:
             self.fail(cid, "I could not post the fix result.", str(e))
-            return
-        summary_ts = self.summary_ts.get(cid)
-        status_ts = summary_ts or fix_res_ts or ""
+            return {"proceed_verify": False, "outcome": "executed", "error": f"could not post the result: {e}"}
         if not 200 <= status < 300:
             self.fail(cid, "The fix call failed.", f"HTTP status {status}")
-            return
+            return {"proceed_verify": False, "outcome": "failed", "error": f"HTTP status {status}"}
         with self.lock:
             p["state"] = "executed"
         store_proposals.update_proposal_state(self.store, self.org_id, proposal_id, "executed")
+        return {
+            "proceed_verify": True, "user_id": user_id, "http_status": status, "executed_at": executed_at,
+            "result_ts": fix_res_ts, "fix": fix,
+            "agent_fix": {"action": plan["action"], "params": plan["params"], "target": plan["service"],
+                          "executed_at": executed_at, "approved_by": user_id},
+        }
 
+    def _fix_logged(self, cid: str, proposal_id: str) -> bool:
+        return any(ev.get("type") == "fix_executed" and (ev.get("data") or {}).get("proposal_id") == proposal_id
+                   for ev in self.events.get(cid))
+
+    def _verify_fix(self, cid: str, inv_id: str | None, info: dict, session_id: str, verify_name: str) -> dict:
+        """Resume the agent session to check the fix, and post what it found."""
+        fix_res_ts = info["result_ts"]
+        summary_ts = self.summary_ts.get(cid)
+        status_ts = summary_ts or fix_res_ts or ""
         if inv_id:
             self._transition_session(inv_id, "follow_up_running")
 
         # Spec 4.3.1: agent_resumed once, at the start of the verify turn.
-        session_id = self.sessions.get(cid, "")
-        verify_name = self.next_container(cid, "verify")
         self.events.add(cid, "agent_resumed", {
             "session_id": session_id, "container": verify_name, "host": socket.gethostname(),
         }, investigation_id=inv_id)
         res = self.agent_turn(cid, "verify", status_ts, {
-            "incident_id": cid, "session_id": session_id,
-            "fix": {"action": plan["action"], "params": plan["params"], "target": plan["service"],
-                    "executed_at": executed_at, "approved_by": user_id},
+            "incident_id": cid, "session_id": session_id, "fix": info["agent_fix"],
         }, name=verify_name, investigation_id=inv_id)
         if res is None:
             if inv_id:
                 self._transition_session(inv_id, "failed")
             # The turn ended with an error (already logged). Still log the end once.
             self.events.add(cid, "agent_finished", {"session_id": session_id, "ok": False}, investigation_id=inv_id)
-            return
+            return {"ok": False}
         if inv_id:
             self._transition_session(inv_id, "idle")
         body = res.get("result") or {}
@@ -1606,7 +1676,7 @@ class Flow:
                     quiet=True,
                 )
             if fix_res_ts and fix_res_ts != summary_ts:
-                self.update_quiet(cid, fix_res_ts, M.fix_result_message(fix, status, user_id))
+                self.update_quiet(cid, fix_res_ts, M.fix_result_message(info["fix"], info["http_status"], info["user_id"]))
         except Exception as e:
             self.fail(cid, "I could not post the recovery message.", str(e))
         # Spec 4.3.1: agent_finished once, after the verify turn ended
@@ -1614,8 +1684,7 @@ class Flow:
         self.events.add(cid, "agent_finished", {"session_id": res.get("session_id", session_id), "ok": True},
                         investigation_id=inv_id)
         # Feature B: after "Recovered", the runbook turn drafts a runbook for a person to approve.
-        if body.get("recovered"):
-            self.runbooks.draft(cid, fix, user_id)
+        return {"ok": True, "recovered": bool(body.get("recovered"))}
 
     # ---------- questions in the channel (feature A) ----------
 
