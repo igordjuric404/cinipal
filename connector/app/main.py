@@ -13,7 +13,7 @@ from slack_bolt.adapter.socket_mode import SocketModeHandler
 from slack_bolt.request import BoltRequest
 from slack_sdk import WebClient
 
-from . import audit, kb, metering
+from . import kb, legacy_import, metering
 from .actor import actor_client_from_env
 from .eventlog import EventLog
 from .flow import Flow
@@ -50,10 +50,14 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
         actor_client = actor_client_from_env()
     event_log_path = os.environ.get("EVENT_LOG_PATH", "/data/events.jsonl")
     try:
-        if audit.import_legacy_on_first_start(store, org_id, event_log_path):
-            print("audit import: the old event log was imported", flush=True)
+        cutover = legacy_import.import_legacy_events(store, org_id, event_log_path)
+        if cutover.status == "completed":
+            print(
+                f"legacy import: imported {cutover.verified_count} events from {event_log_path}",
+                flush=True,
+            )
     except Exception as e:  # incident response must still start; the next start tries again
-        print(f"audit import failed: {redact(e)}", flush=True)
+        print(f"legacy import failed: {redact(e)}", flush=True)
     events = EventLog(event_log_path, store=store, org_id=org_id)
     flow = Flow(
         app.client, auth["user_id"], auth.get("bot_id", ""), events,
