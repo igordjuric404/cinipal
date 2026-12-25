@@ -15,7 +15,7 @@ from starlette.routing import Match
 
 from api.errors import ApiError, ErrorCode, error_response, register_error_handlers
 
-from .api import analytics, auth, keys, mcp, slack_actor, users
+from .api import analytics, auth, connections, keys, mcp, slack_actor, users
 from .api import limits as limits_api
 from .api import sessions as sessions_api
 from .api import usage as usage_api
@@ -32,7 +32,7 @@ from .store import AuthStore
 log = logging.getLogger("cinipal.control")
 REFRESH_EVERY_S = 30
 # Unknown paths here are API errors, never the web app's index page.
-API_PREFIXES = ("api", "admin", "auth", "assets", "mcp", ".well-known")
+API_PREFIXES = ("api", "admin", "auth", "assets", "connections", "mcp", ".well-known")
 
 
 async def _refresh_loop(sessions: SessionService) -> None:
@@ -46,7 +46,8 @@ async def _refresh_loop(sessions: SessionService) -> None:
 
 def create_app(settings: Settings, store: AuthStore, org_id: str, *, oidc: OidcClient | None = None,
                clock: Clock = utc_now, rate_limiter: RateLimiter | None = None,
-               routers: Sequence[APIRouter] = (), limit_store=None, audit_store=None) -> FastAPI:
+               routers: Sequence[APIRouter] = (), limit_store=None, audit_store=None,
+               secret_store=None) -> FastAPI:
     oidc = oidc or OidcClient(settings)
     sessions = SessionService(settings, store, oidc, clock)
     rate_limiter = rate_limiter or MemoryRateLimiter()
@@ -66,6 +67,7 @@ def create_app(settings: Settings, store: AuthStore, org_id: str, *, oidc: OidcC
     app.state.rate_limiter = rate_limiter
     app.state.limit_store = limit_store if limit_store is not None else getattr(store, "db", None)
     app.state.audit_store = audit_store if audit_store is not None else getattr(store, "db", None)
+    app.state.secret_store = secret_store
     register_error_handlers(app)
 
     @app.middleware("http")
@@ -93,7 +95,7 @@ def create_app(settings: Settings, store: AuthStore, org_id: str, *, oidc: OidcC
         add_security_headers(response, settings)
         if (
             request.url.path in ("/mcp", "/settings/usage")
-            or request.url.path.startswith(("/auth/", "/api/", "/admin/", "/mcp/"))
+            or request.url.path.startswith(("/auth/", "/api/", "/admin/", "/connections/", "/mcp/"))
         ):
             response.headers["Cache-Control"] = "no-store"
         return response
@@ -115,6 +117,7 @@ def create_app(settings: Settings, store: AuthStore, org_id: str, *, oidc: OidcC
         return {"ok": True}
 
     app.include_router(auth.router)
+    app.include_router(connections.router)
     app.include_router(keys.router)
     app.include_router(users.router)
     app.include_router(limits_api.router)
