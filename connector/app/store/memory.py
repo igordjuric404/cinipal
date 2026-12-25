@@ -66,5 +66,6 @@ class MemoryStore:
 
     is_memory = True
 
-    def __init__(self, db: MemoryDatabase | None = None):
+    def __init__(self, db: MemoryDatabase | None = None, *, crypto=None):
         self.db = db if db is not None else MemoryDatabase()
+        self.crypto = crypto

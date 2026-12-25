@@ -46,8 +46,9 @@ class PostgresStore:
 
     is_memory = False
 
-    def __init__(self, database_url: str):
+    def __init__(self, database_url: str, *, crypto=None):
         self.database_url = database_url
+        self.crypto = crypto
 
     @contextmanager
     def connection(self) -> Iterator[psycopg.Connection]:

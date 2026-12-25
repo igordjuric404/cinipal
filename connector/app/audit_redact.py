@@ -74,20 +74,29 @@ DEFAULT_PII_PATTERNS: dict[str, bool] = {name: True for name in PATTERN_TO_ENTIT
 
 # Sub-field allow-list for `seen_before` on `root_cause_posted`.
 SEEN_BEFORE_ALLOWLIST = frozenset({"runbook_id", "source", "count", "exists"})
+PERMISSION_CHANGE_ALLOWLIST = frozenset({"field", "from", "to"})
 
 # Strict per-activity_type payload allow-list (REQ-GOV-097).
 # Tool `params`, tool response bodies (`result`, `response_body`, ...) and free-text `reason`
 # are intentionally excluded from every list.
 ACTIVITY_ALLOWLIST: dict[str, frozenset[str]] = {
     # Action events
-    "action_proposed": frozenset({"type", "message_ts", "allowed", "action", "target", "param_names"}),
-    "action_approved": frozenset({"type", "click_source"}),
-    "action_rejected": frozenset({"type"}),
-    "action_executed": frozenset({"type", "action", "target", "http_status", "param_names"}),
+    "action_proposed": frozenset({"type", "message_ts", "allowed", "action", "target", "param_names", "policy_reason"}),
+    "action_approved": frozenset({"type", "click_source", "policy_reason"}),
+    "action_rejected": frozenset({"type", "policy_reason"}),
+    "action_executed": frozenset({"type", "action", "target", "http_status", "param_names", "policy_reason"}),
+    "action_failed": frozenset({
+        "type", "action", "target", "http_status", "param_names", "error_kind", "policy_reason",
+    }),
+    "action_unknown": frozenset({
+        "type", "action", "target", "http_status", "param_names", "error_kind", "policy_reason",
+    }),
     "action_click_after_end": frozenset({"type", "approve", "click_source"}),
     "action_click_refused": frozenset({"type", "approve", "source", "click_source"}),
     "action_proposed_after_end": frozenset({"type"}),
     "actions_ended": frozenset({"type", "reset", "pending_proposals"}),
+    # Tool permission policy changes (M12-01, REQ-ADM-018)
+    "tool_permissions_updated": frozenset({"type", "changes", "tool", "integration_key"}),
     # Investigation events
     "agent_started": frozenset({
         "type", "session_id", "container", "auth", "api_key_source",
@@ -183,6 +192,9 @@ ACTIVITY_ALLOWLIST: dict[str, frozenset[str]] = {
     # Access control denials (M15-02)
     "follow_up_denied": frozenset({"type", "action", "surface", "session_id"}),
     "access_denied": frozenset({"type", "action", "required_role"}),
+    # Post-incident self-assessment and repeat-work detection (M13-05)
+    "self_assessment": frozenset({"type", "root_cause_right", "confidence", "session_id"}),
+    "repeat_detected": frozenset({"type", "alert_rule", "runbook_path", "permalink"}),
 }
 
 DEFAULT_ALLOWLIST = frozenset({"type", "message_ts", "ts", "http_status", "ok"})
@@ -488,6 +500,29 @@ def _redact_string_list(value: Any, *, patterns: dict[str, bool]) -> list[str]:
     ]
 
 
+def _redact_permission_changes(value: Any, *, patterns: dict[str, bool]) -> list[dict[str, Any]]:
+    if not isinstance(value, (list, tuple)):
+        return []
+    out: list[dict[str, Any]] = []
+    for item in value:
+        if not isinstance(item, dict):
+            continue
+        entry: dict[str, Any] = {}
+        for k in ("field", "from", "to"):
+            if k not in item:
+                continue
+            v = item[k]
+            if v is None:
+                entry[k] = None
+            elif isinstance(v, str):
+                entry[k] = redact_text(v, patterns=patterns)
+            elif isinstance(v, (int, float, bool)):
+                entry[k] = v
+        if "field" in entry:
+            out.append(entry)
+    return out
+
+
 def redact_payload(
     category: str,
     activity_type: str,
@@ -534,6 +569,9 @@ def redact_payload(
                 sb = _redact_seen_before(value, patterns=active_patterns)
                 if sb is not None:
                     cleaned[key] = sb
+                continue
+            if key == "changes":
+                cleaned[key] = _redact_permission_changes(value, patterns=active_patterns)
                 continue
             if key in ("evidence_refs", "param_names"):
                 cleaned[key] = _redact_string_list(value, patterns=active_patterns)

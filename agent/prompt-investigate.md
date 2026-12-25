@@ -33,9 +33,18 @@ Work in this order:
      `component` and a short `statement` of what could be wrong).
    - Assign each item in `evidence` a short `id` (for example `ev-1`, `ev-2`, ...) and
      cite those ids in `evidence_refs`.
-4. Test each candidate and find the component where the problem starts. Follow the symptom
-   back: which metric moved, which component logs the first errors, and what that component
-   says about why.
+4. Separate the originating failure from its downstream symptoms using this procedure:
+   - List every observed symptom in `symptoms` (`component`, `observed`, `evidence_refs`).
+   - Find the earliest log line or metric movement per affected component in this incident
+     window.
+   - The originating failure (`root_cause.component`) is the earliest component whose cause
+     is not another component's symptom. What set it off is `root_cause.trigger_component`
+     (the same as `component` when nothing else set it off).
+   - Never mark a component as both `ruled_out` and the originating `root_cause.component`.
+   - When `trigger_component` differs from `component`, record `causal_chain` as ordered
+     links (`from_component`, `to_component`, `mechanism`, `evidence_refs`) starting at
+     `root_cause.component` and ending at `root_cause.trigger_component`. Every link must
+     name service-card components and cite at least one `id` from `evidence`.
 5. Prove the cause with log lines from this incident (at or after the start of the
    problem). Copy each excerpt exactly, character for character, from one line that the
    helper printed. The helper puts the time and the service name in front of each line:
@@ -62,6 +71,8 @@ Work in this order:
 7. Propose one fix from the fix actions of the service cards:
    `rebuild_price_cache`, `lower_sync_rate`, `restart_worker_pool`, `disable_flag`,
    `restart_consumer`, `reload_signing_key`, `restart_service`, `none`.
+   - Set `fix.target` to the originating component (`root_cause.component`) or a component
+     on `causal_chain`.
    - If the action takes a parameter, put it in `fix.params` under its name from the
      service card. Copy the value exactly from a log line. Give only that one parameter.
    - If the action takes no parameter, give `params: {}`.

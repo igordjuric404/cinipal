@@ -55,7 +55,10 @@ def test_schema_component_lists_are_identical():
     b = schema_enum("properties", "root_cause", "properties", "trigger_component")
     c = schema_enum("properties", "ruled_out", "items", "properties", "component")
     d = schema_enum("properties", "hypotheses", "items", "properties", "component")
-    assert a == b == c == d
+    e = schema_enum("properties", "symptoms", "items", "properties", "component")
+    f = schema_enum("properties", "causal_chain", "items", "properties", "from_component")
+    g = schema_enum("properties", "causal_chain", "items", "properties", "to_component")
+    assert a == b == c == d == e == f == g
     assert tuple(a) == CANDIDATE_COMPONENTS
     assert tuple(schema_enum("properties", "hypotheses", "items", "properties", "status")) == HYPOTHESIS_STATUSES
 

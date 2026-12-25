@@ -551,3 +551,44 @@ class EnvelopeCrypto:
             raise DecryptionError("envelope token is malformed or truncated")
         key_id = str(uuid.UUID(bytes=raw[1:17]))
         return self.decrypt_with_key(org_id, purpose, record_id, key_id, raw[17:])
+
+    def encrypt_text(self, org_id: str, purpose: str, record_id: str, text: str) -> bytes:
+        """Encrypt a UTF-8 string into a self-contained envelope token."""
+        if not isinstance(text, str):
+            raise TypeError("text must be str")
+        return self.encrypt(org_id, purpose, record_id, text.encode("utf-8"))
+
+    def decrypt_text(self, org_id: str, purpose: str, record_id: str, token: bytes) -> str:
+        """Decrypt a self-contained envelope token back to a UTF-8 string."""
+        raw = self.decrypt(org_id, purpose, record_id, token)
+        try:
+            return raw.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise DecryptionError("decrypted payload is not valid UTF-8") from exc
+
+    def encrypt_json(self, org_id: str, purpose: str, record_id: str, value: Any) -> bytes:
+        """Encrypt a JSON-serializable value into a self-contained envelope token."""
+        encoded = json.dumps(value, separators=(",", ":"), sort_keys=True).encode("utf-8")
+        return self.encrypt(org_id, purpose, record_id, encoded)
+
+    def decrypt_json(self, org_id: str, purpose: str, record_id: str, token: bytes) -> Any:
+        """Decrypt a self-contained envelope token back to a JSON value."""
+        text = self.decrypt_text(org_id, purpose, record_id, token)
+        try:
+            return json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise DecryptionError("decrypted payload is not valid JSON") from exc
+
+
+def extract_nonce(token: bytes, *, envelope: bool = True) -> bytes:
+    """Return the 12-byte AES-256-GCM nonce from an envelope token or raw ciphertext."""
+    raw = bytes(token)
+    if envelope:
+        if len(raw) < 1 + 16 + 1 + NONCE_BYTES + TAG_BYTES or raw[:1] != ENVELOPE_VERSION:
+            raise DecryptionError("envelope token is malformed or truncated")
+        if raw[17:18] != CIPHERTEXT_VERSION:
+            raise DecryptionError("ciphertext version is unsupported")
+        return raw[18 : 18 + NONCE_BYTES]
+    if len(raw) < 1 + NONCE_BYTES + TAG_BYTES or raw[:1] != CIPHERTEXT_VERSION:
+        raise DecryptionError("ciphertext is malformed or truncated")
+    return raw[1 : 1 + NONCE_BYTES]

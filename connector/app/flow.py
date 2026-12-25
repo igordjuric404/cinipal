@@ -4,12 +4,15 @@ Slow work runs in threads. All agent turns of one channel (investigate, verify, 
 runbook) go through one queue per channel, so they run one after the other, never two at once.
 """
 
+import errno
+import http.client
 import json
 import os
 import re
 import socket
 import threading
 import time
+import urllib.error
 import uuid
 from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -18,7 +21,7 @@ from typing import Callable
 
 from slack_sdk import WebClient
 
-from . import budget, caps, kb, limits, metering
+from . import audit, budget, caps, causal, kb, limits, metering
 from . import messages as M
 from .actor import ActorResult
 from .agent import TIMEOUT, container_name, run_turn
@@ -52,6 +55,46 @@ RETRYABLE_RE = re.compile(r"\b(429|529)\b|rate.?limit|overloaded|too many reques
 
 def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def classify_transport_error(exc: BaseException) -> str:
+    """Classify a transport error from a write call (D18, REQ-WF-095).
+
+    Returns 'failed' when the request definitely did not leave the client (e.g. connection
+    refused, DNS failure), and 'unknown' when the request may have been sent (e.g. timeout,
+    connection reset, remote disconnect). Never retries either branch.
+    """
+    seen: set[int] = set()
+    cur: BaseException | None = exc
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        if isinstance(cur, (ConnectionRefusedError, socket.gaierror)):
+            return "failed"
+        if isinstance(cur, OSError) and cur.errno == errno.ECONNREFUSED:
+            return "failed"
+        if isinstance(
+            cur,
+            (
+                TimeoutError,
+                socket.timeout,
+                http.client.RemoteDisconnected,
+                http.client.IncompleteRead,
+                http.client.BadStatusLine,
+                ConnectionResetError,
+                BrokenPipeError,
+                ConnectionAbortedError,
+            ),
+        ):
+            return "unknown"
+        if isinstance(cur, urllib.error.URLError):
+            reason = cur.reason
+            if isinstance(reason, BaseException):
+                cur = reason
+                continue
+            if isinstance(reason, str) and "refused" in reason.lower():
+                return "failed"
+        cur = cur.__cause__ or cur.__context__
+    return "unknown"
 
 
 class Flow:
@@ -107,11 +150,43 @@ class Flow:
         self.restore()
         self.runbooks = Runbooks(self)  # feature B: the runbook draft after "Recovered"
 
+    def _action_audit_context(
+        self,
+        cid: str,
+        inv_id: str | None,
+        *,
+        approver_id: str | None = None,
+        origin: str | None = None,
+        credential_used: str | None = None,
+    ) -> dict:
+        """Build M12-01 action audit fields (requester, approver, policy, origin, alert)."""
+        inv = store_investigations.get_investigation(self.store, self.org_id, inv_id) if inv_id else None
+        requester_id = (inv or {}).get("starter_id") or (inv or {}).get("owner_id") or "agent"
+        resolved_origin = origin if origin in audit.ORIGINS else ((inv or {}).get("origin") or "slack")
+        if resolved_origin not in audit.ORIGINS:
+            resolved_origin = "slack"
+        alert_id = (inv or {}).get("alert_record_id")
+        if not alert_id and (inv or {}).get("trigger_source") in ("alert", "judge"):
+            alert_id = cid
+        ctx: dict = {
+            "requester_id": requester_id,
+            "policy_applied": "none",
+            "policy_reason": "no_policy_configured",
+            "permission": "needs_approval",
+            "origin": resolved_origin,
+        }
+        if approver_id:
+            ctx["approver_id"] = approver_id
+        if alert_id:
+            ctx["alert_id"] = alert_id
+        if credential_used:
+            ctx["credential_used"] = credential_used
+        return ctx
+
     def _check_budget(self, turn: str) -> budget.BudgetCheckResult:
         cls = budget.class_for_turn(turn)
         now = self.clock() if self.clock is not None else datetime.now(timezone.utc)
         return budget.check_and_take(self.store, self.org_id, cls, now=now)
-
     def _proposal_entry(self, row: dict) -> dict:
         fix = {
             "action": row["action"],
@@ -933,6 +1008,12 @@ class Flow:
         self._transition_session(inv_id, "idle")
         body = result.get("result") or {}
         try:
+            body, causal_check = causal.apply_causal_consistency(
+                body,
+                store=self.store,
+                org_id=self.org_id,
+                investigation_id=inv_id,
+            )
             recorded = store_hypotheses.record_investigate_result(
                 self.store, self.org_id, inv_id, body
             )
@@ -949,6 +1030,8 @@ class Flow:
                     "fix_action": (body.get("fix") or {}).get("action"),
                     "evidence_refs": [ev_row["id"]] if ev_row and ev_row.get("id") else [],
                     "hypothesis_ids": [h["id"] for h in recorded["hypotheses"]],
+                    "causal_ok": causal_check.ok,
+                    "causal_issues": causal_check.reasons,
                 },
                 investigation_id=inv_id,
             )
@@ -957,7 +1040,14 @@ class Flow:
             with self.lock:
                 ended = self.ended_channels.get(cid)  # the judge incident ended: no active buttons
             ts = self.post(
-                cid, M.fix_proposal_message(fix, proposal_id, f"*{ended}*" if ended else None), proactive=True
+                cid,
+                M.fix_proposal_message(
+                    fix,
+                    proposal_id,
+                    f"*{ended}*" if ended else None,
+                    target_warning=causal_check.fix_target_mismatch,
+                ),
+                proactive=True,
             )
             plan = M.fix_plan(fix)
             if plan["runnable"]:
@@ -982,10 +1072,20 @@ class Flow:
                     state=prop_state,
                 )
                 if late and ts:
-                    self.update_quiet(cid, ts, M.fix_proposal_message(fix, proposal_id, f"*{late}*"))
+                    self.update_quiet(
+                        cid,
+                        ts,
+                        M.fix_proposal_message(
+                            fix,
+                            proposal_id,
+                            f"*{late}*",
+                            target_warning=causal_check.fix_target_mismatch,
+                        ),
+                    )
             if ended or (plan["runnable"] and late):
                 self.events.add(cid, "proposal_after_end", {"proposal_id": proposal_id}, investigation_id=inv_id)
             self.events.add(cid, "fix_proposed", {
+                **self._action_audit_context(cid, inv_id),
                 "proposal_id": proposal_id, "action": fix.get("action"),
                 "target": plan["service"] or fix.get("target"), "params": plan["params"],
                 "allowed": plan["runnable"], "message_ts": ts,
@@ -1178,14 +1278,19 @@ class Flow:
         word = "Approved" if approve else "Denied"
         decision = f"*{word} by <@{user_id}>*" + ("" if approve else ". No fix will run.")
         self.update_quiet(cid, ts, M.fix_proposal_message(fix, proposal_id, decision))
+        click_origin = source if source in audit.ORIGINS else "slack"
+        inv_id = p.get("investigation_id")
         if not approve:
-            self.events.add(cid, "fix_denied", {"user_id": user_id, "proposal_id": proposal_id},
-                            investigation_id=p.get("investigation_id"))
+            self.events.add(cid, "fix_denied", {
+                **self._action_audit_context(cid, inv_id, approver_id=user_id, origin=click_origin),
+                "user_id": user_id, "proposal_id": proposal_id,
+            }, investigation_id=inv_id)
             return
         self.events.add(cid, "fix_approved", {
+            **self._action_audit_context(cid, inv_id, approver_id=user_id, origin=click_origin),
             "user_id": user_id, "user_name": user.get("real_name") or user.get("name", ""),
             "proposal_id": proposal_id, "click_source": source,
-        }, investigation_id=p.get("investigation_id"))
+        }, investigation_id=inv_id)
         self.execute(cid, p, proposal_id, user_id)
 
     def ended_click(self, p: dict, proposal_id: str, user_id: str, approve: bool, source: str, text: str) -> None:
@@ -1218,6 +1323,10 @@ class Flow:
                 result=result,
             )
 
+        param_names = sorted(plan["params"].keys()) if isinstance(plan.get("params"), dict) else []
+        exec_ctx = self._action_audit_context(
+            cid, inv_id, approver_id=user_id, credential_used="orders_sync_internal",
+        )
         try:
             response = self.outbound.request(
                 "POST",
@@ -1231,16 +1340,41 @@ class Flow:
                 result_limit=MAX_RESULT_BYTES,
             )
         except Exception as e:
+            outcome = classify_transport_error(e)
+            hist = history_row({"http_status": None, "outcome": outcome, "error": str(e)})
+            event_payload = {
+                **exec_ctx,
+                "action": plan["action"], "target": plan["service"], "param_names": param_names,
+                "proposal_id": proposal_id, "outcome": outcome, "error_kind": type(e).__name__,
+            }
             try:
-                store_action_history.insert(self.store, history_row({"http_status": None, "error": str(e)}))
+                if outcome == "unknown":
+                    self.events.add(cid, "fix_unknown", event_payload, investigation_id=inv_id, history_row=hist)
+                else:
+                    self.events.add(cid, "fix_failed", event_payload, investigation_id=inv_id, history_row=hist)
             except Exception as err:
-                print(f"action history row not written: {M.redact(err)}", flush=True)
-            self.fail(cid, "The fix call did not reach orders-sync.", str(e))
+                print(f"action audit/history row not written: {M.redact(err)}", flush=True)
+            with self.lock:
+                p["state"] = outcome
+            store_proposals.update_proposal_state(self.store, self.org_id, proposal_id, outcome)
+            if outcome == "unknown":
+                self.update_quiet(
+                    cid, p["ts"],
+                    M.fix_proposal_message(fix, proposal_id, f"*Approved by <@{user_id}>*. Outcome unknown."),
+                )
+                self.fail(
+                    cid,
+                    f"Fix outcome is Unknown (timed out or connection dropped after sending). "
+                    f"Do not retry automatically — please check {plan['service']} to confirm whether the fix ran.",
+                    str(e),
+                )
+            else:
+                self.fail(cid, "The fix call did not reach orders-sync.", str(e))
             return
         status = response.status
         executed_at = now_iso()
-        param_names = sorted(plan["params"].keys()) if isinstance(plan.get("params"), dict) else []
         self.events.add(cid, "fix_executed", {
+            **exec_ctx,
             "action": plan["action"], "target": plan["service"], "param_names": param_names,
             "http_status": status, "proposal_id": proposal_id,
         }, investigation_id=inv_id, history_row=history_row({
