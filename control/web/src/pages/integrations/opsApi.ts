@@ -47,16 +47,59 @@ export interface CustomMcpServer {
   last_checked_at: string;
 }
 
+export type WebhookSource =
+  | "grafana"
+  | "pagerduty"
+  | "datadog"
+  | "opsgenie"
+  | "custom"
+  | "sentry"
+  | "cloudwatch"
+  | "incident_channel";
+
+export type WebhookConnectionKind = "generic" | "sentry" | "grafana" | "cloudwatch" | "poller" | "channel";
+
 export interface WebhookEndpoint {
   id: string;
   name: string;
-  source: "grafana" | "pagerduty" | "datadog" | "opsgenie" | "custom";
+  kind: WebhookConnectionKind;
+  source: WebhookSource;
   endpoint_url: string;
-  signing_secret_hint: string;
+  channel_endpoint_url: string;
+  token_prefix: string;
+  token_created_at: string | null;
+  created_at: string | null;
+  disabled_at: string | null;
   auto_investigate: boolean;
   min_severity: "critical" | "warning" | "info";
   deliveries_24h: number;
   enabled: boolean;
+  health_status: "healthy" | "unhealthy" | null;
+  last_health_at: string | null;
+  last_health_errors: string[];
+}
+
+export interface WebhookEndpointWithToken extends WebhookEndpoint {
+  token: string;
+}
+
+export interface NormalizedTestAlert {
+  id: string;
+  source_id: string;
+  fingerprint: string;
+  action: "fire" | "warn" | "resolve";
+  time: string;
+  labels: Record<string, unknown>;
+  annotations: Record<string, unknown>;
+}
+
+export interface WebhookHealthCheckResult {
+  ok: boolean;
+  status: "healthy" | "unhealthy";
+  errors: string[];
+  missing_fields: string[];
+  alerts: NormalizedTestAlert[];
+  checked_at: string;
 }
 
 export interface SlackChannelRule {
@@ -91,17 +134,26 @@ export const createCustomMcpServer = (body: {
 export const testCustomMcpServer = (id: string) =>
   api.post<CustomMcpServer>(`/api/v1/integrations/mcp-servers/${id}/test`);
 
-export const listWebhookEndpoints = () => api.get<{ items: WebhookEndpoint[] }>("/api/v1/integrations/webhooks");
+export const listWebhookEndpoints = () =>
+  api.get<{ items: WebhookEndpoint[]; next_cursor?: string | null }>("/api/v1/alert-connections");
 
 export const createWebhookEndpoint = (body: {
   name: string;
   source: WebhookEndpoint["source"];
+  kind?: WebhookConnectionKind;
   auto_investigate: boolean;
   min_severity: WebhookEndpoint["min_severity"];
-}) => api.post<WebhookEndpoint>("/api/v1/integrations/webhooks", body);
+  template?: Record<string, unknown>;
+}) => api.post<WebhookEndpointWithToken>("/api/v1/alert-connections", body);
 
 export const toggleWebhookEndpoint = (id: string, enabled: boolean) =>
-  api.put<WebhookEndpoint>(`/api/v1/integrations/webhooks/${id}`, { enabled });
+  api.put<WebhookEndpoint>(`/api/v1/alert-connections/${id}`, { enabled });
+
+export const rotateWebhookToken = (id: string) =>
+  api.post<WebhookEndpointWithToken>(`/api/v1/alert-connections/${id}/rotate-token`);
+
+export const testWebhookEndpoint = (id: string, payload: unknown) =>
+  api.post<WebhookHealthCheckResult>(`/api/v1/alert-connections/${id}/test`, { payload });
 
 export const getSlackBehavior = () => api.get<SlackBehaviorConfig>("/api/v1/integrations/slack-behavior");
 
