@@ -9,8 +9,6 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from .config import CHECKPOINTS
-
 STATE_VERSION = 1
 
 
@@ -41,16 +39,6 @@ def _default_state(weekly_cap: float) -> dict[str, Any]:
         "version": STATE_VERSION,
         "updated_at": utc_now_iso(),
         "tickets": {},
-        "checkpoints": {
-            cp.id: {
-                "status": "pending",
-                "title": cp.title,
-                "triggered_at": None,
-                "approved_at": None,
-                "note": "",
-            }
-            for cp in CHECKPOINTS
-        },
         "cloud_acu": {
             "week_key": iso_week_key(),
             "cap_acus": float(weekly_cap),
@@ -81,19 +69,6 @@ class StateStore:
             loaded = json.loads(raw)
             base = _default_state(self.weekly_cloud_acu_cap)
             base.update(loaded)
-            # Ensure all defined checkpoints exist even after upgrades
-            cps = base.setdefault("checkpoints", {})
-            for cp in CHECKPOINTS:
-                cps.setdefault(
-                    cp.id,
-                    {
-                        "status": "pending",
-                        "title": cp.title,
-                        "triggered_at": None,
-                        "approved_at": None,
-                        "note": "",
-                    },
-                )
             acu = base.setdefault("cloud_acu", {})
             acu["cap_acus"] = float(self.weekly_cloud_acu_cap)
             self.data = base
@@ -249,28 +224,6 @@ class StateStore:
             rec["updated_at"] = utc_now_iso()
             self.save()
             return True
-
-    def checkpoint_status(self, checkpoint_id: str) -> str:
-        with self._lock:
-            return self.data["checkpoints"][checkpoint_id]["status"]
-
-    def trigger_checkpoint(self, checkpoint_id: str) -> bool:
-        with self._lock:
-            cp = self.data["checkpoints"][checkpoint_id]
-            if cp["status"] != "pending":
-                return False
-            cp["status"] = "waiting_approval"
-            cp["triggered_at"] = utc_now_iso()
-            self.save()
-            return True
-
-    def approve_checkpoint(self, checkpoint_id: str, note: str = "") -> None:
-        with self._lock:
-            cp = self.data["checkpoints"][checkpoint_id]
-            cp["status"] = "approved"
-            cp["approved_at"] = utc_now_iso()
-            cp["note"] = note
-            self.save()
 
     def can_escalate_to_cloud(self) -> bool:
         with self._lock:

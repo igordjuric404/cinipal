@@ -1,4 +1,4 @@
-"""Configuration, model routing, checkpoint definitions, and diff guardrails."""
+"""Configuration, model routing, and diff guardrails."""
 from __future__ import annotations
 
 import re
@@ -33,76 +33,6 @@ SHARED_CORE_DIRS: tuple[str, ...] = (
     "control/",
     "docs/plan/",
 )
-
-
-@dataclass(frozen=True)
-class CheckpointDef:
-    id: str
-    title: str
-    aliases: tuple[str, ...]
-    trigger_tickets: tuple[str, ...]
-    gated_dep_roots: frozenset[str]
-    gated_epics_exempt: frozenset[str] = frozenset()
-    exempt_tickets: frozenset[str] = frozenset()
-    description: str = ""
-
-
-CHECKPOINTS: tuple[CheckpointDef, ...] = (
-    CheckpointDef(
-        id="checkpoint_1_m01_recovery",
-        title="Checkpoint 1: M01 queue & crash recovery done",
-        aliases=("1", "m01", "checkpoint-1", "checkpoint_1"),
-        trigger_tickets=("M01-04",),
-        gated_dep_roots=frozenset({"M01-02", "M01-03", "M01-04", "M01-06"}),
-        gated_epics_exempt=frozenset({"M01"}),
-        exempt_tickets=frozenset({"M06-01", "M06-02"}),
-        description=(
-            "Wait for Igor's approval after M01-04 (queue crash recovery) is done "
-            "before admitting post-M01 tickets that depend on durable queue guarantees. "
-            "M06-01 and M06-02 are never blocked by this checkpoint."
-        ),
-    ),
-    CheckpointDef(
-        id="checkpoint_2_m03_writes",
-        title="Checkpoint 2: Before any real write (M03 demo proof)",
-        aliases=("2", "m03", "checkpoint-2", "checkpoint_2"),
-        trigger_tickets=("M03-03", "M03-08", "M03-09"),
-        gated_dep_roots=frozenset({"M03-03", "M03-04", "M03-08"}),
-        gated_epics_exempt=frozenset({"M03"}),
-        exempt_tickets=frozenset(),
-        description=(
-            "Wait for Igor's approval after M03 write-gate enforcement, execution, and "
-            "action history are done and demo-proven before enabling any external write adapter."
-        ),
-    ),
-    CheckpointDef(
-        id="checkpoint_3_live_paging",
-        title="Checkpoint 3: Before live paging",
-        aliases=("3", "m08", "checkpoint-3", "checkpoint_3"),
-        trigger_tickets=("M08-10",),
-        gated_dep_roots=frozenset({"M08-10"}),
-        gated_epics_exempt=frozenset(),
-        exempt_tickets=frozenset(),
-        description=(
-            "Wait for Igor's approval and 1-week shadow mode evidence after M08-10 "
-            "before switching M08 from shadow mode to live paging."
-        ),
-    ),
-)
-
-CHECKPOINT_BY_ID: dict[str, CheckpointDef] = {c.id: c for c in CHECKPOINTS}
-
-
-def resolve_checkpoint_id(name: str) -> str:
-    """Resolve a checkpoint id or alias (e.g. '1', 'm01', 'checkpoint_1_m01_recovery')."""
-    key = name.strip().lower()
-    if key in CHECKPOINT_BY_ID:
-        return key
-    for cp in CHECKPOINTS:
-        if key in cp.aliases:
-            return cp.id
-    valid = ", ".join(cp.id for cp in CHECKPOINTS)
-    raise ValueError(f"Unknown checkpoint {name!r}. Valid checkpoints: {valid}")
 
 
 @dataclass
@@ -156,10 +86,6 @@ class OrchestratorConfig:
     @property
     def runs_dir(self) -> Path:
         return self.state_dir / "runs"
-
-    @property
-    def checkpoints_dir(self) -> Path:
-        return self.state_dir / "checkpoints"
 
 
 def is_risky_core_ticket(ticket: dict) -> bool:

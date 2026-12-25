@@ -11,7 +11,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from .config import CHECKPOINT_BY_ID, LOCKED_PREFIXES, OrchestratorConfig, is_credential_path
+from .config import LOCKED_PREFIXES, OrchestratorConfig, is_credential_path
 from .scheduler import load_plan_state
 from .state import StateStore
 from .worker import diff_summary, remove_worktree
@@ -509,51 +509,6 @@ def write_escalation_bundle(
     return bundle_dir
 
 
-def write_checkpoint_summary(
-    *,
-    config: OrchestratorConfig,
-    state: StateStore,
-    checkpoint_id: str,
-) -> Path:
-    """Write a human-readable checkpoint summary for Igor's approval."""
-    cp = CHECKPOINT_BY_ID[checkpoint_id]
-    cp_state = state.data["checkpoints"][checkpoint_id]
-    config.checkpoints_dir.mkdir(parents=True, exist_ok=True)
-    out_path = config.checkpoints_dir / f"{checkpoint_id}.md"
-
-    completed = [
-        (tid, rec)
-        for tid, rec in sorted(state.data["tickets"].items())
-        if rec.get("status") == "completed"
-    ]
-    lines = [
-        f"# {cp.title}",
-        "",
-        f"- **Checkpoint ID:** `{cp.id}`",
-        f"- **Status:** `{cp_state['status']}`",
-        f"- **Triggered at:** `{cp_state.get('triggered_at')}`",
-        f"- **Trigger tickets:** {', '.join(cp.trigger_tickets)}",
-        "",
-        "## What this gate guards",
-        cp.description,
-        "",
-        "## How to approve",
-        "```bash",
-        f"python3 scripts/local_orchestrator.py approve {cp.id} --note \"Verified\"",
-        "```",
-        "",
-        "## Tickets completed so far in local state",
-    ]
-    if completed:
-        for tid, rec in completed:
-            lines.append(f"- `{tid}` — commit `{rec.get('commit_sha', '')[:8]}` ({rec.get('model', '')})")
-    else:
-        lines.append("- (none recorded yet)")
-    lines.append("")
-    out_path.write_text("\n".join(lines), encoding="utf-8")
-    return out_path
-
-
 def generate_handover_report(
     *,
     config: OrchestratorConfig,
@@ -601,13 +556,6 @@ def generate_handover_report(
                 lines.append(f"  - Escalation bundle: `{bundle}`")
     else:
         lines.append("- None")
-
-    lines += ["", "## Checkpoints", "| Checkpoint | Status | Triggered | Approved |", "|---|---|---|---|"]
-    for cp_id, cp_rec in state.data["checkpoints"].items():
-        lines.append(
-            f"| `{cp_id}` | {cp_rec.get('status')} | {cp_rec.get('triggered_at') or '—'} | "
-            f"{cp_rec.get('approved_at') or '—'} |"
-        )
 
     lines += [
         "",

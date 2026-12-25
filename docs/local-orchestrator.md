@@ -63,22 +63,7 @@ python3 scripts/local_orchestrator.py run --workers 3 --push-cadence epic
 - **Diff guardrails:** Before integrating, the orchestrator rejects any diff touching `.env`/credentials, `docs/plan/TRACKER.md`, paths outside the repo, or locked files (`e2e/`, `agent/fixtures/`, `deploy/sim/`) unless the ticket explicitly authorizes a lock update.
 - **Serialized integrator (`.local-orchestrator/integrate.lock`):** One ticket integrates at a time — rebase onto `main`, set `status: done`, append `TRACKER.md` Activity log, run `python3 -I scripts/plan.py --write`, run serialized `plan.py`, `e2e/LOCK.sha256`, `make lint`, and `make test` (avoiding Docker `cinipal-unit:latest` tag/container collisions), squash-commit one D6 commit (`<ticket-id>: <title>`) onto `main`, remove the worktree, and push on epic completion (`--push-cadence epic|ticket|never`).
 
-## 5. Three Human Approval Checkpoints
-
-When a checkpoint trigger completes, the orchestrator stops admitting gated tickets and writes a summary under `.local-orchestrator/checkpoints/<gate>.md`.
-
-| Gate | Alias | Trigger | Blocks until approved |
-|---|---|---|---|
-| `checkpoint_1_m01_recovery` | `1` / `m01` | `M01-04` is `done` | Post-M01 tickets depending on durable queue/recovery (`M06-01` and `M06-02` are **never** blocked) |
-| `checkpoint_2_m03_writes` | `2` / `m03` | `M03-03`, `M03-08`, `M03-09` are `done` | Non-M03 tickets/adapters depending on M03 write enforcement/execution |
-| `checkpoint_3_live_paging` | `3` / `m08` | `M08-10` (shadow mode) is `done` | Live paging activation (requires 1-week shadow evidence) |
-
-Approve a gate once verified:
-```bash
-python3 scripts/local_orchestrator.py approve 1 --note "M01 crash recovery verified"
-```
-
-## 6. Crash Recovery & Handover Reports
+## 5. Crash Recovery & Handover Reports
 
 - **Crash-safe state:** `.local-orchestrator/state.json` (git-ignored) is written atomically (`fsync` + `os.replace`). On restart after a crash or `Ctrl-C`, dead `running` workers are reconciled automatically without losing attempt counts.
 - **Logs & ATIF exports:** Stored per run under `.local-orchestrator/runs/<UTC>/` (prompt, stdout/stderr log, ATIF `--export` JSON, check logs, escalation bundles, and `REPORT-<date>.md`).

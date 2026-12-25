@@ -2,8 +2,8 @@
 """Local Devin CLI orchestrator for Cinipal plan tickets.
 
 Runs 2-3 parallel git-worktree workers using `devin -p` with free local SWE-2.1 models,
-serializes rebase/tracker/verification/D6 commits to `main`, enforces Igor's 3 checkpoints,
-and escalates to cloud only after 2 local failures (tracked against the 100 ACU weekly cap).
+serializes rebase/tracker/verification/D6 commits to `main`, and escalates to cloud only
+after 2 local failures (tracked against the 100 ACU weekly cap).
 
 Standard library only. See docs/local-orchestrator.md for usage instructions.
 """
@@ -21,15 +21,10 @@ SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
-from orchestrator.config import (  # noqa: E402
-    CHECKPOINTS,
-    OrchestratorConfig,
-    resolve_checkpoint_id,
-)
+from orchestrator.config import OrchestratorConfig  # noqa: E402
 from orchestrator.integrator import generate_handover_report  # noqa: E402
 from orchestrator.scheduler import (  # noqa: E402
     compute_ready_tickets,
-    evaluate_checkpoints,
     select_batch,
 )
 from orchestrator.state import StateStore  # noqa: E402
@@ -67,7 +62,6 @@ def cmd_run(args: argparse.Namespace) -> int:
             for err in errors:
                 print(f"ERROR: {err}", file=sys.stderr)
             return 1
-        evaluate_checkpoints(tickets, state)
         batch, skipped = select_batch(
             tickets=tickets,
             ready_tickets=ready_list,
@@ -92,8 +86,6 @@ def cmd_run(args: argparse.Namespace) -> int:
     print(f"Run {summary.run_id} finished: {summary.stopped_reason}")
     print(f"  Completed: {', '.join(summary.completed) or 'none'}")
     print(f"  Needs attention: {', '.join(summary.failed_needs_attention) or 'none'}")
-    if summary.triggered_checkpoints:
-        print(f"  Checkpoints waiting for approval: {', '.join(summary.triggered_checkpoints)}")
     if summary.report_path:
         print(f"  Report: {summary.report_path}")
     return 0
@@ -103,7 +95,6 @@ def cmd_status(args: argparse.Namespace) -> int:
     config = _build_config(args)
     state = StateStore(config.state_file, weekly_cloud_acu_cap=config.weekly_cloud_acu_cap)
     _, tickets, ready_list, errors = compute_ready_tickets(config.repo_root)
-    evaluate_checkpoints(tickets, state)
 
     batch, skipped = select_batch(
         tickets=tickets,
@@ -123,11 +114,6 @@ def cmd_status(args: argparse.Namespace) -> int:
     for tid, reason in sorted(skipped.items()):
         print(f"  HOLD  {tid}: {reason}")
 
-    print("\nCheckpoints:")
-    for cp in CHECKPOINTS:
-        rec = state.data["checkpoints"][cp.id]
-        print(f"  {cp.id}: {rec['status']} ({cp.title})")
-
     acu = state.data["cloud_acu"]
     print(
         f"\nWeekly Cloud ACU Budget ({acu['week_key']}): "
@@ -142,19 +128,6 @@ def cmd_status(args: argparse.Namespace) -> int:
         print("\nNeeds attention (exhausted local attempts):")
         for tid, rec in needs_attn:
             print(f"  {tid}: model={rec.get('model')} attempts={rec.get('attempts')} bundle={rec.get('escalation_bundle', '—')}")
-    return 0
-
-
-def cmd_approve(args: argparse.Namespace) -> int:
-    config = _build_config(args)
-    state = StateStore(config.state_file, weekly_cloud_acu_cap=config.weekly_cloud_acu_cap)
-    try:
-        cp_id = resolve_checkpoint_id(args.checkpoint)
-    except ValueError as exc:
-        print(f"ERROR: {exc}", file=sys.stderr)
-        return 2
-    state.approve_checkpoint(cp_id, note=args.note or "")
-    print(f"Approved {cp_id}.")
     return 0
 
 
@@ -242,17 +215,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--dry-run", action="store_true", help="Show which tickets would be scheduled without running")
     p_run.set_defaults(func=cmd_run)
 
-    p_status = sub.add_parser("status", help="Show ready tickets, checkpoints, ACU budget, and failed tickets")
+    p_status = sub.add_parser("status", help="Show ready tickets, ACU budget, and failed tickets")
     p_status.add_argument("--workers", type=int, default=3)
     p_status.add_argument("--standard-model", default="swe-2.1-medium")
     p_status.add_argument("--large-model", default="swe-2.1-high")
     p_status.add_argument("--risky-model", default="swe-2.1-max")
     p_status.set_defaults(func=cmd_status)
-
-    p_approve = sub.add_parser("approve", help="Approve one of the 3 human checkpoints (e.g. 1, 2, 3, or full id)")
-    p_approve.add_argument("checkpoint", help="Checkpoint id or alias (1/m01, 2/m03, 3/m08)")
-    p_approve.add_argument("--note", default="", help="Optional approval note")
-    p_approve.set_defaults(func=cmd_approve)
 
     p_reset = sub.add_parser("reset-ticket", help="Reset a needs-attention ticket so it can be retried")
     p_reset.add_argument("ticket_id", help="Ticket ID (e.g. M01-04)")

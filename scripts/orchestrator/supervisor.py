@@ -12,10 +12,9 @@ from .integrator import (
     IntegrationLock,
     generate_handover_report,
     integrate_ticket,
-    write_checkpoint_summary,
     write_escalation_bundle,
 )
-from .scheduler import compute_ready_tickets, evaluate_checkpoints, select_batch
+from .scheduler import compute_ready_tickets, select_batch
 from .state import StateStore
 from .worker import prepare_worktree, remove_worktree, run_worker_attempt
 
@@ -27,7 +26,6 @@ class RunSummary:
     run_id: str
     completed: list[str] = field(default_factory=list)
     failed_needs_attention: list[str] = field(default_factory=list)
-    triggered_checkpoints: list[str] = field(default_factory=list)
     recovered_on_startup: list[str] = field(default_factory=list)
     report_path: Path | None = None
     stopped_reason: str = ""
@@ -195,12 +193,6 @@ class Orchestrator:
                     LOG.error(summary.stopped_reason)
                     break
 
-                newly_triggered = evaluate_checkpoints(tickets, self.state)
-                for cp_id in newly_triggered:
-                    cp_path = write_checkpoint_summary(config=self.config, state=self.state, checkpoint_id=cp_id)
-                    summary.triggered_checkpoints.append(cp_id)
-                    LOG.info("Checkpoint reached: %s (summary: %s)", cp_id, cp_path)
-
                 can_dispatch_more = max_tickets is None or dispatched_total < max_tickets
                 if can_dispatch_more and len(active) < self.config.max_workers:
                     batch, _ = select_batch(
@@ -255,13 +247,6 @@ class Orchestrator:
                 if once and not active:
                     summary.stopped_reason = "completed single pass (--once)"
                     break
-
-        # Final checkpoint check after last ticket completes
-        _, tickets, _, plan_errors = compute_ready_tickets(self.config.repo_root)
-        if not plan_errors:
-            for cp_id in evaluate_checkpoints(tickets, self.state):
-                write_checkpoint_summary(config=self.config, state=self.state, checkpoint_id=cp_id)
-                summary.triggered_checkpoints.append(cp_id)
 
         today = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
         summary.report_path = generate_handover_report(

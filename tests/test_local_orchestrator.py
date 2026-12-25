@@ -2,7 +2,7 @@
 
 Uses real temporary git repositories, real git worktrees, and an executable fake `devin`
 CLI binary so the full scheduling, parallelism, serialized integration, guardrails,
-retry/escalation, checkpoint, and epic-push paths run hermetically inside `make test`.
+retry/escalation, and epic-push paths run hermetically inside `make test`.
 """
 from __future__ import annotations
 
@@ -24,7 +24,6 @@ import local_orchestrator as cli  # noqa: E402
 from orchestrator.config import (  # noqa: E402
     OrchestratorConfig,
     is_risky_core_ticket,
-    resolve_checkpoint_id,
     select_model,
 )
 from orchestrator.integrator import (  # noqa: E402
@@ -32,11 +31,7 @@ from orchestrator.integrator import (  # noqa: E402
     verify_lock_sha256,
     write_escalation_bundle,
 )
-from orchestrator.scheduler import (  # noqa: E402
-    blocking_checkpoint_for_ticket,
-    evaluate_checkpoints,
-    select_batch,
-)
+from orchestrator.scheduler import select_batch  # noqa: E402
 from orchestrator.state import StateStore  # noqa: E402
 from orchestrator.supervisor import Orchestrator  # noqa: E402
 
@@ -251,46 +246,6 @@ def test_model_routing_risky_core_uses_local_swe21_max(tmp_path):
     # Standard S/M -> medium; standard L/XL -> high
     assert select_model({"id": "M02-01", "epic": "M02", "size": "M"}, cfg) == ("swe-2.1-medium", "standard")
     assert select_model({"id": "M04-01", "epic": "M04", "size": "L"}, cfg) == ("swe-2.1-high", "standard-large")
-
-
-def test_checkpoints_gating_and_m06_exemption(tmp_path):
-    state = StateStore(tmp_path / "state.json")
-    tickets = {
-        "M01-04": {"id": "M01-04", "epic": "M01", "status": "done", "depends_on": ["M01-06"]},
-        "M01-06": {"id": "M01-06", "epic": "M01", "status": "done", "depends_on": ["M06-01", "M06-02"]},
-        "M06-01": {"id": "M06-01", "epic": "M06", "status": "todo", "depends_on": []},
-        "M06-02": {"id": "M06-02", "epic": "M06", "status": "todo", "depends_on": ["M06-01"]},
-        "M05-01": {"id": "M05-01", "epic": "M05", "status": "todo", "depends_on": ["M01-04"]},
-        "M03-03": {"id": "M03-03", "epic": "M03", "status": "done", "depends_on": []},
-        "M03-08": {"id": "M03-08", "epic": "M03", "status": "done", "depends_on": ["M03-03"]},
-        "M03-09": {"id": "M03-09", "epic": "M03", "status": "done", "depends_on": ["M03-08"]},
-        "M09-01": {"id": "M09-01", "epic": "M09", "status": "todo", "depends_on": ["M03-08"]},
-        "M08-10": {"id": "M08-10", "epic": "M08", "status": "done", "depends_on": []},
-        "M08-11": {"id": "M08-11", "epic": "M08", "status": "todo", "depends_on": ["M08-10"]},
-    }
-
-    triggered = evaluate_checkpoints(tickets, state)
-    assert set(triggered) == {
-        "checkpoint_1_m01_recovery",
-        "checkpoint_2_m03_writes",
-        "checkpoint_3_live_paging",
-    }
-
-    # M06-01 and M06-02 are explicitly NEVER blocked by Checkpoint 1
-    assert blocking_checkpoint_for_ticket(tickets["M06-01"], tickets, state) is None
-    assert blocking_checkpoint_for_ticket(tickets["M06-02"], tickets, state) is None
-
-    # Gated tickets are blocked until each checkpoint is approved
-    assert blocking_checkpoint_for_ticket(tickets["M05-01"], tickets, state) == "checkpoint_1_m01_recovery"
-    assert blocking_checkpoint_for_ticket(tickets["M09-01"], tickets, state) == "checkpoint_2_m03_writes"
-    assert blocking_checkpoint_for_ticket(tickets["M08-11"], tickets, state) == "checkpoint_3_live_paging"
-
-    state.approve_checkpoint(resolve_checkpoint_id("1"))
-    state.approve_checkpoint(resolve_checkpoint_id("m03"))
-    state.approve_checkpoint(resolve_checkpoint_id("3"))
-    assert blocking_checkpoint_for_ticket(tickets["M05-01"], tickets, state) is None
-    assert blocking_checkpoint_for_ticket(tickets["M09-01"], tickets, state) is None
-    assert blocking_checkpoint_for_ticket(tickets["M08-11"], tickets, state) is None
 
 
 def test_scheduler_enforces_epic_and_directory_disjointness(tmp_path):
@@ -610,7 +565,7 @@ def test_integration_worker_timeout_kills_process_group(tmp_path):
     assert "timeout" in orch.state.get_ticket("M02-01")["last_error"].lower()
 
 
-def test_integration_checkpoint_pause_and_cli_approve_resume(tmp_path):
+def test_integration_continuous_execution_without_pausing(tmp_path):
     epics = [
         {"id": "M01", "slug": "state-store", "title": "State store"},
         {"id": "M05", "slug": "alert-ingestion", "title": "Alerts"},
@@ -636,20 +591,10 @@ def test_integration_checkpoint_pause_and_cli_approve_resume(tmp_path):
         check_commands=[],
     )
     orch = Orchestrator(cfg)
-    s1 = orch.run()
+    summary = orch.run()
 
-    # M01-04 completes and triggers Checkpoint 1; M05-01 must NOT run yet
-    assert s1.completed == ["M01-04"]
-    assert "checkpoint_1_m01_recovery" in s1.triggered_checkpoints
-    assert (cfg.checkpoints_dir / "checkpoint_1_m01_recovery.md").exists()
-
-    # Approve via CLI subcommand and run again
-    rc = cli.main(["--repo", str(repo), "approve", "1", "--note", "Looks good"])
-    assert rc == 0
-
-    orch2 = Orchestrator(cfg)
-    s2 = orch2.run()
-    assert s2.completed == ["M05-01"]
+    # M01-04 and dependent M05-01 run straight through with no approval pause
+    assert summary.completed == ["M01-04", "M05-01"]
 
 
 def test_cli_status_dry_run_and_report(tmp_path, capsys):

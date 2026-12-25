@@ -1,4 +1,4 @@
-"""Scheduler: plan.py ready() integration, checkpoint gates, epic & directory disjointness."""
+"""Scheduler: plan.py ready() integration, epic & directory disjointness."""
 from __future__ import annotations
 
 import importlib.util
@@ -6,7 +6,6 @@ from pathlib import Path
 from types import ModuleType
 
 from .config import (
-    CHECKPOINTS,
     SHARED_CORE_DIRS,
     OrchestratorConfig,
     select_model,
@@ -51,53 +50,6 @@ def compute_ready_tickets(repo_root: Path) -> tuple[dict, dict, list[dict], list
     return epics, tickets, ready_list, errors
 
 
-def transitive_dependencies(ticket_id: str, tickets: dict[str, dict]) -> set[str]:
-    """Compute all transitive ticket dependencies for ticket_id."""
-    seen: set[str] = set()
-    stack = list(tickets.get(ticket_id, {}).get("depends_on", []))
-    while stack:
-        dep = stack.pop()
-        if dep in seen:
-            continue
-        seen.add(dep)
-        if dep in tickets:
-            stack.extend(tickets[dep].get("depends_on", []))
-    return seen
-
-
-def evaluate_checkpoints(tickets: dict[str, dict], state: StateStore) -> list[str]:
-    """Transition checkpoints to waiting_approval once all trigger tickets are done."""
-    newly_triggered: list[str] = []
-    for cp in CHECKPOINTS:
-        if state.checkpoint_status(cp.id) != "pending":
-            continue
-        if all(tickets.get(tid, {}).get("status") == "done" for tid in cp.trigger_tickets):
-            if state.trigger_checkpoint(cp.id):
-                newly_triggered.append(cp.id)
-    return newly_triggered
-
-
-def blocking_checkpoint_for_ticket(
-    ticket: dict,
-    tickets: dict[str, dict],
-    state: StateStore,
-) -> str | None:
-    """Return the id of an unapproved checkpoint that blocks this ticket, or None."""
-    tid = ticket["id"]
-    epic = ticket["epic"]
-    deps = transitive_dependencies(tid, tickets)
-    for cp in CHECKPOINTS:
-        if state.checkpoint_status(cp.id) == "approved":
-            continue
-        if tid in cp.exempt_tickets:
-            continue
-        if epic in cp.gated_epics_exempt:
-            continue
-        if deps & cp.gated_dep_roots:
-            return cp.id
-    return None
-
-
 def extract_shared_core_dirs(ticket: dict) -> set[str]:
     """Extract shared core directories referenced in a ticket's Scope section for disjointness checks."""
     text = ticket.get("_text", "")
@@ -120,7 +72,7 @@ def select_batch(
     active_ticket_ids: set[str],
     config: OrchestratorConfig,
 ) -> tuple[list[tuple[dict, str, str]], dict[str, str]]:
-    """Select the next parallel batch of tickets respecting caps, checkpoints, and disjointness.
+    """Select the next parallel batch of tickets respecting caps and disjointness.
 
     Returns (selected_list, skipped_reasons) where selected_list has tuples of
     (ticket_dict, model_slug, ticket_class).
@@ -149,11 +101,6 @@ def select_batch(
             continue
         if int(rec.get("attempts", 0)) >= config.max_attempts:
             skipped[tid] = f"attempt cap reached ({rec.get('attempts')}/{config.max_attempts})"
-            continue
-
-        gate = blocking_checkpoint_for_ticket(t, tickets, state)
-        if gate is not None:
-            skipped[tid] = f"gated by unapproved {gate}"
             continue
 
         if t["epic"] in active_epics:
