@@ -2,7 +2,7 @@
 
 CREATE TABLE IF NOT EXISTS kb_sources (
     id TEXT PRIMARY KEY,
-    org_id TEXT NOT NULL,
+    org_id uuid NOT NULL,
     kind TEXT NOT NULL CHECK (kind IN ('local_seed', 'github')),
     connection_id TEXT NULL,
     root_path TEXT NOT NULL,
@@ -18,7 +18,7 @@ CREATE INDEX IF NOT EXISTS idx_kb_sources_org ON kb_sources (org_id);
 
 CREATE TABLE IF NOT EXISTS kb_sync_runs (
     id TEXT PRIMARY KEY,
-    org_id TEXT NOT NULL,
+    org_id uuid NOT NULL,
     source_id TEXT NOT NULL REFERENCES kb_sources(id) ON DELETE CASCADE,
     started_at TIMESTAMPTZ NOT NULL,
     finished_at TIMESTAMPTZ NULL,
@@ -34,7 +34,7 @@ CREATE INDEX IF NOT EXISTS idx_kb_sync_runs_source ON kb_sync_runs (source_id, s
 
 CREATE TABLE IF NOT EXISTS kb_documents (
     id TEXT PRIMARY KEY,
-    org_id TEXT NOT NULL,
+    org_id uuid NOT NULL,
     source_id TEXT NOT NULL REFERENCES kb_sources(id) ON DELETE CASCADE,
     path TEXT NOT NULL,
     sha256 TEXT NOT NULL,
