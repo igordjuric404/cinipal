@@ -70,6 +70,12 @@ EVENT_MAP: dict[str, tuple[str, str, str]] = {
     "channel_seen": ("system", "channel_seen", "system"),
     "bot_joined": ("system", "bot_joined", "system"),
     "error": ("system", "error", "system"),
+    # Identity, role, and API events (M06-06)
+    "auth.login": ("auth", "auth.login", "user"),
+    "auth.logout": ("auth", "auth.logout", "user"),
+    "auth.failed": ("auth", "auth.failed", "user"),
+    "role.changed": ("auth", "role.changed", "user"),
+    "api.request": ("api", "api.request", "user"),
 }
 
 # Audit rows cannot be scrubbed later, so the payload takes only references and codes. Results,
@@ -181,7 +187,10 @@ def from_legacy(
     data = data or {}
     proposal = proposal or {}
     category, activity_type, actor_type = EVENT_MAP.get(type_, ("system", _text(type_) or "unknown", "system"))
-    user_id = _text(data.get("user_id") or data.get("user"))
+    user_id = _text(data.get("actor_id") or data.get("user_id") or data.get("user"))
+    actor_surface = _text(data.get("actor_surface"))
+    if actor_surface not in ACTOR_SURFACES:
+        actor_surface = "slack" if actor_type == "user" else None
     action_id = _text(data.get("proposal_id"))
     source_kind = _SOURCE_BY_TRIGGER.get(trigger_source or data.get("trigger_source"))
     source_id = _text(incident_id) if source_kind else None
@@ -195,7 +204,7 @@ def from_legacy(
         activity_type=activity_type,
         actor_type=actor_type,
         actor_id=user_id if actor_type == "user" else None,
-        actor_surface="slack" if actor_type == "user" else None,
+        actor_surface=actor_surface,
         action_id=action_id,
         tool=_text(data.get("action") or proposal.get("action")) if action_id else None,
         integration_key=_text(data.get("target") or proposal.get("target")) if action_id else None,

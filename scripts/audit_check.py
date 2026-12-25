@@ -17,16 +17,26 @@ from __future__ import annotations
 import json
 import os
 import sys
+import tempfile
 import uuid
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "connector"))
+
+from fastapi.testclient import TestClient  # noqa: E402
 
 from app import audit, audit_redact, eventlog  # noqa: E402
 from app.store import DEFAULT_ORG_ID, MemoryStore, PostgresStore  # noqa: E402
 from app.store import audit as store_audit  # noqa: E402
 from app.store import db as store_db  # noqa: E402
+from control.app import create_app  # noqa: E402
+from control.auth import generate_api_key, hash_api_key, key_prefix  # noqa: E402
+from control.passwords import hash_password  # noqa: E402
+from control.security import CSRF_COOKIE, SESSION_COOKIE  # noqa: E402
+from control.settings import Settings  # noqa: E402
+from control.store import ApiKey, MemoryAuthStore, PostgresAuthStore  # noqa: E402
 
 PLANTED_SLACK_TOKEN = "xoxb-9999999999-8888888888-SyntheticAuditCheckToken"
 PLANTED_HEX_SECRET = "deadbeef0123456789abcdef0123456789abcdef01234567"
@@ -35,6 +45,7 @@ PLANTED_EMAIL = "synthetic.customer@example.com"
 PLANTED_SSN = "123-45-6789"
 PLANTED_PARAM_VALUE = "planted-fix-param-secret-value"
 PLANTED_FULL_RESULT = "PLANTED_RAW_AGENT_RESULT_BODY"
+PLANTED_USER_PASSWORD = "SyntheticAuditCheckPassword!2026"
 
 ALL_PLANTED = (
     PLANTED_SLACK_TOKEN,
@@ -44,6 +55,7 @@ ALL_PLANTED = (
     PLANTED_SSN,
     PLANTED_PARAM_VALUE,
     PLANTED_FULL_RESULT,
+    PLANTED_USER_PASSWORD,
 )
 
 
@@ -124,7 +136,95 @@ def main() -> int:
         print(f"FAIL: planted sensitive values leaked into audit_events: {leaks}", file=sys.stderr)
         return 1
 
-    print(f"PASS: verified {len(rows)} audit rows for {incident_id} ({dsn}); 0 planted values leaked.")
+    # 5. M06-06 scripted synthetic sign-in, role change, /api/v1 request, and logout check.
+    auth_store = PostgresAuthStore(store) if dsn else MemoryAuthStore()
+    audit_store = store if dsn else auth_store.db
+    auth_store.set_org_sign_in(DEFAULT_ORG_ID, local_sign_in_enabled=True)
+    suffix = uuid.uuid4().hex[:8]
+    admin = auth_store.create_local_user(
+        DEFAULT_ORG_ID, f"audit-admin-{suffix}@example.test", hash_password(PLANTED_USER_PASSWORD), role="admin"
+    )
+    member = auth_store.create_local_user(
+        DEFAULT_ORG_ID, f"audit-member-{suffix}@example.test", hash_password(PLANTED_USER_PASSWORD), role="member"
+    )
+    plain_api_key = generate_api_key("personal")
+    auth_store.add_api_key(
+        ApiKey(
+            id=str(uuid.uuid4()),
+            org_id=DEFAULT_ORG_ID,
+            kind="personal",
+            owner_user_id=admin.id,
+            prefix=key_prefix(plain_api_key),
+            key_hash=hash_api_key(plain_api_key),
+            created_by=admin.id,
+            created_at=store_db.now_utc(),
+        )
+    )
+    with tempfile.TemporaryDirectory() as tmpdir:
+        web_dist = Path(tmpdir)
+        (web_dist / "index.html").write_text("<title>Cinipal</title>", encoding="utf-8")
+        app = create_app(
+            Settings(public_url="http://localhost:3100", dev_insecure_cookies=True, web_dist=web_dist),
+            auth_store,
+            DEFAULT_ORG_ID,
+            audit_store=audit_store,
+        )
+        client = TestClient(app, base_url="http://localhost:3100", follow_redirects=False)
+        client.get("/auth/providers")
+        csrf = client.cookies.get(CSRF_COOKIE, "")
+        # Failed sign-in
+        r_fail = client.post(
+            "/auth/local/login",
+            json={"email": admin.email, "password": "wrong-password"},
+            headers={"X-CSRF-Token": csrf},
+        )
+        if r_fail.status_code != 401:
+            print(f"FAIL: expected 401 on bad login, got {r_fail.status_code}", file=sys.stderr)
+            return 1
+        # Successful sign-in
+        r_ok = client.post(
+            "/auth/local/login",
+            json={"email": admin.email, "password": PLANTED_USER_PASSWORD},
+            headers={"X-CSRF-Token": csrf},
+        )
+        if r_ok.status_code != 200:
+            print(f"FAIL: expected 200 on login, got {r_ok.status_code}", file=sys.stderr)
+            return 1
+        session_cookie = client.cookies.get(SESSION_COOKIE, "")
+        # Role change via API key
+        r_role = client.patch(
+            f"/api/v1/users/{member.id}/role",
+            json={"role": "admin"},
+            headers={"Authorization": f"Bearer {plain_api_key}"},
+        )
+        if r_role.status_code != 200:
+            print(f"FAIL: expected 200 on role change, got {r_role.status_code}", file=sys.stderr)
+            return 1
+        # Logout
+        csrf_after = client.cookies.get(CSRF_COOKIE, "")
+        r_out = client.post("/auth/logout", headers={"X-CSRF-Token": csrf_after})
+        if r_out.status_code != 204:
+            print(f"FAIL: expected 204 on logout, got {r_out.status_code}", file=sys.stderr)
+            return 1
+
+    id_rows = store_audit.list_audit_events(audit_store, DEFAULT_ORG_ID)
+    seen_types = {r["activity_type"] for r in id_rows}
+    required = {"auth.failed", "auth.login", "role.changed", "api.request", "auth.logout"}
+    missing = required - seen_types
+    if missing:
+        print(f"FAIL: missing M06-06 audit event types: {sorted(missing)}", file=sys.stderr)
+        return 1
+    id_serialized = json.dumps(id_rows, default=str)
+    id_secrets = (PLANTED_USER_PASSWORD, plain_api_key, session_cookie)
+    id_leaks = [s for s in id_secrets if s and s in id_serialized]
+    if id_leaks:
+        print("FAIL: identity secret leaked into audit_events", file=sys.stderr)
+        return 1
+
+    print(
+        f"PASS: verified {len(rows)} redaction rows and {len(id_rows)} identity/API audit rows "
+        f"({dsn or 'memory'}); 0 planted values leaked."
+    )
     return 0
 
 
