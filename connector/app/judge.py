@@ -608,6 +608,16 @@ class JudgeButton:
 
     # ---------- linking the press to its incident channel ----------
 
+    def starter_for_channel(self, cid: str) -> str | None:
+        """Return the Slack user id who pressed the judge button for `cid`, or None."""
+        if not cid:
+            return None
+        with self.lock:
+            run = self.state.get("running")
+            if run and run.get("channel") == cid:
+                return run.get("by") or None
+        return None
+
     def on_channel_created(self, channel: dict) -> None:
         """Called from the channel_created handler, next to Flow.on_channel_created."""
         cid, name = channel.get("id") or "", channel.get("name") or ""

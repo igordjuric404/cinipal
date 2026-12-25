@@ -1,4 +1,4 @@
-"""Per-turn usage ledger, live token capture, and billable-action mapping (M12-03)."""
+"""Per-turn usage ledger, live token capture, billable-action mapping, and investigation unit counting (M12-03, M12-04)."""
 
 from __future__ import annotations
 
@@ -7,7 +7,24 @@ import uuid
 from decimal import Decimal
 from typing import Any
 
+from .store import investigations as store_investigations
 from .store.db import now_utc, str_uuid, to_iso
+
+TRIGGER_CLASSES: tuple[str, ...] = store_investigations.TRIGGER_CLASSES
+TRIGGER_SOURCES: tuple[str, ...] = store_investigations.TRIGGER_SOURCES
+HUMAN_TRIGGER_SOURCES: frozenset[str] = frozenset({
+    "slack_mention",
+    "slack_dm",
+    "web",
+    "api_user",
+    "judge",
+})
+AUTO_TRIGGER_SOURCES: frozenset[str] = frozenset({"alert", "schedule"})
+WORKER_TRIGGER_SOURCES: frozenset[str] = frozenset({"worker"})
+
+
+class DuplicateInvestigationUnitError(ValueError):
+    """Raised when a second usage unit is recorded for the same investigation (REQ-VIS-092)."""
 
 BILLABLE_ACTIONS: tuple[str, ...] = (
     "chat",
@@ -761,3 +778,275 @@ class TurnMeter:
         self._finished = True
         self._final_row = row
         return row
+
+
+# ---------- Investigation trigger classification & unit counting (M12-04) ----------
+
+
+def _principal_kind(principal: Any) -> str | None:
+    if principal is None:
+        return None
+    if isinstance(principal, str):
+        return principal.strip().lower() or None
+    if isinstance(principal, dict):
+        if principal.get("is_bot") is True:
+            return "bot"
+        raw = principal.get("principal_kind") or principal.get("kind")
+        return str(raw).strip().lower() if raw else None
+    if getattr(principal, "is_bot", False):
+        return "bot"
+    raw = getattr(principal, "principal_kind", None) or getattr(principal, "kind", None)
+    return str(raw).strip().lower() if raw else None
+
+
+def classify_trigger(source: str, principal: Any = None) -> str:
+    """Single source of truth mapping (source, principal) to 'human', 'auto', or 'worker'.
+
+    Service-account classes are excluded as Enterprise features (EPIC.md owner decision 2026-12-15).
+    """
+    src = (source or "").strip().lower()
+    kind = _principal_kind(principal)
+
+    if src == "api_service" or kind == "service_account":
+        raise ValueError("service-account triggers are excluded (Enterprise feature)")
+
+    if src in HUMAN_TRIGGER_SOURCES:
+        if kind is not None and kind != "person":
+            raise ValueError(f"human trigger source {src!r} requires a person principal, got {kind!r}")
+        return "human"
+
+    if src in AUTO_TRIGGER_SOURCES:
+        if kind not in (None, "system", "alert", "schedule", "person"):
+            raise ValueError(f"invalid principal kind {kind!r} for auto trigger source {src!r}")
+        return "auto"
+
+    if src in WORKER_TRIGGER_SOURCES:
+        if kind not in (None, "worker"):
+            raise ValueError(f"worker trigger source requires a worker principal, got {kind!r}")
+        return "worker"
+
+    raise ValueError(f"unknown trigger source: {source!r}")
+
+
+def resolve_starter_id(
+    trigger_class: str,
+    principal: Any = None,
+    *,
+    fallback_starter_id: str | None = None,
+) -> str | None:
+    """Return the person id behind a human-triggered investigation, or None for auto/worker (REQ-WF-181)."""
+    if trigger_class != "human":
+        return None
+    uid: Any = None
+    if isinstance(principal, dict):
+        uid = principal.get("user_id") or principal.get("id")
+    elif principal is not None and not isinstance(principal, str):
+        uid = getattr(principal, "user_id", None)
+        if not uid:
+            user = getattr(principal, "user", None)
+            if user is not None:
+                uid = getattr(user, "id", None)
+    if uid:
+        return str(uid)
+    if fallback_starter_id:
+        return str(fallback_starter_id)
+    return None
+
+
+def _norm_unit_row(row: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "unit_id": str(row["unit_id"]),
+        "org_id": str(row["org_id"]),
+        "investigation_id": str(row["investigation_id"]),
+        "trigger_class": row["trigger_class"],
+        "trigger_source": row["trigger_source"],
+        "starter_id": row.get("starter_id"),
+        "created_at": to_iso(row["created_at"], timespec="milliseconds"),
+    }
+
+
+def record_investigation_unit(
+    store,
+    org_id: str,
+    investigation_id: str,
+    *,
+    trigger_class: str,
+    trigger_source: str,
+    starter_id: str | None = None,
+    parent_investigation_id: str | None = None,
+    unit_id: str | None = None,
+) -> dict[str, Any] | None:
+    """Record exactly one usage unit for a new investigation.
+
+    Follow-ups (parent_investigation_id is not None) write no unit and return None.
+    A second unit for the same investigation raises DuplicateInvestigationUnitError.
+    """
+    if parent_investigation_id is not None:
+        return None
+    if trigger_class not in TRIGGER_CLASSES:
+        raise ValueError(f"invalid trigger_class: {trigger_class!r}")
+    if trigger_source not in TRIGGER_SOURCES:
+        raise ValueError(f"invalid trigger_source: {trigger_source!r}")
+    if trigger_class != "human" and starter_id is not None:
+        raise ValueError("starter_id is only allowed for human-triggered investigations")
+
+    uid = unit_id or str(uuid.uuid4())
+    now = now_utc()
+    if store.is_memory:
+        with store.db.lock:
+            if investigation_id in store.db.investigation_units:
+                raise DuplicateInvestigationUnitError(
+                    f"usage unit already recorded for investigation {investigation_id}"
+                )
+            row = {
+                "unit_id": uid,
+                "org_id": org_id,
+                "investigation_id": investigation_id,
+                "trigger_class": trigger_class,
+                "trigger_source": trigger_source,
+                "starter_id": starter_id,
+                "created_at": now,
+            }
+            store.db.investigation_units[investigation_id] = row
+            inv = store.db.investigations.get(investigation_id)
+            if inv and inv["org_id"] == org_id:
+                inv["metered"] = True
+                inv["updated_at"] = now
+            return _norm_unit_row(row)
+
+    try:
+        with store.connection() as conn:
+            row = conn.execute(
+                """
+                INSERT INTO investigation_units (
+                    unit_id, org_id, investigation_id, trigger_class, trigger_source, starter_id, created_at
+                )
+                VALUES (%s, %s, %s, %s, %s, %s, %s)
+                RETURNING unit_id, org_id, investigation_id, trigger_class, trigger_source, starter_id, created_at
+                """,
+                (uid, org_id, investigation_id, trigger_class, trigger_source, starter_id, now),
+            ).fetchone()
+            conn.execute(
+                """
+                UPDATE investigations
+                SET metered = true, updated_at = now()
+                WHERE org_id = %s AND id = %s
+                """,
+                (org_id, investigation_id),
+            )
+    except Exception as exc:
+        if getattr(exc, "sqlstate", None) == "23505":
+            raise DuplicateInvestigationUnitError(
+                f"usage unit already recorded for investigation {investigation_id}"
+            ) from exc
+        raise
+    return _norm_unit_row(row)
+
+
+def get_investigation_unit(store, org_id: str, investigation_id: str) -> dict[str, Any] | None:
+    if store.is_memory:
+        with store.db.lock:
+            row = store.db.investigation_units.get(investigation_id)
+            if not row or row["org_id"] != org_id:
+                return None
+            return _norm_unit_row(row)
+    with store.connection() as conn:
+        row = conn.execute(
+            """
+            SELECT unit_id, org_id, investigation_id, trigger_class, trigger_source, starter_id, created_at
+            FROM investigation_units
+            WHERE org_id = %s AND investigation_id = %s
+            """,
+            (org_id, investigation_id),
+        ).fetchone()
+    return _norm_unit_row(row) if row else None
+
+
+def list_investigation_units(
+    store,
+    org_id: str,
+    *,
+    trigger_class: str | None = None,
+    starter_id: str | None = None,
+) -> list[dict[str, Any]]:
+    if store.is_memory:
+        with store.db.lock:
+            rows = [
+                r for r in store.db.investigation_units.values()
+                if r["org_id"] == org_id
+                and (trigger_class is None or r["trigger_class"] == trigger_class)
+                and (starter_id is None or r["starter_id"] == starter_id)
+            ]
+            rows.sort(key=lambda r: r["created_at"])
+            return [_norm_unit_row(r) for r in rows]
+
+    clauses = ["org_id = %s"]
+    params: list[Any] = [org_id]
+    if trigger_class is not None:
+        clauses.append("trigger_class = %s")
+        params.append(trigger_class)
+    if starter_id is not None:
+        clauses.append("starter_id = %s")
+        params.append(starter_id)
+    with store.connection() as conn:
+        rows = conn.execute(
+            f"""
+            SELECT unit_id, org_id, investigation_id, trigger_class, trigger_source, starter_id, created_at
+            FROM investigation_units
+            WHERE {' AND '.join(clauses)}
+            ORDER BY created_at ASC
+            """,
+            params,
+        ).fetchall()
+    return [_norm_unit_row(r) for r in rows]
+
+
+def count_member_investigations(store, org_id: str, starter_id: str) -> int:
+    """Count metered investigations started by `starter_id` (REQ-WF-181).
+
+    Reads `starter_id` only, so alert (auto) and Worker investigations never increment any member counter.
+    """
+    if not starter_id:
+        return 0
+    if store.is_memory:
+        with store.db.lock:
+            return sum(
+                1
+                for r in store.db.investigation_units.values()
+                if r["org_id"] == org_id and r.get("starter_id") == starter_id
+            )
+    with store.connection() as conn:
+        row = conn.execute(
+            """
+            SELECT count(*) AS cnt
+            FROM investigation_units
+            WHERE org_id = %s AND starter_id = %s
+            """,
+            (org_id, starter_id),
+        ).fetchone()
+    return int(row["cnt"]) if row else 0
+
+
+def count_units_by_class(store, org_id: str) -> dict[str, int]:
+    """Count metered investigation units grouped by trigger_class for an org."""
+    counts = {cls: 0 for cls in TRIGGER_CLASSES}
+    if store.is_memory:
+        with store.db.lock:
+            for r in store.db.investigation_units.values():
+                if r["org_id"] == org_id and r["trigger_class"] in counts:
+                    counts[r["trigger_class"]] += 1
+            return counts
+    with store.connection() as conn:
+        rows = conn.execute(
+            """
+            SELECT trigger_class, count(*) AS cnt
+            FROM investigation_units
+            WHERE org_id = %s
+            GROUP BY trigger_class
+            """,
+            (org_id,),
+        ).fetchall()
+    for r in rows:
+        if r["trigger_class"] in counts:
+            counts[r["trigger_class"]] = int(r["cnt"])
+    return counts

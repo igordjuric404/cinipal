@@ -58,12 +58,13 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
     # investigate turn ends the judge incident at once.
     judge = JudgeButton(app.client, auth["user_id"], auth.get("bot_id", ""), events, on_end=flow.on_judge_end)
     flow.on_investigate_failed = judge.agent_failed
+    flow.get_judge_starter = judge.starter_for_channel
 
     @app.event("channel_created")
     def on_channel_created(event):
         channel = event.get("channel") or {}
-        flow.on_channel_created(channel)
         judge.on_channel_created(channel)
+        flow.on_channel_created(channel)
 
     # The judge button watches for the incident tool's "resolved" message. Fast, no Slack call.
     @app.event("message")
