@@ -26,6 +26,8 @@ from .sandbox import SandboxManager
 from .store import DEFAULT_ORG_ID, PostgresStore, database_url_from_env, migrate
 from .store import feedback as store_feedback
 from .store import investigations as store_investigations
+from .skills import SkillStore
+from .skills_api import skills_router
 
 
 def domain_guard(token: str) -> dict:
@@ -203,6 +205,7 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
 
     handler = SocketModeHandler(app, os.environ["SLACK_APP_TOKEN"])
     api = FastAPI()
+    api.include_router(skills_router(SkillStore(store, org_id)))
 
     @api.get("/healthz")
     def healthz():
