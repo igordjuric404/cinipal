@@ -3,6 +3,7 @@
 from . import (
     action_history,
     audit,
+    channel_settings,
     events,
     hypotheses,
     investigations,
@@ -38,6 +39,7 @@ __all__ = [
     "SESSION_STATUSES",
     "action_history",
     "audit",
+    "channel_settings",
     "create_org",
     "database_url_from_env",
     "events",

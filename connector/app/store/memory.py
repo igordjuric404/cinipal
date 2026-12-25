@@ -39,6 +39,7 @@ class MemoryDatabase:
         self.audit_events: dict[str, dict] = {}
         self.action_history: list[dict] = []
         self.audit_imports: dict[tuple[str, str], object] = {}
+        self.channel_settings: dict[tuple[str, str], dict] = {}
         self.legacy_state_imports: dict[tuple[str, str], dict] = {}
         self.hypotheses: dict[str, dict] = {}
         self.hypothesis_evidence: dict[tuple[str, str, str], dict] = {}

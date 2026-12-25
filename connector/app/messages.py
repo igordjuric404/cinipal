@@ -201,9 +201,47 @@ def ack_message() -> tuple[str, list]:
     return text, [_section("cinipal_ack", text)]
 
 
+SETTING_PROACTIVE_ACTION = "setting_proactive"
+SETTING_PIN_ACTION = "setting_pin"
+
+
 def status_message(line: str) -> tuple[str, list]:
     text = f":hourglass_flowing_sand: {line}"
     return text, [_section("cinipal_status", text)]
+
+
+def summary_message(
+    line: str,
+    *,
+    proactive_posting: bool = True,
+    pin_summary: bool = False,
+) -> tuple[str, list]:
+    """Single living agent summary message for an incident channel, with setting buttons."""
+    text = f":hourglass_flowing_sand: {line}"
+    proactive_label = f"Proactive posting: {'on' if proactive_posting else 'off'}"
+    pin_label = f"Pin summary: {'on' if pin_summary else 'off'}"
+    blocks = [
+        _section("cinipal_status", text),
+        {
+            "type": "actions",
+            "block_id": "cinipal_summary_controls",
+            "elements": [
+                {
+                    "type": "button",
+                    "action_id": SETTING_PROACTIVE_ACTION,
+                    "text": {"type": "plain_text", "text": proactive_label},
+                    "value": "off" if proactive_posting else "on",
+                },
+                {
+                    "type": "button",
+                    "action_id": SETTING_PIN_ACTION,
+                    "text": {"type": "plain_text", "text": pin_label},
+                    "value": "off" if pin_summary else "on",
+                },
+            ],
+        },
+    ]
+    return text, blocks
 
 
 def error_message(what: str, detail: str) -> tuple[str, list]:
