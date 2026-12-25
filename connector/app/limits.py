@@ -13,6 +13,7 @@ from __future__ import annotations
 import os
 import threading
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
@@ -750,12 +751,253 @@ def check_before_api_start(
     return result
 
 
+ROUTE_ANALYZE = "analyze"
+ROUTE_ESCALATE = "escalate"
+ESCALATE_REASON_LIMIT_REACHED = "limit_reached"
+
+
+@dataclass(frozen=True)
+class AnalysisRoute:
+    """Cap routing outcome for an incoming trigger: 'analyze' or 'escalate' (M12-07)."""
+
+    action: str
+    reason: str | None = None
+    limit_result: LimitCheckResult | None = None
+    headroom: store_limits.HeadroomResult | store_limits.WindowHeadroom | None = None
+
+    @property
+    def is_analyze(self) -> bool:
+        return self.action == ROUTE_ANALYZE
+
+    @property
+    def is_escalate(self) -> bool:
+        return self.action == ROUTE_ESCALATE
+
+    @classmethod
+    def analyze(
+        cls,
+        *,
+        limit_result: LimitCheckResult | None = None,
+        headroom: store_limits.HeadroomResult | store_limits.WindowHeadroom | None = None,
+    ) -> AnalysisRoute:
+        return cls(
+            action=ROUTE_ANALYZE,
+            reason=None,
+            limit_result=limit_result,
+            headroom=headroom,
+        )
+
+    @classmethod
+    def escalate(
+        cls,
+        *,
+        reason: str = ESCALATE_REASON_LIMIT_REACHED,
+        limit_result: LimitCheckResult | None = None,
+        headroom: store_limits.HeadroomResult | store_limits.WindowHeadroom | None = None,
+    ) -> AnalysisRoute:
+        return cls(
+            action=ROUTE_ESCALATE,
+            reason=reason,
+            limit_result=limit_result,
+            headroom=headroom,
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "action": self.action,
+            "reason": self.reason,
+            "limit_result": self.limit_result.to_dict() if self.limit_result is not None else None,
+            "headroom": self.headroom.to_dict() if self.headroom is not None else None,
+        }
+
+
+def _trigger_field(trigger: Any, name: str, default: Any = None) -> Any:
+    if isinstance(trigger, dict):
+        return trigger.get(name, default)
+    return getattr(trigger, name, default)
+
+
+def analysis_route(
+    trigger: Any,
+    *,
+    store=None,
+    org_id: str | None = None,
+    at: datetime | None = None,
+    timeout_ms: int | None = None,
+    reserve: bool = False,
+) -> AnalysisRoute:
+    """Decide whether a trigger runs automated analysis or escalates to paging (M12-07).
+
+    Returns `AnalysisRoute.analyze(...)` when analysis should run, or
+    `AnalysisRoute.escalate(reason='limit_reached', ...)` when the automated
+    class has no headroom. On limit-store errors or timeouts (fail-open),
+    returns `analyze`.
+    """
+    if isinstance(trigger, LimitCheckResult):
+        t_class = trigger.trigger_class or "auto"
+        if t_class == "auto" and trigger.refused:
+            return AnalysisRoute.escalate(reason=ESCALATE_REASON_LIMIT_REACHED, limit_result=trigger)
+        return AnalysisRoute.analyze(limit_result=trigger)
+
+    if isinstance(trigger, (store_limits.HeadroomResult, store_limits.WindowHeadroom)):
+        if not trigger.headroom:
+            return AnalysisRoute.escalate(reason=ESCALATE_REASON_LIMIT_REACHED, headroom=trigger)
+        return AnalysisRoute.analyze(headroom=trigger)
+
+    trigger_class = _trigger_field(trigger, "trigger_class")
+    if trigger_class is None:
+        trigger_source = _trigger_field(trigger, "trigger_source")
+        if trigger_source in ("alert", None):
+            trigger_class = "auto"
+        else:
+            trigger_class = metering.classify_trigger(str(trigger_source), _trigger_field(trigger, "principal"))
+
+    decision = _trigger_field(trigger, "decision") or _trigger_field(trigger, "limit_result")
+    headroom = _trigger_field(trigger, "headroom")
+
+    if trigger_class != "auto":
+        return AnalysisRoute.analyze(
+            limit_result=decision if isinstance(decision, LimitCheckResult) else None,
+            headroom=headroom if isinstance(headroom, (store_limits.HeadroomResult, store_limits.WindowHeadroom)) else None,
+        )
+
+    if isinstance(decision, LimitCheckResult):
+        if decision.refused:
+            return AnalysisRoute.escalate(reason=ESCALATE_REASON_LIMIT_REACHED, limit_result=decision)
+        return AnalysisRoute.analyze(limit_result=decision)
+
+    if isinstance(headroom, (store_limits.HeadroomResult, store_limits.WindowHeadroom)):
+        if not headroom.headroom:
+            return AnalysisRoute.escalate(reason=ESCALATE_REASON_LIMIT_REACHED, headroom=headroom)
+        return AnalysisRoute.analyze(headroom=headroom)
+
+    if isinstance(headroom, bool):
+        if not headroom:
+            return AnalysisRoute.escalate(reason=ESCALATE_REASON_LIMIT_REACHED)
+        return AnalysisRoute.analyze()
+
+    eff_store = store if store is not None else _trigger_field(trigger, "store")
+    eff_org_id = org_id if org_id is not None else _trigger_field(trigger, "org_id")
+    if eff_store is not None and eff_org_id is not None:
+        eff_at = at if at is not None else _trigger_field(trigger, "at")
+        eff_timeout = timeout_ms if timeout_ms is not None else _trigger_field(trigger, "timeout_ms")
+        check = check_before_start(
+            eff_store,
+            str(eff_org_id),
+            "auto",
+            None,
+            investigation_id=_trigger_field(trigger, "investigation_id"),
+            trigger_source=_trigger_field(trigger, "trigger_source", "alert"),
+            timeout_ms=eff_timeout,
+            at=eff_at,
+            reserve=reserve,
+        )
+        if check.refused:
+            return AnalysisRoute.escalate(reason=ESCALATE_REASON_LIMIT_REACHED, limit_result=check)
+        return AnalysisRoute.analyze(limit_result=check)
+
+    return AnalysisRoute.analyze()
+
+
+def format_escalation_text(
+    result: LimitCheckResult | None = None,
+    *,
+    reason: str = ESCALATE_REASON_LIMIT_REACHED,
+) -> str:
+    """Short escalation line for Slack when automated analysis is skipped at a cap."""
+    if result is not None:
+        detail = format_refusal_text(result)
+        return f"Escalating to on-call without automated analysis ({reason}). {detail}"
+    return f"Escalating to on-call without automated analysis ({reason})."
+
+
+def escalate(
+    *,
+    channel_id: str,
+    reason: str = ESCALATE_REASON_LIMIT_REACHED,
+    limit_result: LimitCheckResult | None = None,
+    post_fn: Callable[[str, tuple[str, list]], Any] | None = None,
+    events=None,
+    store=None,
+    org_id: str | None = None,
+    investigation_id: str | None = None,
+    trigger_source: str | None = None,
+    adapter: Any = None,
+    page_id: str | None = None,
+) -> dict[str, Any]:
+    """Run escalation when automated analysis is skipped (M12-07).
+
+    Until M08 ships the paging adapters, posts the escalation line in Slack and
+    writes an `escalation_triggered` event. When `adapter` is provided (M08-08
+    `PagingAdapter`), delegates to `adapter.escalate(page_id, reason)` as well.
+    """
+    text = format_escalation_text(limit_result, reason=reason)
+    adapter_name = "slack_stub"
+    adapter_result = None
+
+    if adapter is not None and hasattr(adapter, "escalate"):
+        adapter_name = getattr(adapter, "name", type(adapter).__name__)
+        adapter_result = adapter.escalate(page_id or channel_id, reason)
+    elif post_fn is not None:
+        try:
+            post_fn(channel_id, M.limit_refused_message(text))
+        except Exception as exc:
+            print(f"could not post escalation message: {M.redact(exc)}", flush=True)
+
+    payload: dict[str, Any] = {
+        "reason": reason,
+        "trigger_class": limit_result.trigger_class if limit_result is not None else "auto",
+        "trigger_source": trigger_source or "alert",
+        "adapter": adapter_name,
+        "scope": limit_result.scope if limit_result is not None else None,
+        "scope_id": limit_result.scope_id if limit_result is not None else None,
+        "window": limit_result.window if limit_result is not None else None,
+        "resets_at": limit_result.to_dict()["resets_at"] if limit_result is not None else None,
+        "limit_value": limit_result.limit_value if limit_result is not None else None,
+        "used": limit_result.used if limit_result is not None else None,
+    }
+    ev = None
+    if events is not None:
+        ev = events.add(
+            channel_id,
+            "escalation_triggered",
+            payload,
+            investigation_id=investigation_id,
+        )
+    elif store is not None and org_id is not None:
+        ev = store_events.append_event(
+            store,
+            org_id,
+            incident_id=channel_id,
+            type_="escalation_triggered",
+            data=payload,
+            investigation_id=investigation_id,
+        )
+
+    return {
+        "escalated": True,
+        "reason": reason,
+        "adapter": adapter_name,
+        "adapter_result": adapter_result,
+        "channel_id": channel_id,
+        "text": text,
+        "event": ev,
+    }
+
+
 __all__ = [
+    "AnalysisRoute",
     "DEFAULT_LIMIT_READ_TIMEOUT_MS",
+    "ESCALATE_REASON_LIMIT_REACHED",
     "LimitCheckResult",
+    "ROUTE_ANALYZE",
+    "ROUTE_ESCALATE",
+    "analysis_route",
     "check_before_api_start",
     "check_before_start",
     "default_timeout_ms",
+    "escalate",
+    "format_escalation_text",
     "format_refusal_text",
     "record_limit_outcome_event",
     "resolve_owner_ids",
