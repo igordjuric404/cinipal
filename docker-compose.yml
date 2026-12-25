@@ -7,6 +7,7 @@ include:
   - demo/compose.yml
   - standin/compose.yml
   - connector/compose.yml
+  - control/compose.yml
   - agent/compose.yml
   - e2e/compose.yml
   - tests/compose.yml

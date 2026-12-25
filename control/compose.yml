@@ -1,0 +1,47 @@
+# Included by the root docker-compose.yml. The web app: http://localhost:3100
+services:
+  web:
+    build:
+      context: ..
+      dockerfile: control/Dockerfile
+    image: cinipal-web:latest
+    environment:
+      CINIPAL_PUBLIC_URL: ${CINIPAL_PUBLIC_URL:-http://localhost:3100}
+      CINIPAL_OIDC_ISSUER: ${CINIPAL_OIDC_ISSUER:-}
+      CINIPAL_OIDC_CLIENT_ID: ${CINIPAL_OIDC_CLIENT_ID:-}
+      CINIPAL_OIDC_CLIENT_SECRET: ${CINIPAL_OIDC_CLIENT_SECRET:-}
+      CINIPAL_OIDC_SCOPES: ${CINIPAL_OIDC_SCOPES:-}
+      CINIPAL_OIDC_EXTRA_HOSTS: ${CINIPAL_OIDC_EXTRA_HOSTS:-}
+      CINIPAL_SESSION_TTL_MIN: ${CINIPAL_SESSION_TTL_MIN:-30}
+      CINIPAL_DEV_INSECURE_COOKIES: ${CINIPAL_DEV_INSECURE_COOKIES:-0}
+      CINIPAL_KEK_PATH: /run/secrets/cinipal_kek
+      DATABASE_URL: ${DATABASE_URL:-postgresql://${POSTGRES_USER:-cinipal}:${POSTGRES_PASSWORD:-cinipal}@postgres:5432/${POSTGRES_DB:-cinipal}}
+    volumes:
+      # A volume, not a compose secret: a VM whose .env names a missing file must still start.
+      - ${CINIPAL_KEK_FILE:-/dev/null}:/run/secrets/cinipal_kek:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:3100:3100"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:3100/healthz', timeout=3)"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+      start_period: 15s
+
+  # `make web-mock`: the web app on mock data with live reload. No backend, no database, no sign-in provider.
+  web-mock:
+    build:
+      context: ..
+      dockerfile: control/Dockerfile
+      target: web-dev
+    image: cinipal-web-dev:latest
+    profiles: ["mock"]
+    volumes:
+      - ./web/src:/web/src:ro
+      - ./web/index.html:/web/index.html:ro
+    ports:
+      - "127.0.0.1:3102:3102"

@@ -1,0 +1,98 @@
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#ffffff, #141716);
+  --bg-side: light-dark(#f4f6f5, #1b1f1e);
+  --bg-hover: light-dark(#e8ecea, #262c2a);
+  --text: light-dark(#17201d, #e6ebe9);
+  --text-muted: light-dark(#5a6662, #9aa6a2);
+  --line: light-dark(#d9dfdc, #323a37);
+  --accent: light-dark(#146c5c, #6cc7b3);
+  --on-accent: light-dark(#ffffff, #0d1f1a);
+  --danger: light-dark(#a3271c, #f19a8f);
+  --radius: 6px;
+  font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+  color: var(--text);
+  background: var(--bg);
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+body { margin: 0; }
+h1, h2, p, ul { margin: 0; }
+h1 { font-size: 22px; line-height: 1.3; font-weight: 600; }
+h2 { font-size: 16px; line-height: 1.4; font-weight: 600; }
+ul { padding: 0; list-style: none; }
+a { color: var(--accent); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.muted { color: var(--text-muted); }
+.error-text { color: var(--danger); }
+.wordmark { font-size: 17px; font-weight: 650; }
+
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 36px;
+  padding: 0 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  text-decoration: none;
+  cursor: pointer;
+}
+.button:hover { background: var(--bg-hover); }
+.button:disabled { opacity: 0.6; cursor: default; }
+.button.primary { border-color: var(--accent); background: var(--accent); color: var(--on-accent); font-weight: 550; }
+.button.primary:hover { filter: brightness(1.08); }
+.button.wide { width: 100%; min-height: 42px; }
+
+.notice { display: grid; gap: 10px; justify-items: start; padding: 14px 16px; border: 1px solid var(--line); border-radius: var(--radius); }
+.notice.error { border-color: var(--danger); }
+.centered { display: grid; place-content: center; min-height: 100vh; padding: 24px; }
+.loading { color: var(--text-muted); }
+
+.shell { display: grid; grid-template-columns: 224px minmax(0, 1fr); min-height: 100vh; }
+.sidebar {
+  position: sticky;
+  top: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  height: 100vh;
+  padding: 20px 12px 16px;
+  border-right: 1px solid var(--line);
+  background: var(--bg-side);
+}
+.sidebar .wordmark { padding: 0 10px; }
+.sidebar nav { flex: 1; overflow-y: auto; }
+.sidebar nav ul { display: grid; gap: 2px; }
+.sidebar nav a { display: block; padding: 7px 10px; border-radius: var(--radius); color: var(--text); text-decoration: none; }
+.sidebar nav a:hover { background: var(--bg-hover); }
+.sidebar nav a.active { background: var(--bg-hover); font-weight: 600; }
+.account { display: grid; gap: 2px; padding: 0 10px; }
+.account-email { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.account .button { margin-top: 10px; }
+.mock-flag { justify-self: start; margin-bottom: 8px; padding: 1px 8px; border: 1px dashed var(--text-muted); border-radius: var(--radius); color: var(--text-muted); font-size: 13px; }
+#content { padding: 28px 32px 48px; outline: none; }
+.skip-link { position: absolute; left: -999px; }
+.skip-link:focus { left: 12px; top: 12px; z-index: 1; padding: 8px 12px; background: var(--bg); }
+
+.page-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 24px; }
+.empty { display: grid; gap: 6px; max-width: 56ch; }
+
+.sign-in { display: grid; place-items: center; min-height: 100vh; padding: 24px; background: var(--bg-side); }
+.sign-in-panel { display: grid; gap: 16px; width: min(380px, 100%); padding: 32px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); }
+
+@media (max-width: 720px) {
+  .shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr; }
+  .sidebar { position: static; height: auto; gap: 12px; padding: 14px 12px; border-right: 0; border-bottom: 1px solid var(--line); }
+  .sidebar nav ul { display: flex; overflow-x: auto; }
+  .sidebar nav a { white-space: nowrap; }
+  .account { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+  .account .button { margin: 0 0 0 auto; }
+  .mock-flag { margin: 0; }
+  .account-email { max-width: 60%; }
+  #content { padding: 20px 16px 40px; }
+}

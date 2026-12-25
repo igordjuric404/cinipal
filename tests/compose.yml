@@ -16,6 +16,7 @@ services:
       - ../tests:/repo/tests:ro
       - ../api:/repo/api:ro
       - ../connector:/repo/connector:ro
+      - ../control:/repo/control:ro
       - ../db:/repo/db:ro
       - ../demo:/repo/demo:ro
       - ../standin:/repo/standin:ro
@@ -26,4 +27,30 @@ services:
       - ../scripts:/repo/scripts:ro
       - ../docs/plan:/repo/docs/plan:ro
       - ../.claude:/repo/.claude:ro
-    command: ["python", "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests"]
+    command: ["python", "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests", "control/tests"]
+
+  # Type check and component tests of the web app (control/web). The code is copied into the image.
+  web-unit:
+    build:
+      context: ..
+      dockerfile: control/Dockerfile
+      target: web-test
+    image: cinipal-web-unit:latest
+    profiles: ["test"]
+    network_mode: none
+
+  # A sign-in provider with synthetic accounts, for `make web-oidc-test`.
+  oidc-test:
+    build:
+      context: ..
+      dockerfile: tests/Dockerfile
+    image: cinipal-unit:latest
+    profiles: ["test"]
+    environment:
+      TEST_OIDC_ISSUER: http://oidc-test:3101
+      TEST_OIDC_PUBLIC_URL: http://localhost:3101
+    volumes:
+      - ../control/tests/oidc_provider.py:/oidc_provider.py:ro
+    command: ["python", "/oidc_provider.py"]
+    ports:
+      - "127.0.0.1:3101:3101"

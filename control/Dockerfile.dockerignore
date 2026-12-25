@@ -1,0 +1,11 @@
+# The build context is the repo root. Send only what the image needs (never .env).
+*
+!api
+!connector/app
+!control
+!db/migrations
+!gateway
+control/tests
+control/web/node_modules
+control/web/dist
+**/__pycache__

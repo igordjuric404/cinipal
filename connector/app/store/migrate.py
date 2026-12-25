@@ -6,6 +6,9 @@ from pathlib import Path
 
 import psycopg
 
+# The connector and the web service both migrate at start; this lock makes them take turns.
+MIGRATION_LOCK_ID = 40110
+
 MIGRATION_RE = re.compile(r"^(\d{4})_([a-zA-Z0-9_-]+)\.sql$")
 
 SCHEMA_MIGRATIONS_DDL = """
@@ -55,6 +58,7 @@ def apply_migrations(conn_or_url: str | psycopg.Connection, migrations_dir: Path
 
 def _apply_with_conn(conn: psycopg.Connection, files: list[tuple[str, str, Path]]) -> list[str]:
     with conn.transaction():
+        conn.execute("SELECT pg_advisory_xact_lock(%s)", (MIGRATION_LOCK_ID,))
         conn.execute(SCHEMA_MIGRATIONS_DDL)
         rows = conn.execute("SELECT version FROM schema_migrations").fetchall()
         applied = {row[0] for row in rows}
@@ -65,6 +69,7 @@ def _apply_with_conn(conn: psycopg.Connection, files: list[tuple[str, str, Path]
             continue
         sql = path.read_text(encoding="utf-8")
         with conn.transaction():
+            conn.execute("SELECT pg_advisory_xact_lock(%s)", (MIGRATION_LOCK_ID,))
             # Re-check inside transaction in case another worker applied it concurrently.
             exists = conn.execute(
                 "SELECT 1 FROM schema_migrations WHERE version = %s",

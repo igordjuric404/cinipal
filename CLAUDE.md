@@ -8,13 +8,15 @@ Setup from zero is in `README.md`. The hackathon build history (night plan, buil
 
 Everything runs in Docker through the `Makefile` and `e2e/mk/*.mk`. Nothing is installed on the host. `make help` lists every target.
 
-Fast checks first: `make test` (unit tests in `tests/`, about 1 s) and `make lint` (ruff, shellcheck). They need no `.env`, no Slack and no model, and CI runs them on every push that changes more than the files in `paths-ignore` (`.github/workflows/ci.yml`). There is no formatter or type checker.
+Fast checks first: `make test` (unit tests in `tests/`, `control/tests/` and `control/web/`) and `make lint` (ruff, tsc, shellcheck). They need no `.env`, no Slack and no model, and CI runs them on every push that changes more than the files in `paths-ignore` (`.github/workflows/ci.yml`). There is no formatter or type checker.
 
 | Command | What it does | Talks to |
 |---|---|---|
-| `make test` / `make lint` | Unit tests / ruff and shellcheck, in Docker (`tests/compose.yml`). | — |
+| `make test` / `make lint` | Python and web app tests / ruff, tsc and shellcheck, in Docker (`tests/compose.yml`). | — |
+| `make web-mock` | The web app on mock data with live reload, `http://localhost:3102`. | — |
+| `make web-oidc-test` | The built web app with Postgres and a test sign-in provider, `http://localhost:3100`. | — |
 | `make plan` | Rebuild the board in `docs/plan/TRACKER.md` from the ticket files and check the plan. | — |
-| `make up` | Build the agent image and changed services, start 4 services, wait for health. Keeps the pinned judge button in `#incidents`. | Slack |
+| `make up` | Build the agent image and changed services, start 6 services, wait for health. Keeps the pinned judge button in `#incidents`. | Slack |
 | `make down` / `ps` / `logs` | Plain compose. `down` loses Loki and Prometheus data (lgtm has no volume). | — |
 | `make build` | Build the agent image and the test-profile images. | — |
 | `make incident [SCENARIO=<kind>]` | Start a random fault, or one kind. The full loop then runs. | Slack, model |
@@ -63,13 +65,15 @@ Test conventions (`docs/test-contract.md`):
 
 ## Architecture
 
-Root `docker-compose.yml` only includes each folder's `compose.yml`. Project name `cinipal` gives the network `cinipal_default`. All four ports (3000 Grafana, 8080 `orders-sync`, 8090 stand-in, 8070 connector) bind to `127.0.0.1`, with no auth.
+Root `docker-compose.yml` only includes each folder's `compose.yml`. Project name `cinipal` gives the network `cinipal_default`. The ports (3000 Grafana, 8080 `orders-sync`, 8090 stand-in, 8070 connector, 5432 Postgres, 3100 web app) bind to `127.0.0.1`. Only the web app has sign-in.
 
 Flow of one incident:
 1. `demo/`: `orders-sync` (also plays `payment-webhook`) and `grafana/otel-lgtm`. `POST /admin/fault/{random|<kind>}` changes metric gauges. Four Grafana rules watch them: `StalePrices` (`demo/grafana/alerting/stale-prices.yaml`) and `OrdersSyncErrors`, `OrderQueueBacklog`, `PaymentWebhookFailures` (`more-alerts.yaml`). Several kinds share one alert on purpose, so the agent must read logs.
 2. `standin/`: takes the Grafana webhook at `POST /alert`. It opens a channel named `{INCIDENT_CHANNEL_PREFIX}{NNNN}-{alertname, lower case, letters and digits}` (prefix default `inc-`, hyphen included) and posts to `#incidents`. It closes incidents of archived channels. `/archive-old` archives old ones.
 3. `connector/`: Slack Bolt, Socket Mode. It runs each agent turn as `docker run cinipal-agent <turn>` (`connector/app/agent.py`). All turns for one channel go through one single-worker queue (`connector/app/flow.py`). Rate-limit failures retry after 10 s, then 30 s.
 4. `agent/`: Claude Code CLI (pinned version) with `--permission-mode dontAsk` and deny rules (`agent/bin/cinipal-agent`). It reads Loki and Prometheus through `cinipal-logs` / `cinipal-metrics`, and the KB volume read-only. It prints one `cinipal_result` JSON line. Each turn uses `prompt-<turn>.md` and `schema-<turn>.json`.
+
+Web app: `control/` (FastAPI, port 3100) serves the React app in `control/web/` and browser sign-in through OIDC. How to add a page, an API call or mock data: `control/README.md`.
 
 Agent turns:
 - `investigate`: on `channel_created` for a prefix channel. Posts root cause, "Seen before" and the fix proposal with Approve / Deny. "Seen before" is counted by code from KB front matter (`connector/app/kb.py`), not by the model.

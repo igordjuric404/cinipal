@@ -13,3 +13,5 @@ dist/
 .artifact-drafts/
 .local-orchestrator/
 .worktrees/
+node_modules/
+control/web/dist/

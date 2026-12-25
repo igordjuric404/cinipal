@@ -11,7 +11,7 @@ HOOKS := $(if $(filter inject,$(CLICK)),1,0)
 INVITE := $(if $(filter wait,$(CLICK)),1,0)
 
 .PHONY: help build up down ps logs incident reset preflight preflight-click e2e e2e-demo e2e-agent \
-	test lint plan e2e-scenarios-hermetic demo-ready gate status
+	test lint plan web-mock web-oidc-test e2e-scenarios-hermetic demo-ready gate status
 
 help:
 	@echo "Run the system"
@@ -23,8 +23,10 @@ help:
 	@echo "  make demo-ready              after tests: wipe judge state, normal settings, reset, check end state (Slack)"
 	@echo ""
 	@echo "Fast checks (no Slack, no Claude, no cost)"
-	@echo "  make test                    unit tests in tests/ (about 1 s after the first build)"
-	@echo "  make lint                    ruff (Python) and shellcheck (shell scripts)"
+	@echo "  make test                    unit tests in tests/ (Python and web app)"
+	@echo "  make lint                    ruff (Python), tsc (web app) and shellcheck (shell scripts)"
+	@echo "  make web-mock                the web app on mock data, live reload: http://localhost:3102"
+	@echo "  make web-oidc-test           the real web app with a test sign-in provider: http://localhost:3100"
 	@echo "  make plan                    rebuild the board in docs/plan/TRACKER.md and check the plan"
 	@echo "  make e2e-demo                fault -> alert -> direct fix -> alert clears (demo system only)"
 	@echo "  make e2e-scenarios-hermetic  demo phase of the 7-kind scenario test, no Slack (~17 min, KINDS=a,b)"
@@ -68,6 +70,7 @@ SHELL_SCRIPTS := agent/bin/cinipal-agent agent/bin/cinipal-logs agent/bin/cinipa
 
 test:
 	$(DC) run --rm --build unit
+	$(DC) run --rm --build web-unit
 
 # Rebuild the generated board in docs/plan/TRACKER.md from the ticket files, then check the plan.
 plan:
@@ -75,9 +78,21 @@ plan:
 
 lint:
 	$(DC) run --rm --build unit ruff check --no-cache .
+	$(DC) run --rm --build web-unit npm run typecheck
 	$(SHELLCHECK) $(SHELL_SCRIPTS)
 	@# Baseline: one old warning (SC2034, an unused variable) in the locked e2e/deploy_check.sh.
 	$(SHELLCHECK) -e SC2034 e2e/deploy_check.sh
+
+# The web app without any backend: mock sign-in, mock API, synthetic data (control/README.md).
+web-mock:
+	$(DC) --profile mock up --build web-mock
+
+# The built web app, Postgres and a sign-in provider with synthetic accounts. No Slack, no model.
+# `make up` puts the normal sign-in settings back.
+web-oidc-test:
+	CINIPAL_PUBLIC_URL=http://localhost:3100 CINIPAL_DEV_INSECURE_COOKIES=1 CINIPAL_OIDC_CLIENT_ID=cinipal \
+	CINIPAL_OIDC_ISSUER=http://oidc-test:3101 CINIPAL_OIDC_CLIENT_SECRET= CINIPAL_OIDC_EXTRA_HOSTS= \
+	$(DC) up -d --build --wait oidc-test web
 
 # The demo phase of the scenario test with only lgtm and orders-sync running: no Slack, no Claude.
 # (make e2e-scenarios-demo starts the whole stack, and the connector exits without Slack tokens.)
