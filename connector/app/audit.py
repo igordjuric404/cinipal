@@ -1,0 +1,267 @@
+"""Audit event model: one schema for every recorded action, built from the connector's event types."""
+
+import json
+import uuid
+from collections.abc import Iterator
+from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+
+from .store import audit as store_audit
+from .store import investigations as store_investigations
+from .store import proposals as store_proposals
+from .store.db import now_utc
+
+ACTOR_TYPES = ("user", "agent", "system")
+ACTOR_SURFACES = ("slack", "web", "api")
+SOURCE_KINDS = ("chat", "issue", "alert")
+OUTCOMES = ("applied", "no_op", "not_applied", "partially_applied", "unknown")
+
+LEGACY_IMPORT_SOURCE = "events.jsonl"
+
+# Old event type -> (category, activity_type, actor_type). A type that is not listed is still
+# recorded, as ("system", <type>, "system").
+EVENT_MAP: dict[str, tuple[str, str, str]] = {
+    "fix_proposed": ("action", "action_proposed", "agent"),
+    "fix_approved": ("action", "action_approved", "user"),
+    "fix_denied": ("action", "action_rejected", "user"),
+    "fix_executed": ("action", "action_executed", "system"),
+    "fix_click_after_end": ("action", "action_click_after_end", "user"),
+    "fix_click_rejected": ("action", "action_click_refused", "system"),
+    "proposal_after_end": ("action", "action_proposed_after_end", "agent"),
+    "proposals_ended": ("action", "actions_ended", "system"),
+    "agent_started": ("investigation", "agent_started", "agent"),
+    "agent_resumed": ("investigation", "agent_resumed", "agent"),
+    "agent_retry": ("investigation", "agent_retried", "system"),
+    "agent_finished": ("investigation", "agent_finished", "agent"),
+    "root_cause_posted": ("investigation", "root_cause_posted", "agent"),
+    "recovery_posted": ("investigation", "recovery_posted", "agent"),
+    "investigation_refused": ("investigation", "investigation_refused", "system"),
+    "escalation_triggered": ("investigation", "escalation_triggered", "system"),
+    "limit_check_unavailable": ("investigation", "limit_check_unavailable", "system"),
+    "ask_received": ("chat", "question_received", "user"),
+    "ask_answered": ("chat", "question_answered", "agent"),
+    "ask_failed": ("chat", "question_failed", "system"),
+    "ask_outside": ("chat", "question_outside_incident", "user"),
+    "ask_rejected": ("chat", "question_refused", "system"),
+    "runbook_turn_queued": ("knowledge", "runbook_turn_queued", "system"),
+    "runbook_drafted": ("knowledge", "runbook_drafted", "agent"),
+    "runbook_edit_opened": ("knowledge", "runbook_edit_opened", "user"),
+    "runbook_saved": ("knowledge", "runbook_saved", "user"),
+    "runbook_discarded": ("knowledge", "runbook_discarded", "user"),
+    "runbook_click_ignored": ("knowledge", "runbook_click_ignored", "user"),
+    "runbook_stale": ("knowledge", "runbook_stale", "system"),
+    "runbook_failed": ("knowledge", "runbook_failed", "system"),
+    "runbook_save_failed": ("knowledge", "runbook_save_failed", "system"),
+    "judge_press": ("judge", "judge_pressed", "user"),
+    "judge_started": ("judge", "judge_started", "user"),
+    "judge_start_failed": ("judge", "judge_start_failed", "system"),
+    "judge_start_posted": ("judge", "judge_start_posted", "system"),
+    "judge_start_retired": ("judge", "judge_start_retired", "system"),
+    "judge_pin_failed": ("judge", "judge_pin_failed", "system"),
+    "judge_linked": ("judge", "judge_linked", "system"),
+    "judge_ended": ("judge", "judge_ended", "system"),
+    "judge_reset_failed": ("judge", "judge_reset_failed", "system"),
+    "judge_abort": ("judge", "judge_aborted", "system"),
+    "judge_state_corrupt": ("judge", "judge_state_corrupt", "system"),
+    "preflight_posted": ("system", "preflight_posted", "system"),
+    "preflight_clicked": ("system", "preflight_clicked", "user"),
+    "channel_seen": ("system", "channel_seen", "system"),
+    "bot_joined": ("system", "bot_joined", "system"),
+    "error": ("system", "error", "system"),
+}
+
+# Audit rows cannot be scrubbed later, so the payload takes only references and codes. Results,
+# parameters, questions and error text stay out (REQ-GOV-097). M06-02 owns the full allow-list.
+PAYLOAD_KEYS = frozenset({
+    "message_ts", "reply_ts", "ts", "thread_ts", "session_id", "container", "http_status",
+    "allowed", "approve", "click_source", "ok", "turn", "retry", "runbook_id", "draft_id",
+    "trigger_class", "trigger_source", "origin", "reset", "pending_proposals",
+})
+
+_NO_CHANGE_TYPES = frozenset({"fix_denied", "fix_click_after_end", "fix_click_rejected", "proposal_after_end"})
+_SOURCE_BY_TRIGGER = {
+    "alert": "alert", "judge": "alert",
+    "slack_mention": "chat", "slack_dm": "chat", "web": "chat", "api_user": "chat",
+}
+
+
+@dataclass(frozen=True, kw_only=True)
+class AuditEvent:
+    org_id: str
+    category: str
+    activity_type: str
+    actor_type: str
+    event_id: str = field(default_factory=lambda: str(uuid.uuid4()))
+    time: datetime = field(default_factory=now_utc)
+    actor_id: str | None = None
+    actor_surface: str | None = None
+    action_id: str | None = None
+    tool: str | None = None
+    integration_key: str | None = None
+    permission: str | None = None
+    source_kind: str | None = None
+    source_id: str | None = None
+    team_id: str | None = None
+    task_id: str | None = None
+    credential_used: str | None = None
+    outcome: str | None = None
+    incident_id: str = ""
+    payload: dict = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        uuid.UUID(self.event_id)
+        uuid.UUID(self.org_id)
+        if not self.category or not self.activity_type:
+            raise ValueError("category and activity_type are required")
+        if self.time.tzinfo is None:
+            raise ValueError("time must have a time zone")
+        object.__setattr__(self, "time", self.time.astimezone(timezone.utc))
+        for name, allowed in (
+            ("actor_type", ACTOR_TYPES), ("actor_surface", ACTOR_SURFACES),
+            ("source_kind", SOURCE_KINDS), ("outcome", OUTCOMES),
+        ):
+            value = getattr(self, name)
+            if value not in allowed and (value is not None or name == "actor_type"):
+                raise ValueError(f"invalid {name}: {value!r}")
+
+    def to_row(self) -> dict:
+        return asdict(self)
+
+
+def _text(value) -> str | None:
+    """Postgres text cannot hold NUL, and an empty id means no id."""
+    return (str(value).replace("\x00", "") or None) if value is not None else None
+
+
+def _payload(type_: str, data: dict) -> dict:
+    kept = {
+        k: _text(v) if isinstance(v, str) else v
+        for k, v in data.items()
+        if k in PAYLOAD_KEYS and isinstance(v, (str, int, float, bool))
+    }
+    return {"type": _text(type_), **kept}
+
+
+def _outcome(type_: str, data: dict) -> str | None:
+    if type_ in _NO_CHANGE_TYPES:
+        return "not_applied"
+    if type_ != "fix_executed":
+        return None
+    status = data.get("http_status")
+    if not isinstance(status, int):
+        return "unknown"
+    if 200 <= status < 300:
+        return "applied"
+    # A 5xx answer does not say whether the write happened.
+    return "not_applied" if 400 <= status < 500 else "unknown"
+
+
+def from_legacy(
+    org_id: str,
+    incident_id: str,
+    type_: str,
+    data: dict | None = None,
+    *,
+    time: datetime | None = None,
+    event_id: str | None = None,
+    proposal: dict | None = None,
+    trigger_source: str | None = None,
+) -> AuditEvent:
+    """Turn an old-style event into an audit event. `proposal` and `trigger_source` fill what the
+    event itself does not carry."""
+    data = data or {}
+    proposal = proposal or {}
+    category, activity_type, actor_type = EVENT_MAP.get(type_, ("system", _text(type_) or "unknown", "system"))
+    user_id = _text(data.get("user_id") or data.get("user"))
+    action_id = _text(data.get("proposal_id"))
+    source_kind = _SOURCE_BY_TRIGGER.get(trigger_source or data.get("trigger_source"))
+    source_id = _text(incident_id) if source_kind else None
+    if category == "chat":
+        source_kind, source_id = "chat", _text(data.get("thread_ts") or data.get("ts"))
+    return AuditEvent(
+        event_id=event_id or str(uuid.uuid4()),
+        org_id=org_id,
+        time=time or now_utc(),
+        category=category,
+        activity_type=activity_type,
+        actor_type=actor_type,
+        actor_id=user_id if actor_type == "user" else None,
+        actor_surface="slack" if actor_type == "user" else None,
+        action_id=action_id,
+        tool=_text(data.get("action") or proposal.get("action")) if action_id else None,
+        integration_key=_text(data.get("target") or proposal.get("target")) if action_id else None,
+        permission=_text(data.get("permission")),
+        source_kind=source_kind,
+        source_id=source_id,
+        team_id=_text(data.get("team_id")),
+        task_id=_text(data.get("task_id")),
+        credential_used=_text(data.get("credential_used")),
+        outcome=_outcome(type_, data),
+        incident_id=_text(incident_id) or "",
+        payload=_payload(type_, data),
+    )
+
+
+def build_event(
+    store,
+    org_id: str,
+    incident_id: str,
+    type_: str,
+    data: dict | None = None,
+    *,
+    investigation_id: str | None = None,
+) -> AuditEvent:
+    """The audit event for a live `EventLog.add` call. Action events get their tool, integration
+    and source from the stored proposal and investigation."""
+    proposal = trigger_source = None
+    proposal_id = (data or {}).get("proposal_id")
+    if proposal_id:
+        proposal = store_proposals.get_proposal(store, org_id, proposal_id)
+        investigation_id = investigation_id or (proposal or {}).get("investigation_id")
+        if investigation_id:
+            investigation = store_investigations.get_investigation(store, org_id, investigation_id)
+            trigger_source = (investigation or {}).get("trigger_source")
+    return from_legacy(org_id, incident_id, type_, data, proposal=proposal, trigger_source=trigger_source)
+
+
+def legacy_event_id(org_id: str, ts, incident_id, type_, line_number: int) -> str:
+    return str(uuid.uuid5(uuid.UUID(org_id), json.dumps([ts, incident_id, type_, line_number])))
+
+
+def _legacy_time(ts) -> datetime:
+    parsed = datetime.fromisoformat(ts)
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+def read_legacy_file(path: str | Path, org_id: str) -> Iterator[dict]:
+    """Audit rows for each readable line of an old events.jsonl. Bad lines are reported and skipped."""
+    skipped = 0
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for number, line in enumerate(f, start=1):
+            if not line.strip():
+                continue
+            try:
+                ev = json.loads(line)
+                ts, incident_id, type_ = ev["ts"], ev.get("incident_id") or "", ev["type"]
+                yield from_legacy(
+                    org_id, incident_id, type_, ev.get("data"),
+                    time=_legacy_time(ts),
+                    event_id=legacy_event_id(org_id, ts, incident_id, type_, number),
+                ).to_row()
+            except (ValueError, KeyError, TypeError, AttributeError, OverflowError):
+                skipped += 1
+    if skipped:
+        print(f"audit import: skipped {skipped} unreadable lines", flush=True)
+
+
+def import_legacy_file(store, org_id: str, path: str | Path) -> None:
+    """Import every readable line. Running it again adds nothing: the event ids are the same."""
+    store_audit.insert_audit_events(store, read_legacy_file(path, org_id))
+
+
+def import_legacy_on_first_start(store, org_id: str, path: str | Path) -> bool:
+    """Import the old file once per org. The file stays in place."""
+    if not Path(path).is_file():
+        return False
+    return store_audit.import_once(store, org_id, LEGACY_IMPORT_SOURCE, read_legacy_file(path, org_id))
