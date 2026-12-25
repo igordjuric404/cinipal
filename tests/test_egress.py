@@ -102,13 +102,17 @@ def test_ip_literals_are_refused_unless_listed(host):
 
 
 @pytest.mark.parametrize(
-    ("pattern", "host"),
-    [("8.8.8.8", "8.8.8.8"), ("10.0.0.8", "10.0.0.8"), ("[::1]", "[::1]")],
+    ("pattern", "url"),
+    [
+        ("8.8.8.8", "https://8.8.8.8/"),
+        ("10.0.0.8", "https://10.0.0.8/"),
+        ("[::1]", "http://[::1]/"),
+    ],
 )
-def test_exactly_listed_ip_literals_are_allowed(pattern, host):
+def test_exactly_listed_ip_literals_are_allowed(pattern, url):
     transport = FakeTransport()
     c = client([pattern], transport=transport)
-    assert c.get(f"http://{host}/") == {"ok": True}
+    assert c.get(url) == {"ok": True}
     assert len(transport.calls) == 1
 
 
