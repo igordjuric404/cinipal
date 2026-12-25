@@ -42,6 +42,8 @@ services:
       JUDGE_COOLDOWN_S: ${JUDGE_COOLDOWN_S:-180}
       JUDGE_HANG_S: ${JUDGE_HANG_S:-600}
       JUDGE_DAILY_CAP: ${JUDGE_DAILY_CAP:-30}
+      # Interim org-admin config list for Settings API writes (until M04 roles exist).
+      CINIPAL_ADMIN_SLACK_IDS: ${CINIPAL_ADMIN_SLACK_IDS:-}
       # M01-01: Postgres state store.
       DATABASE_URL: ${DATABASE_URL:-postgresql://${POSTGRES_USER:-cinipal}:${POSTGRES_PASSWORD:-cinipal}@postgres:5432/${POSTGRES_DB:-cinipal}}
     depends_on:

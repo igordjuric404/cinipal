@@ -21,6 +21,7 @@ from .eventlog import EventLog
 from .flow import Flow
 from .judge import START_ACTION, JudgeButton
 from .messages import redact
+from .settings import register_usage_settings_routes
 from .store import DEFAULT_ORG_ID, PostgresStore, database_url_from_env, migrate
 from .store import investigations as store_investigations
 
@@ -140,6 +141,7 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
 
     handler = SocketModeHandler(app, os.environ["SLACK_APP_TOKEN"])
     api = FastAPI()
+    register_usage_settings_routes(api, store, org_id)
 
     @api.get("/healthz")
     def healthz():

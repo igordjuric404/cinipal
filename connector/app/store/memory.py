@@ -38,6 +38,8 @@ class MemoryDatabase:
         self.audit_imports: dict[tuple[str, str], object] = {}
         self.knowledge_documents: dict[tuple[str, str], dict] = {}
         self.knowledge_versions: list[dict] = []
+        self.org_settings: dict[str, dict] = {}
+        self.budget_counters: dict[tuple[str, str, str, object], int] = {}
         self._event_seq = 0
         self._ledger_seq = 0
 

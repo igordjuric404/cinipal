@@ -9,6 +9,15 @@ Section B (git and branches) and item 20 (nightly CI) were left out on request.
 
 ---
 
+## 2026-12-25: usage-settings admin list
+
+- `CINIPAL_ADMIN_SLACK_IDS` is a new optional comma-separated config list. Until the M04 role
+  model exists, the connector's Settings API accepts `X-Cinipal-User-Id` (or `X-Slack-User-Id`)
+  values from that list as org admins. `.env.example`, `connector/compose.yml` and
+  `connector/README.md` document the key.
+
+---
+
 ## 2026-12-25: `make plan` can write the board again
 
 - `docker compose run -v` no longer overrides the read-only `docs/plan` mount from `tests/compose.yml`, so

@@ -19,6 +19,8 @@ Only one connector may be connected to Slack at a time (hard rule 6). Stop any c
 
 Each agent turn has a time limit (`AGENT_TURN_TIMEOUT`, default 300 s). On a failure the bot posts a `cinipal_error` message and logs an `error` event. Error text is cleaned of anything that looks like a token.
 
+Before an `investigate`, `verify`, `ask` or `runbook` turn starts, the connector takes one unit of the org's `deep` budget (the reserved future `triage` turn uses the `triage` budget). At the limit it posts a usage-limit message, writes `investigation_refused`, and starts no agent container.
+
 Channels named `inc-preflight-...` get a one-button message instead (preflight step 3). A click logs `preflight_clicked` with the payload, without `token`, `response_url` and `trigger_id`.
 
 ## HTTP API (port 8070)
@@ -28,6 +30,12 @@ Channels named `inc-preflight-...` get a one-button message instead (preflight s
 | `GET /healthz` | `{ok, socket_mode, bot_user_id, team_domain}`. 503 while Socket Mode is not connected. |
 | `GET /events?channel=<id>` | Event log of one incident. Without `channel`: all events. |
 | `POST /test/slack-action` | Only with `E2E_TEST_HOOKS=1`. Body: a `block_actions` payload. The event `fix_approved` then has `click_source: "test-hook"`. |
+| `GET /settings/usage` | Investigation usage limits. Admin-only. |
+| `PUT /settings/usage` | Merge usage-limit changes. Admin-only. |
+
+Until M04 roles exist, the Settings API treats a request as an org-admin request when its
+`X-Cinipal-User-Id` (or `X-Slack-User-Id`) header is in the comma-separated config list
+`CINIPAL_ADMIN_SLACK_IDS`.
 
 Event log: Postgres table `events`, read at `GET /events` as `{ts, incident_id, type, data}`. Each event also writes one
 append-only row to `audit_events` (`app/audit.py`): identity fields and references only, no results or parameters. An old

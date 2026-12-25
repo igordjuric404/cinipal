@@ -3,7 +3,7 @@ id: M02-11
 title: Investigation budgets and usage limits
 epic: M02
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M01-01]
 reqs: [REQ-INT-291, REQ-INT-292]

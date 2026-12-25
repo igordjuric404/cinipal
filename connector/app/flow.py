@@ -21,7 +21,7 @@ from slack_sdk import WebClient
 
 from tools.registry import ToolBlockedError, demo_connection_id, registry_for_store, seed_demo_tools
 
-from . import caps, kb, limits, metering
+from . import budget, caps, kb, limits, metering
 from . import messages as M
 from .actor import ActorResult
 from .agent import TIMEOUT, container_name, run_turn
@@ -65,6 +65,7 @@ class Flow:
         limit_store=None,
         paging_adapter=None,
         tool_registry=None,
+        clock: Callable[[], datetime] | None = None,
     ):
         self.client = client
         self.bot_user_id = bot_user_id
@@ -76,6 +77,7 @@ class Flow:
         self.org_id = org_id
         self.actor_client = actor_client
         self.tool_registry = tool_registry or registry_for_store(self.store)
+        self.clock = clock or (lambda: datetime.now(timezone.utc))
         if tool_registry is None:
             seed_demo_tools(self.tool_registry, org_id)
         self.lock = threading.Lock()
@@ -322,6 +324,7 @@ class Flow:
         timeout: int = TIMEOUT,
         name: str | None = None,
         investigation_id: str | None = None,
+        budget_taken: bool = False,
     ) -> dict:
         """Run one turn after the earlier turns of this channel, and wait for its result.
 
@@ -329,7 +332,14 @@ class Flow:
         before it). It returns the input, or None: then no container runs and the result
         has `skipped: true`. on_line(obj, container name) gets each stream line."""
         return self.submit_agent(
-            cid, turn, make_input, on_line, timeout, name, investigation_id=investigation_id
+            cid,
+            turn,
+            make_input,
+            on_line,
+            timeout,
+            name,
+            investigation_id=investigation_id,
+            budget_taken=budget_taken,
         ).result()
 
     def submit_agent(
@@ -341,11 +351,20 @@ class Flow:
         timeout: int = TIMEOUT,
         name: str | None = None,
         investigation_id: str | None = None,
+        budget_taken: bool = False,
     ) -> Future:
         """Like run_agent, but returns at once: the future gives the result."""
         return self.channel_queue(cid).submit(
-            self._run_queued, cid, turn, make_input, on_line, timeout, name, investigation_id
+            self._run_queued, cid, turn, make_input, on_line, timeout, name, investigation_id, budget_taken
         )
+
+    def refuse_budget_turn(self, cid: str, turn: str, decision, investigation_id: str | None = None) -> None:
+        """Record and post a budget refusal. The agent has not started at this point."""
+        self.events.add(cid, "investigation_refused", decision.event_data(turn), investigation_id=investigation_id)
+        try:
+            self.post(cid, M.budget_refusal_message(turn, decision))
+        except Exception as e:
+            print(f"could not post the usage-limit refusal: {M.redact(e)}", flush=True)
 
     def _run_queued(
         self,
@@ -356,6 +375,7 @@ class Flow:
         timeout: int,
         name: str | None,
         investigation_id: str | None = None,
+        budget_taken: bool = False,
     ) -> dict:
         try:
             input_obj = make_input()
@@ -365,6 +385,18 @@ class Flow:
             if resolved_inv_id is None:
                 with self.lock:
                     resolved_inv_id = self.investigations.get((cid, ""))
+            if not budget_taken:
+                decision = budget.check_turn(self.store, self.org_id, turn, now=self.clock())
+                if decision.refused:
+                    self.refuse_budget_turn(cid, turn, decision, investigation_id=resolved_inv_id)
+                    return {
+                        "type": "cinipal_result",
+                        "ok": False,
+                        "budget_refused": True,
+                        "window": decision.window,
+                        "limit": decision.limit,
+                        "error": f"the {decision.usage_class} usage budget for this {decision.window} is exhausted",
+                    }
             for attempt in range(len(RETRY_DELAYS) + 1):
                 if attempt or not name:
                     name = self.next_container(cid, turn)
@@ -520,6 +552,25 @@ class Flow:
             origin="slack",
             name=name,
         )
+        try:
+            budget_decision = budget.check_turn(self.store, self.org_id, "investigate", now=self.clock())
+        except Exception as e:
+            self.fail(cid, "I could not check the investigation usage budget.", str(e))
+            return
+        if budget_decision.refused:
+            try:
+                self.join(cid)
+            except Exception as e:
+                print(f"join before usage-limit refusal failed: {M.redact(e)}", flush=True)
+            self.refuse_budget_turn(cid, "investigate", budget_decision, investigation_id=inv_id)
+            hook = self.on_investigate_failed
+            if hook:
+                try:
+                    hook(cid)
+                except Exception as e:
+                    print(f"the investigate-failed callback failed: {M.redact(e)}", flush=True)
+            return
+
         decision = limits.check_before_start(
             self.limit_store,
             self.org_id,
@@ -641,7 +692,7 @@ class Flow:
 
         result = self.agent_turn(cid, "investigate", status_ts, {
             "incident_id": cid, "channel_name": name, "alert_text": alert_text, "started_at": now_iso(),
-        }, investigation_id=inv_id)
+        }, investigation_id=inv_id, budget_taken=True)
         if result is None:
             self._transition_session(inv_id, "failed")
             hook = self.on_investigate_failed
@@ -733,6 +784,7 @@ class Flow:
         input_obj: dict,
         name: str | None = None,
         investigation_id: str | None = None,
+        budget_taken: bool = False,
     ) -> dict | None:
         """Run one turn (through the channel queue), show progress in the status message.
         Returns the cinipal_result, or None after it posted an error.
@@ -775,12 +827,22 @@ class Flow:
                 state["last"] = time.time()
                 self.update(cid, status_ts, M.status_message(text))
 
+        run_kwargs = {"budget_taken": True} if budget_taken else {}
         res = self.run_agent(
-            cid, turn, lambda: input_obj, on_line, name=name, investigation_id=investigation_id
+            cid,
+            turn,
+            lambda: input_obj,
+            on_line,
+            name=name,
+            investigation_id=investigation_id,
+            **run_kwargs,
         )
         if not res.get("ok"):
-            self.update_quiet(cid, status_ts, M.status_message(f"The agent turn `{turn}` failed."))
-            self.fail(cid, f"The agent turn `{turn}` failed.", res.get("error", "unknown error"))
+            if res.get("budget_refused"):
+                self.update_quiet(cid, status_ts, M.status_message(f"The agent turn `{turn}` did not run: usage budget reached."))
+            else:
+                self.update_quiet(cid, status_ts, M.status_message(f"The agent turn `{turn}` failed."))
+                self.fail(cid, f"The agent turn `{turn}` failed.", res.get("error", "unknown error"))
             return None
         return res
 

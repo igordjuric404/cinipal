@@ -207,6 +207,16 @@ def error_message(what: str, detail: str) -> tuple[str, list]:
     return text, [_section("cinipal_error", text)]
 
 
+def budget_refusal_message(turn: str, decision) -> tuple[str, list]:
+    window = getattr(decision, "window", None) or "current"
+    limit = getattr(decision, "limit", None)
+    usage_class = getattr(decision, "usage_class", "deep")
+    amount = "0" if limit == 0 else str(limit or "?")
+    text = (f":no_entry_sign: Usage limit reached for `{usage_class}` investigations: "
+            f"the {window} budget of {amount} is exhausted. The `{turn}` turn did not run.")
+    return text, [_section("cinipal_budget_refusal", text)]
+
+
 DIVIDER = {"type": "divider"}
 
 
