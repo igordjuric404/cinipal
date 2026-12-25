@@ -336,3 +336,20 @@ def save_note(runbook_id: str, channel_name: str, fields: dict, body: str, now: 
                 rel = f"{stem}-{n}.md"
         _atomic_write(os.path.join(root(kb_dir), rel), "\n".join(front) + "\n" + body.rstrip("\n") + "\n")
     return rel
+
+
+def postmortem_rel(postmortem_id: str) -> str:
+    return f"postmortems/{postmortem_id}.md"
+
+
+def save_postmortem(postmortem_id: str, body: str, now: datetime, kb_dir: str | None = None) -> str:
+    """Write `postmortems/<id>.md` atomically after human approval. Returns the relative path."""
+    pid = clean_id(postmortem_id)
+    if not pid or pid != postmortem_id:
+        raise ValueError(f"bad postmortem id {postmortem_id!r}")
+    rel = postmortem_rel(pid)
+    path = os.path.join(root(kb_dir), rel)
+    with _WRITE_LOCK:
+        text = body.replace("\r\n", "\n").rstrip("\n") + "\n"
+        _atomic_write(path, text)
+    return rel

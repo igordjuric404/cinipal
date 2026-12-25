@@ -94,3 +94,24 @@ def test_save_runbook_stale_draft_writes_nothing(tmp_path):
 def test_save_runbook_rejects_unsafe_id(tmp_path):
     with pytest.raises(ValueError):
         kb.save_runbook("../etc/passwd", "h", "b", NOW, str(tmp_path))
+
+
+def test_seed_copies_postmortem_skill_and_preserves_volume_edits(tmp_path):
+    from conftest import ROOT
+
+    seed_dir = ROOT / "kb"
+    kb_dir = tmp_path / "cinipal-kb"
+    kb_dir.mkdir()
+    kb.seed(str(kb_dir), str(seed_dir))
+
+    skill_path = kb_dir / "skills" / "postmortem" / "SKILL.md"
+    tmpl_path = kb_dir / "skills" / "postmortem" / "template.md"
+    assert skill_path.is_file()
+    assert tmpl_path.is_file()
+
+    custom_text = tmpl_path.read_text() + "\n## Team notes\nKeep me across restarts.\n"
+    tmpl_path.write_text(custom_text)
+
+    # Simulate connector restart re-running seed()
+    kb.seed(str(kb_dir), str(seed_dir))
+    assert tmpl_path.read_text() == custom_text
