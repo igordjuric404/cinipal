@@ -1,9 +1,24 @@
-import type { PolicyMode } from "../../api/actions";
+import type { ActionActivity, PolicyMode } from "../../api/actions";
 import { db } from "../db";
 import { all, invalid, notFound, route } from "../http";
 
 const ADMIN = { permission: "actions.policy" } as const;
 const MODES: PolicyMode[] = ["blocked", "needs_approval", "always_allow"];
+
+/** Never expose raw tool arguments or extra fields on activity rows (M06 redaction boundary). */
+function publicActivityRow(row: ActionActivity): ActionActivity {
+  return {
+    id: row.id,
+    action: row.action,
+    connection: row.connection,
+    status: row.status,
+    investigation_id: row.investigation_id,
+    proposed_at: row.proposed_at,
+    decided_at: row.decided_at,
+    approved_by: row.approved_by ? { id: row.approved_by.id, email: row.approved_by.email } : null,
+    denial_reason: row.denial_reason,
+  };
+}
 
 export const handlers = [
   route("get", "/api/v1/actions/policies", ADMIN, () => all(db.policies)),
@@ -17,9 +32,11 @@ export const handlers = [
   }),
   route("get", "/api/v1/actions/activity", ADMIN, ({ query }) =>
     all(
-      db.activity.filter((row) =>
-        (["action", "connection", "status"] as const).every((key) => !query.get(key) || row[key] === query.get(key)),
-      ),
+      db.activity
+        .filter((row) =>
+          (["action", "connection", "status"] as const).every((key) => !query.get(key) || row[key] === query.get(key)),
+        )
+        .map(publicActivityRow),
     ),
   ),
 ];

@@ -1,12 +1,66 @@
+import { useSearchParams } from "react-router";
 import type { PageModule } from "../../app/pages";
 import { PageHeader } from "../../ui/PageHeader";
-import { EmptyState } from "../../ui/states";
+import { ActivityTab } from "./ActivityTab";
+import { PoliciesTab } from "./PoliciesTab";
+import "./actions.css";
+
+type ActionsTab = "policies" | "activity";
 
 function ActionsPage() {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const activeTab: ActionsTab = searchParams.get("tab") === "activity" ? "activity" : "policies";
+
+  const selectTab = (tab: ActionsTab) => {
+    const next = new URLSearchParams(searchParams);
+    if (tab === "policies") {
+      next.delete("tab");
+      next.delete("action");
+      next.delete("connection");
+      next.delete("status");
+    } else {
+      next.set("tab", tab);
+    }
+    setSearchParams(next, { replace: true });
+  };
+
   return (
     <>
       <PageHeader title="Actions" />
-      <EmptyState title="This page is not ready yet">Action policies and the action history will be shown here.</EmptyState>
+      <div className="actions-tabs" role="tablist" aria-label="Actions sections">
+        <button
+          id="actions-tab-policies"
+          type="button"
+          role="tab"
+          className="actions-tab"
+          aria-selected={activeTab === "policies"}
+          aria-controls="actions-panel-policies"
+          onClick={() => selectTab("policies")}
+        >
+          Policies
+        </button>
+        <button
+          id="actions-tab-activity"
+          type="button"
+          role="tab"
+          className="actions-tab"
+          aria-selected={activeTab === "activity"}
+          aria-controls="actions-panel-activity"
+          onClick={() => selectTab("activity")}
+        >
+          Activity
+        </button>
+      </div>
+
+      {activeTab === "policies" ? (
+        <div id="actions-panel-policies" role="tabpanel" aria-labelledby="actions-tab-policies">
+          <PoliciesTab />
+        </div>
+      ) : (
+        <div id="actions-panel-activity" role="tabpanel" aria-labelledby="actions-tab-activity">
+          <ActivityTab />
+        </div>
+      )}
     </>
   );
 }
