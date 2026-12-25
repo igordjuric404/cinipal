@@ -13,11 +13,12 @@ import time
 import uuid
 from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Callable
 
 from slack_sdk import WebClient
 
-from . import caps, kb, limits, metering
+from . import budget, caps, kb, limits, metering
 from . import messages as M
 from .actor import ActorResult
 from .agent import TIMEOUT, container_name, run_turn
@@ -27,6 +28,7 @@ from .runbook import Runbooks
 from .store import DEFAULT_ORG_ID, InvalidSessionTransitionError
 from .store import action_history as store_action_history
 from .store import events as store_events
+from .store import hypotheses as store_hypotheses
 from .store import investigations as store_investigations
 from .store import ledger as store_ledger
 from .store import limits as store_limits
@@ -63,6 +65,7 @@ class Flow:
         actor_client=None,
         limit_store=None,
         paging_adapter=None,
+        clock: Callable[[], datetime] | None = None,
     ):
         self.client = client
         self.bot_user_id = bot_user_id
@@ -71,6 +74,7 @@ class Flow:
         self.store = store if store is not None else events.store
         self.limit_store = limit_store if limit_store is not None else self.store
         self.paging_adapter = paging_adapter
+        self.clock = clock
         self.org_id = org_id
         self.outbound = OutboundClient(self.store, org_id)
         self.actor_client = actor_client
@@ -98,6 +102,11 @@ class Flow:
         self.cap_notifier = caps.CapNotifier(self.store, post_fn=self.post)
         self.restore()
         self.runbooks = Runbooks(self)  # feature B: the runbook draft after "Recovered"
+
+    def _check_budget(self, turn: str) -> budget.BudgetCheckResult:
+        cls = budget.class_for_turn(turn)
+        now = self.clock() if self.clock is not None else datetime.now(timezone.utc)
+        return budget.check_and_take(self.store, self.org_id, cls, now=now)
 
     def _proposal_entry(self, row: dict) -> dict:
         fix = {
@@ -194,10 +203,40 @@ class Flow:
 
         for ev in store_events.list_events(self.store, self.org_id):
             cid, data = ev.get("incident_id") or "", ev.get("data") or {}
-            if ev.get("type") == "agent_started" and data.get("session_id") and cid not in self.sessions:
-                self.sessions[cid] = data["session_id"]
+            if ev.get("type") == "agent_started":
+                if data.get("session_id") and cid not in self.sessions:
+                    self.sessions[cid] = data["session_id"]
+                if data.get("owner_user_id") and cid not in self.session_owners:
+                    self.session_owners[cid] = data["owner_user_id"]
             elif ev.get("type") in ("ask_received", "ask_outside", "investigation_refused") and data.get("ts"):
                 self.asked.add((cid, data["ts"]))
+
+        # Fallback: rebuild session_id and owner_user_id from a JSONL events file if present on disk.
+        events_path = getattr(self.events, "path", None)
+        if events_path:
+            p = Path(events_path)
+            if p.is_file():
+                try:
+                    for raw_line in p.read_text(encoding="utf-8").splitlines():
+                        line = raw_line.strip()
+                        if not line:
+                            continue
+                        try:
+                            ev = json.loads(line)
+                        except json.JSONDecodeError:
+                            continue
+                        if not isinstance(ev, dict) or ev.get("type") != "agent_started":
+                            continue
+                        cid = ev.get("incident_id") or ""
+                        data = ev.get("data") or {}
+                        if not cid or not isinstance(data, dict):
+                            continue
+                        if data.get("session_id") and cid not in self.sessions:
+                            self.sessions[cid] = data["session_id"]
+                        if data.get("owner_user_id") and cid not in self.session_owners:
+                            self.session_owners[cid] = data["owner_user_id"]
+                except OSError as e:
+                    print(f"could not read events file {events_path}: {M.redact(e)}", flush=True)
 
         print(
             f"restored from Postgres: {len(self.sessions)} sessions, "
@@ -588,6 +627,42 @@ class Flow:
                 )
             except Exception as e:
                 print(f"could not log limit_check_unavailable: {M.redact(e)}", flush=True)
+        budget_res = self._check_budget("investigate")
+        if budget_res.refused:
+            self.events.add(
+                cid,
+                "investigation_refused",
+                {
+                    "reason": "budget_exceeded",
+                    "budget_class": budget_res.budget_class,
+                    "window": budget_res.window,
+                    "limit": budget_res.limit,
+                    "count": budget_res.count,
+                    "resets_at": budget_res.to_dict()["resets_at"],
+                    "turn": "investigate",
+                    "trigger_class": trigger_class,
+                    "trigger_source": trigger_source,
+                    "starter_id": starter_id,
+                },
+                investigation_id=inv_id,
+            )
+            try:
+                self.join(cid)
+            except Exception as e:
+                print(f"join before budget refusal notice failed: {M.redact(e)}", flush=True)
+            try:
+                self.post(
+                    cid,
+                    M.budget_refused_message(
+                        budget_class=budget_res.budget_class,
+                        window=budget_res.window or "hour",
+                        limit=budget_res.limit or 0,
+                        resets_at_iso=budget_res.to_dict()["resets_at"],
+                    ),
+                )
+            except Exception as e:
+                print(f"could not post budget refusal message: {M.redact(e)}", flush=True)
+            return
         if not decision.reserved or self.limit_store is not self.store:
             try:
                 metering.record_investigation_unit(
@@ -631,9 +706,19 @@ class Flow:
             self.fail(cid, "I could not start on this incident.", str(e))
             return
 
-        sess = store_sessions.create_session(self.store, self.org_id, inv_id, status="running")
+        started_by = "human" if trigger_class == "human" else "alert"
+        sess = store_sessions.create_session(
+            self.store,
+            self.org_id,
+            inv_id,
+            status="running",
+            owner_user_id=starter_id,
+            started_by=started_by,
+        )
         with self.lock:
             self.session_rows[inv_id] = sess["id"]
+            if starter_id:
+                self.session_owners[cid] = starter_id
 
         result = self.agent_turn(cid, "investigate", status_ts, {
             "incident_id": cid, "channel_name": name, "alert_text": alert_text, "started_at": now_iso(),
@@ -650,12 +735,10 @@ class Flow:
         self._transition_session(inv_id, "idle")
         body = result.get("result") or {}
         try:
-            store_ledger.append_ledger_entry(
-                self.store, self.org_id, inv_id, "analysis", {"turn": "investigate", "result": body}
+            recorded = store_hypotheses.record_investigate_result(
+                self.store, self.org_id, inv_id, body
             )
-            ev_row = store_ledger.add_evidence(
-                self.store, self.org_id, inv_id, source="investigate", result=body
-            )
+            ev_row = recorded["summary_evidence"]
             # Feature B: "Seen before" is counted by plain code from the KB notes of the cited runbook.
             seen = kb.seen_before((body.get("seen_before") or {}).get("source"))
             rc_ts = self.post(cid, M.root_cause_message(body, seen))
@@ -667,6 +750,7 @@ class Flow:
                     "seen_before": seen,
                     "fix_action": (body.get("fix") or {}).get("action"),
                     "evidence_refs": [ev_row["id"]] if ev_row and ev_row.get("id") else [],
+                    "hypothesis_ids": [h["id"] for h in recorded["hypotheses"]],
                 },
                 investigation_id=inv_id,
             )
@@ -743,13 +827,30 @@ class Flow:
                 "host": socket.gethostname(), "auth": auth, "api_key_source": key_source,
                 "origin": "slack",
             }
+            owner_uid: str | None = None
+            started_by = "alert"
             if investigation_id:
+                with self.lock:
+                    row_id = self.session_rows.get(investigation_id)
+                sess_row = store_sessions.get_session(self.store, self.org_id, row_id) if row_id else None
+                if sess_row:
+                    owner_uid = sess_row.get("owner_user_id")
+                    started_by = sess_row.get("started_by") or started_by
                 inv_row = store_investigations.get_investigation(self.store, self.org_id, investigation_id)
                 if inv_row:
                     start_data["trigger_class"] = inv_row["trigger_class"]
                     start_data["trigger_source"] = inv_row["trigger_source"]
                     start_data["starter_id"] = inv_row["starter_id"]
                     start_data["origin"] = inv_row.get("origin") or "slack"
+                    if owner_uid is None:
+                        owner_uid = inv_row.get("owner_id")
+                    if not sess_row and inv_row.get("trigger_class") == "human":
+                        started_by = "human"
+            if owner_uid is None:
+                with self.lock:
+                    owner_uid = self.session_owners.get(cid)
+            start_data["owner_user_id"] = owner_uid
+            start_data["started_by"] = started_by
             self.events.add(cid, "agent_started", start_data, investigation_id=investigation_id)
 
         def on_line(obj: dict, container: str) -> None:
@@ -1243,6 +1344,43 @@ class Flow:
                     )
                 except Exception as e:
                     print(f"could not log limit_check_unavailable: {M.redact(e)}", flush=True)
+            budget_res = self._check_budget("ask")
+            if budget_res.refused:
+                self.events.add(
+                    cid,
+                    "investigation_refused",
+                    {
+                        "reason": "budget_exceeded",
+                        "budget_class": budget_res.budget_class,
+                        "window": budget_res.window,
+                        "limit": budget_res.limit,
+                        "count": budget_res.count,
+                        "resets_at": budget_res.to_dict()["resets_at"],
+                        "turn": "ask",
+                        "ts": ts,
+                        "thread_ts": thread_ts,
+                        "user": user,
+                        "source": source,
+                        "trigger_class": trigger_class,
+                        "trigger_source": trigger_source,
+                        "starter_id": starter_id,
+                    },
+                    investigation_id=thread_inv_id,
+                )
+                try:
+                    self.reply(
+                        cid,
+                        thread_ts,
+                        M.budget_refused_message(
+                            budget_class=budget_res.budget_class,
+                            window=budget_res.window or "hour",
+                            limit=budget_res.limit or 0,
+                            resets_at_iso=budget_res.to_dict()["resets_at"],
+                        ),
+                    )
+                except Exception as e:
+                    print(f"could not post budget refusal reply: {M.redact(e)}", flush=True)
+                return
             if not decision.reserved or self.limit_store is not self.store:
                 try:
                     metering.record_investigation_unit(
