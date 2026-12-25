@@ -214,7 +214,9 @@ def test_live_updates_while_running_and_final_totals_replace_running():
 def test_flow_timeout_and_failure_write_usage_rows_with_seen_tokens(tmp_path):
     store = MemoryStore()
     events = EventLog(str(tmp_path / "events.jsonl"), store=store, org_id=DEFAULT_ORG_ID)
-    flow = flow_mod.Flow(MagicMock(), "U_BOT", "B_BOT", events, store=store, org_id=DEFAULT_ORG_ID)
+    flow = flow_mod.Flow(
+        MagicMock(), "U_BOT", "B_BOT", events, store=store, org_id=DEFAULT_ORG_ID, sleep=lambda _: None
+    )
     inv_id = flow.ensure_investigation("C500", "")
 
     def fake_timeout(cid, turn, input_obj, on_line, name, timeout):
@@ -238,9 +240,10 @@ def test_flow_timeout_and_failure_write_usage_rows_with_seen_tokens(tmp_path):
                              investigation_id=inv_id)
     assert res["ok"] is False
 
+    # M01-03: model_turn retries a timeout once, so both attempts write a timeout usage row.
     rows = metering.list_usage_events(store, DEFAULT_ORG_ID, investigation_id=inv_id)
-    assert len(rows) == 1
-    assert rows[0]["status"] == "timeout"
+    assert len(rows) == 2
+    assert all(r["status"] == "timeout" for r in rows)
     assert rows[0]["billable_action"] == "investigation"
     assert rows[0]["input_tokens"] == 900
     assert rows[0]["output_tokens"] == 120
@@ -261,11 +264,11 @@ def test_flow_timeout_and_failure_write_usage_rows_with_seen_tokens(tmp_path):
     assert res2["ok"] is False
 
     rows2 = metering.list_usage_events(store, DEFAULT_ORG_ID, investigation_id=inv_id)
-    assert len(rows2) == 2
-    assert rows2[1]["status"] == "failed"
-    assert rows2[1]["billable_action"] == "incident"
-    assert rows2[1]["input_tokens"] == 400
-    assert rows2[1]["output_tokens"] == 50
+    assert len(rows2) == 3
+    assert rows2[-1]["status"] == "failed"
+    assert rows2[-1]["billable_action"] == "incident"
+    assert rows2[-1]["input_tokens"] == 400
+    assert rows2[-1]["output_tokens"] == 50
 
 
 def test_org_isolation_on_usage_events():
