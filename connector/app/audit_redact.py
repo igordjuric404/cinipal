@@ -168,6 +168,10 @@ ACTIVITY_ALLOWLIST: dict[str, frozenset[str]] = {
         "type", "audit", "method", "url", "request_body_bytes", "request_body_sha256",
         "status", "outcome", "error", "duration_ms",
     }),
+    # Gateway HTTP audit events (M17-08, REQ-INT-017)
+    "http_request": frozenset({
+        "audit", "method", "url", "body", "status", "integration_key", "outcome", "ts",
+    }),
     # Usage / telemetry events (REQ-DEP-138)
     "usage_recorded": frozenset({
         "type", "billable_action", "status", "trigger_class", "trigger_source", "origin",
