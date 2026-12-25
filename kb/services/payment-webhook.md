@@ -1,3 +1,7 @@
+---
+summary: payment-webhook service card with the PaymentWebhookFailures alert, signature-key components, metrics, noise and fix actions.
+---
+
 # Service card: payment-webhook
 
 Company: Acme (fictional). Team: Payments.

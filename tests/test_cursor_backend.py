@@ -52,7 +52,7 @@ def test_cursor_permission_config_is_strictly_read_only():
     allow = set(cfg["permissions"]["allow"])
     deny = set(cfg["permissions"]["deny"])
 
-    assert allow == {"Shell(cinipal-logs)", "Shell(cinipal-metrics)", "Read(/kb/**)"}
+    assert allow == {"Shell(cinipal-logs)", "Shell(cinipal-metrics)", "Shell(cinipal-knowledge)", "Read(/kb/**)"}
     for required_deny in ("Write(**)", "Edit(**)", "Delete(**)", "Shell(*)", "Read(/proc/**)", "Read(/state/**)"):
         assert required_deny in deny
 
