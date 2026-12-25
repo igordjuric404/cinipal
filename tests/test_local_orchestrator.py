@@ -353,10 +353,15 @@ def test_epic_filter_file_overrides_config(tmp_path):
 
 def test_cli_parses_epic_filter_args():
     parser = cli.build_parser()
-    args = parser.parse_args(["run", "--dry-run", "--exclude-epic", "M04,M07", "--exclude-epic", "M08", "--only-epic", "M10"])
+    args = parser.parse_args([
+        "run", "--dry-run", "--exclude-epic", "M04,M07", "--exclude-epic", "M08", "--only-epic", "M10",
+        "--allow-checkpoint", "external-writes,live-paging",
+    ])
     cfg = cli._build_config(args)
     assert cfg.exclude_epics == ("M04", "M07", "M08")
     assert cfg.only_epics == ("M10",)
+    assert cfg.allowed_checkpoints == ("external-writes", "live-paging")
+    assert cfg.idle_timeout_s == 0
 
 
 def test_state_crash_recovery_and_weekly_acu_cap(tmp_path):
@@ -685,7 +690,7 @@ def test_cli_once_returns_nonzero_on_failed_attempt(tmp_path, capsys):
     assert "Failed attempts: M02-01" in out
 
 
-def test_integration_continuous_execution_without_pausing(tmp_path):
+def test_integration_m01_checkpoint_pauses_then_resume_continues(tmp_path):
     epics = [
         {"id": "M01", "slug": "state-store", "title": "State store"},
         {"id": "M05", "slug": "alert-ingestion", "title": "Alerts"},
@@ -710,11 +715,61 @@ def test_integration_continuous_execution_without_pausing(tmp_path):
         push_cadence="never",
         check_commands=[],
     )
-    orch = Orchestrator(cfg)
-    summary = orch.run()
+    summary = Orchestrator(cfg).run()
 
-    # M01-04 and dependent M05-01 run straight through with no approval pause
-    assert summary.completed == ["M01-04", "M05-01"]
+    assert summary.completed == ["M01-04"]
+    assert summary.checkpoint == "m01-durable-recovery"
+    assert summary.checkpoint_ticket == "M01-04"
+    assert "checkpoint m01-durable-recovery" in summary.stopped_reason
+
+    # After the human checkpoint report, a fresh run sees M01-04 done on main and continues.
+    resumed = Orchestrator(cfg, state=StateStore(cfg.state_file)).run()
+    assert resumed.completed == ["M05-01"]
+    assert resumed.checkpoint == ""
+
+
+def test_integration_before_dispatch_checkpoint_blocks_until_allowed(tmp_path):
+    epics = [
+        {"id": "M03", "slug": "policy-engine", "title": "Policy"},
+        {"id": "M05", "slug": "alert-ingestion", "title": "Alerts"},
+    ]
+    tickets = [
+        {"id": "M03-08", "slug": "outcomes", "title": "Execution outcomes", "epic": "M03", "priority": "P0", "size": "M", "depends_on": [], "reqs": ["REQ-1"]},
+        {"id": "M05-01", "slug": "alerts", "title": "Alert intake", "epic": "M05", "priority": "P0", "size": "M", "depends_on": [], "reqs": ["REQ-2"]},
+    ]
+    repo, _ = _create_test_repo(tmp_path, epics=epics, tickets=tickets, with_remote=False)
+    scenario_path = tmp_path / "scenario.json"
+    calls_log = tmp_path / "calls.jsonl"
+    scenario_path.write_text(json.dumps({
+        "M03-08": {"action": "succeed", "file": "src/m03_08.py"},
+        "M05-01": {"action": "succeed", "file": "src/m05_01.py"},
+    }), encoding="utf-8")
+    fake_devin = _create_fake_devin(tmp_path, scenario_path, calls_log)
+
+    cfg = OrchestratorConfig(
+        repo_root=repo,
+        max_workers=2,
+        devin_bin=str(fake_devin),
+        push_cadence="never",
+        check_commands=[],
+    )
+    blocked = Orchestrator(cfg).run()
+    assert blocked.completed == []
+    assert blocked.checkpoint == "external-writes"
+    assert blocked.checkpoint_ticket == "M03-08"
+    assert not calls_log.exists()
+
+    allowed_cfg = OrchestratorConfig(
+        repo_root=repo,
+        max_workers=2,
+        devin_bin=str(fake_devin),
+        push_cadence="never",
+        check_commands=[],
+        allowed_checkpoints=("external-writes",),
+    )
+    allowed = Orchestrator(allowed_cfg, state=StateStore(cfg.state_file)).run()
+    assert set(allowed.completed) == {"M03-08", "M05-01"}
+    assert allowed.checkpoint == ""
 
 
 def test_cli_status_dry_run_and_report(tmp_path, capsys):
@@ -733,10 +788,22 @@ def test_cli_status_dry_run_and_report(tmp_path, capsys):
     assert "WOULD RUN M01-02" in out
 
     assert cli.main(["--repo", str(repo), "record-cloud-acu", "M01-02", "5.5"]) == 0
+
+    state = StateStore(repo / ".local-orchestrator" / "state.json")
+    state.start_attempt("M01-02", model="swe-2-1-max", ticket_class="risky-core", worktree_path=tmp_path / "wt", branch="work/M01-02")
+    state.mark_attempt_failed("M01-02", error="old queue spec failed", diff_summary="", max_attempts=2)
+    assert cli.main([
+        "--repo", str(repo), "reset-ticket", "M01-02", "--reason", "D25 replaced the hand-rolled queue spec with DBOS"
+    ]) == 0
+
     out_report = tmp_path / "custom-report.md"
     assert cli.main(["--repo", str(repo), "report", "--output", str(out_report)]) == 0
     assert out_report.exists()
-    assert "5.5" in out_report.read_text(encoding="utf-8")
+    report_text = out_report.read_text(encoding="utf-8")
+    assert "5.5" in report_text
+    assert "## Reset Tickets" in report_text
+    assert "D25 replaced the hand-rolled queue spec with DBOS" in report_text
+    assert "old queue spec failed" in report_text
     assert cli.main(["--repo", str(repo), "review"]) == 0
     assert "No pending unreviewed tickets." in capsys.readouterr().out
 

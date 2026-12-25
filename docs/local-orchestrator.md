@@ -52,7 +52,26 @@ python3 scripts/local_orchestrator.py status --exclude-epic M04   # preview the 
   ```
   Write `{}` to clear all filtering, or delete the file to go back to the CLI flags.
 
-## 4. Model Routing & Escalation Policy
+## 4. Human-Review Checkpoints
+
+A continuous run pauses scheduling at three safety boundaries and writes its normal `REPORT-<date>.md` before exiting:
+
+1. **`m01-durable-recovery`** — after `M01-04` integrates. Inspect the DBOS kill-mid-step/restart evidence before resuming.
+2. **`external-writes`** — before `M03-08` is dispatched. This is the release gate for real external writes.
+3. **`live-paging`** — before `M08-10` is dispatched. This is the gate before live paging behavior can be enabled.
+
+Already-running workers are allowed to finish and integrate, but no new tickets are scheduled after a checkpoint is reached. To resume past a before-dispatch checkpoint after reviewing the report, pass its name explicitly:
+
+```bash
+python3 scripts/local_orchestrator.py run --workers 3 --exclude-epic M04 --exclude-epic M12 \
+  --allow-checkpoint external-writes
+python3 scripts/local_orchestrator.py run --workers 3 --exclude-epic M04 --exclude-epic M12 \
+  --allow-checkpoint live-paging
+```
+
+The M01 checkpoint does not need an allow flag on the next run because `M01-04` is already done; it can be explicitly bypassed only as `--allow-checkpoint m01-durable-recovery` when testing the orchestrator itself.
+
+## 5. Model Routing & Escalation Policy
 
 | Ticket class | Tickets | Local model | Escalation |
 |---|---|---|---|
@@ -69,10 +88,10 @@ python3 scripts/local_orchestrator.py status --exclude-epic M04   # preview the 
   ```
 - **Retry after manual fix:**
   ```bash
-  python3 scripts/local_orchestrator.py reset-ticket M01-04
+  python3 scripts/local_orchestrator.py reset-ticket M01-04 --reason "manual fix applied"
   ```
 
-## 5. How Parallelism, Docker Safety & D6 Commits Work
+## 6. How Parallelism, Docker Safety & D6 Commits Work
 
 - **Scheduling:** Always reads `scripts/plan.py` `ready()`, sorted by `(priority, id)`. Enforces **at most 1 active worker per epic** and **no overlapping shared core directories** (`connector/app/`, `api/`, `db/`, `gateway/`, `control/`, `docs/plan/`).
 - **Worktrees:** Each worker runs headless in `.worktrees/<ticket-id>` on branch `work/<ticket-id>` with:
@@ -82,7 +101,7 @@ python3 scripts/local_orchestrator.py status --exclude-epic M04   # preview the 
 - **Diff guardrails:** Before integrating, the orchestrator rejects any diff touching `.env`/credentials, `docs/plan/TRACKER.md`, paths outside the repo, or locked files (`e2e/`, `agent/fixtures/`, `deploy/sim/`) unless the ticket explicitly authorizes a lock update.
 - **Serialized integrator (`.local-orchestrator/integrate.lock`):** One ticket integrates at a time — rebase onto `main`, set `status: done`, append `TRACKER.md` Activity log, run `python3 -I scripts/plan.py --write`, run serialized `plan.py`, `e2e/LOCK.sha256`, `make lint`, and `make test` (avoiding Docker `cinipal-unit:latest` tag/container collisions), squash-commit one D6 commit (`<ticket-id>: <title>`) onto `main`, remove the worktree, and push on epic completion (`--push-cadence epic|ticket|never`).
 
-## 6. Automated Local Review Pass (SWE-2.1 Max)
+## 7. Automated Local Review Pass (SWE-2.1 Max)
 
 After tickets land on `main`, the orchestrator automatically runs a local `devin -p` code review pass on free **SWE-2.1 Max** (`--review-model swe-2-1-max`):
 
@@ -100,10 +119,11 @@ After tickets land on `main`, the orchestrator automatically runs a local `devin
   python3 scripts/local_orchestrator.py run --workers 3 --no-review
   ```
 
-## 7. Crash Recovery & Handover Reports
+## 8. Crash Recovery & Handover Reports
 
 - **Crash-safe state:** `.local-orchestrator/state.json` (git-ignored) is written atomically (`fsync` + `os.replace`). On restart after a crash or `Ctrl-C`, dead `running` workers are reconciled automatically without losing attempt counts.
 - **Logs & ATIF exports:** Stored per run under `.local-orchestrator/runs/<UTC>/` (prompt, stdout/stderr log, ATIF `--export` JSON, check logs, escalation bundles, and `REPORT-<date>.md`).
+- **Handover reports include resets:** every `reset-ticket --reason ...` is preserved in the ticket's reset history and listed under `## Reset Tickets`, including the error that was cleared.
 - **Generate a handover report anytime:**
   ```bash
   python3 scripts/local_orchestrator.py report --output docs/plan/REPORT-$(date -u +%Y-%m-%d).md

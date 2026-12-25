@@ -54,10 +54,12 @@ def _build_config(args: argparse.Namespace) -> OrchestratorConfig:
     large_model = "swe-2-1-medium" if fast else getattr(args, "large_model", "swe-2-1-high")
     risky_model = "swe-2-1-high" if fast else getattr(args, "risky_model", "swe-2-1-max")
     timeout_s = min(1800, getattr(args, "timeout", 3600)) if fast else getattr(args, "timeout", 3600)
-    idle_timeout_s = min(240, getattr(args, "idle_timeout", 300)) if fast else getattr(args, "idle_timeout", 300)
+    raw_idle_timeout = getattr(args, "idle_timeout", None)
+    idle_timeout_s = 0 if raw_idle_timeout is None else raw_idle_timeout
     return OrchestratorConfig(
         exclude_epics=_parse_epic_list(getattr(args, "exclude_epic", None)),
         only_epics=only or None,
+        allowed_checkpoints=_parse_epic_list(getattr(args, "allow_checkpoint", None)),
         repo_root=Path(args.repo).resolve(),
         max_workers=getattr(args, "workers", 3),
         devin_bin=getattr(args, "devin_bin", "devin"),
@@ -112,6 +114,8 @@ def cmd_run(args: argparse.Namespace) -> int:
     orch = Orchestrator(config, state=state)
     summary = orch.run(max_tickets=args.max_tickets, once=args.once)
     print(f"Run {summary.run_id} finished: {summary.stopped_reason}")
+    if summary.checkpoint:
+        print(f"  Checkpoint: {summary.checkpoint} ({summary.checkpoint_ticket})")
     print(f"  Completed: {', '.join(summary.completed) or 'none'}")
     print(f"  Needs attention: {', '.join(summary.failed_needs_attention) or 'none'}")
     if summary.failed_attempts:
@@ -291,7 +295,7 @@ def cmd_review(args: argparse.Namespace) -> int:
 def cmd_reset_ticket(args: argparse.Namespace) -> int:
     config = _build_config(args)
     state = StateStore(config.state_file, weekly_cloud_acu_cap=config.weekly_cloud_acu_cap)
-    if state.reset_ticket(args.ticket_id):
+    if state.reset_ticket(args.ticket_id, reason=getattr(args, "reason", "")):
         print(f"Reset local state for {args.ticket_id}.")
         return 0
     print(f"Ticket {args.ticket_id} not found in local state.", file=sys.stderr)
@@ -362,8 +366,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument(
         "--idle-timeout",
         type=int,
-        default=300,
-        help="Kill stalled worker if log has no output for N seconds (default: 300; 0 disables)",
+        default=None,
+        help=(
+            "Kill stalled worker if log has no output for N seconds (opt-in; default disabled because "
+            "devin -p often emits output only at completion)"
+        ),
     )
     p_run.add_argument(
         "--transient-retries",
@@ -375,7 +382,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument(
         "--fast",
         action="store_true",
-        help="Speed profile: swe-2-1-medium for standard/large, swe-2-1-high for risky-core, 1800s timeout, 240s idle timeout",
+        help="Speed profile: swe-2-1-medium for standard/large, swe-2-1-high for risky-core, 1800s timeout",
     )
     p_run.add_argument("--review-model", default="swe-2-1-max", help="SWE-2.1 model slug for automated local review passes")
     p_run.add_argument(
@@ -407,6 +414,16 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         metavar="EPIC",
         help="Only schedule tickets of these epics (repeatable or comma-separated)",
+    )
+    p_run.add_argument(
+        "--allow-checkpoint",
+        action="append",
+        default=None,
+        metavar="NAME",
+        help=(
+            "Allow the run to pass a named checkpoint after human review "
+            "(repeatable or comma-separated: external-writes, live-paging, m01-durable-recovery)"
+        ),
     )
     p_run.add_argument("--max-tickets", type=int, default=None, help="Stop after dispatching N tickets")
     p_run.add_argument("--once", action="store_true", help="Run one parallel batch and exit")
@@ -443,6 +460,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_reset = sub.add_parser("reset-ticket", help="Reset a needs-attention ticket so it can be retried")
     p_reset.add_argument("ticket_id", help="Ticket ID (e.g. M01-04)")
+    p_reset.add_argument("--reason", default="", help="Why the ticket was reset; preserved in reports")
     p_reset.set_defaults(func=cmd_reset_ticket)
 
     p_acu = sub.add_parser("record-cloud-acu", help="Record ACUs spent on a cloud escalation")

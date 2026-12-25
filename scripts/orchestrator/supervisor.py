@@ -385,6 +385,23 @@ class Orchestrator:
                         ok, detail = False, "exception"
                     if ok:
                         summary.completed.append(tid)
+                        checkpoint_name = CHECKPOINT_AFTER_COMPLETION.get(tid)
+                        if (
+                            checkpoint_name
+                            and checkpoint_name not in self.config.allowed_checkpoints
+                            and checkpoint_stop is None
+                        ):
+                            checkpoint_stop = (checkpoint_name, tid)
+                            LOG.warning(
+                                "Checkpoint %s reached after completing %s; no new tickets will be scheduled",
+                                checkpoint_name,
+                                tid,
+                            )
+                            self.state.record_event(
+                                "checkpoint",
+                                tid,
+                                f"{checkpoint_name}: scheduling paused after completion",
+                            )
                     else:
                         summary.failed_attempts.append(tid)
                         if detail == "needs-attention":

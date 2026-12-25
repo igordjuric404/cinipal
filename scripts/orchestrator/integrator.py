@@ -530,6 +530,18 @@ def generate_handover_report(
         [(tid, rec) for tid, rec in state.data["tickets"].items() if rec.get("status") == "needs-attention"],
         key=lambda x: x[0],
     )
+    reset_entries: list[tuple[str, dict]] = []
+    for tid, rec in state.data["tickets"].items():
+        history = rec.get("reset_history", [])
+        for entry in history:
+            reset_entries.append((tid, entry))
+        if not history and (rec.get("status") == "reset" or rec.get("reset_reason")):
+            reset_entries.append((tid, {
+                "at": rec.get("reset_at") or rec.get("updated_at", ""),
+                "reason": rec.get("reset_reason", ""),
+                "cleared_error": "",
+            }))
+    reset_entries.sort(key=lambda item: (item[1].get("at", ""), item[0]))
     acu = state.data["cloud_acu"]
 
     lines = [
@@ -543,6 +555,17 @@ def generate_handover_report(
             lines.append(
                 f"| {tid} | `{rec.get('commit_sha', '')[:8]}` | `{rec.get('model', '')}` | {rec.get('attempts', 1)} |"
             )
+    else:
+        lines.append("- None")
+
+    lines += ["", "## Reset Tickets"]
+    if reset_entries:
+        for tid, entry in reset_entries:
+            reason = entry.get("reason") or "manual reset (no reason recorded)"
+            lines.append(f"- **{tid}** at `{entry.get('at', '')}`: {reason}")
+            cleared = (entry.get("cleared_error") or "").strip().splitlines()
+            if cleared:
+                lines.append(f"  - Cleared error: {cleared[0]}")
     else:
         lines.append("- None")
 

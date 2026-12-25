@@ -63,7 +63,7 @@ class OrchestratorConfig:
     risky_model: str = "swe-2-1-max"
     max_attempts: int = 2
     attempt_timeout_s: int = 3600
-    idle_timeout_s: int = 300
+    idle_timeout_s: int = 0
     transient_error_grace_s: int = 15
     max_transient_retries: int = 2
     transient_backoff_s: int = 15
