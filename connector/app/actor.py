@@ -8,9 +8,12 @@ import json
 import os
 import urllib.error
 import urllib.request
+from collections.abc import Collection
 from dataclasses import dataclass
 
 from .messages import redact
+
+ALLOWED_SLACK_ROLES: frozenset[str] = frozenset({"admin", "member"})
 
 
 @dataclass(frozen=True)
@@ -24,6 +27,13 @@ class ActorResult:
     permissions: tuple[str, ...] = ()
     can_approve: bool = False
     reason: str = ""
+    principal_kind: str = "person"
+
+    def has_role(self, roles: Collection[str] = ALLOWED_SLACK_ROLES) -> bool:
+        """True when this actor is a mapped human person holding one of `roles`."""
+        if not self.mapped or self.is_bot or self.principal_kind != "person":
+            return False
+        return (self.role or "").strip().lower() in {r.strip().lower() for r in roles}
 
 
 class ControlActorClient:
@@ -92,6 +102,7 @@ class ControlActorClient:
             permissions=tuple(body.get("permissions") or ()),
             can_approve=bool(body.get("can_approve")),
             reason=str(body.get("reason") or ""),
+            principal_kind=str(principal.get("kind") or "person"),
         )
 
     def redeem_link_code(
@@ -124,9 +135,62 @@ class ControlActorClient:
         return False, str(msg)
 
 
-def actor_client_from_env() -> ControlActorClient | None:
+class SeededActorClient:
+    """E2E-only wrapper seeding listed Slack user IDs as Member without editing locked e2e/ files (D22)."""
+
+    def __init__(self, seeded_member_ids: Collection[str], inner: ControlActorClient | None = None) -> None:
+        self.seeded_member_ids = frozenset(uid.strip() for uid in seeded_member_ids if uid.strip())
+        self.inner = inner
+
+    def resolve(
+        self,
+        slack_user_id: str,
+        *,
+        slack_team_id: str = "",
+        is_bot: bool = False,
+        email: str | None = None,
+    ) -> ActorResult:
+        if is_bot or slack_user_id == "USLACKBOT":
+            return ActorResult(mapped=False, is_bot=True, reason="bot")
+        if slack_user_id in self.seeded_member_ids:
+            return ActorResult(
+                mapped=True,
+                is_bot=False,
+                user_id=f"e2e:{slack_user_id}",
+                email=email,
+                role="member",
+                can_approve=True,
+                principal_kind="person",
+            )
+        if self.inner is not None:
+            return self.inner.resolve(
+                slack_user_id, slack_team_id=slack_team_id, is_bot=is_bot, email=email
+            )
+        return ActorResult(mapped=False, is_bot=False, reason="not_linked")
+
+    def redeem_link_code(
+        self,
+        code: str,
+        slack_user_id: str,
+        *,
+        slack_team_id: str = "",
+        is_bot: bool = False,
+        email: str | None = None,
+    ) -> tuple[bool, str]:
+        if self.inner is not None:
+            return self.inner.redeem_link_code(
+                code, slack_user_id, slack_team_id=slack_team_id, is_bot=is_bot, email=email
+            )
+        return False, "Account linking is not configured on this connector."
+
+
+def actor_client_from_env() -> ControlActorClient | SeededActorClient | None:
     url = os.environ.get("CINIPAL_CONTROL_URL", "").strip()
-    if not url:
-        return None
     key = os.environ.get("CINIPAL_CONNECTOR_SERVICE_KEY", "").strip()
-    return ControlActorClient(url, key)
+    client: ControlActorClient | None = ControlActorClient(url, key) if url else None
+    if os.environ.get("E2E_TEST_HOOKS", "0") == "1":
+        raw_seed = os.environ.get("CINIPAL_E2E_SEED_SLACK_USERS", "").strip()
+        seeded = [uid.strip() for uid in raw_seed.split(",") if uid.strip()]
+        if seeded:
+            return SeededActorClient(seeded, inner=client)
+    return client

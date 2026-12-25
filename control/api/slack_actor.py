@@ -15,7 +15,7 @@ from pydantic import BaseModel
 
 from api.errors import ApiError, ErrorCode
 
-from ..authz import permissions_for_role, require
+from ..authz import ROLE_RANK, permissions_for_role, require
 from ..security import hash_token
 from ..store import SlackIdentity, SlackLinkCode, User
 
@@ -77,7 +77,7 @@ def _mapped_response(user: User, identity: SlackIdentity) -> dict:
         },
         "role": user.role,
         "permissions": permissions_for_role(user.role),
-        "can_approve": True,
+        "can_approve": user.role in ROLE_RANK,
         "reason": "",
     }
 

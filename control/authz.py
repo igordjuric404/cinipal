@@ -1,10 +1,11 @@
-"""Organization role matrix and FastAPI permission guard (M04-02).
+"""Organization role matrix, role gates, and policy strictness helpers (M04-02, M12-02).
 
 ROLE_PERMISSIONS is the single source of truth mapping each permission name to the
 minimum role required. Admin inherits every Member permission through ROLE_RANK.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Collection
+from typing import Any
 
 from fastapi import FastAPI, Request
 from fastapi.routing import APIRoute
@@ -14,9 +15,19 @@ from api.errors import ApiError, ErrorCode
 from .security import SESSION_COOKIE
 from .store import User
 
+PRINCIPAL_KIND_PERSON = "person"
+VALID_PRINCIPAL_KINDS: frozenset[str] = frozenset({PRINCIPAL_KIND_PERSON})
+
 ROLE_RANK: dict[str, int] = {
     "member": 1,
     "admin": 2,
+}
+
+# Policy/task tool permission strictness order (REQ-WF-081): higher number is stricter.
+POLICY_STRICTNESS: dict[str, int] = {
+    "always_allow": 1,
+    "needs_approval": 2,
+    "blocked": 3,
 }
 
 ROLE_PERMISSIONS: dict[str, str] = {
@@ -30,9 +41,10 @@ ROLE_PERMISSIONS: dict[str, str] = {
     "actions.policy": "admin",
     "connections.manage": "admin",
     "keys.manage_own": "member",
+    "triggers.manage": "admin",
 }
 
-# Minimum permission required for API path prefixes (REQ-GOV-211).
+# Minimum permission required for API path prefixes (REQ-GOV-211, REQ-WF-117).
 ROUTE_PREFIX_PERMISSIONS: tuple[tuple[str, str], ...] = (
     ("/api/v1/sessions", "sessions.read"),
     ("/api/v1/knowledge", "knowledge.read"),
@@ -40,6 +52,7 @@ ROUTE_PREFIX_PERMISSIONS: tuple[tuple[str, str], ...] = (
     ("/events", "events.read"),
     ("/api/v1/actions", "actions.policy"),
     ("/api/v1/keys", "keys.manage_own"),
+    ("/api/v1/triggers", "triggers.manage"),
 )
 
 
@@ -54,27 +67,87 @@ def permissions_for_role(role: str | None) -> list[str]:
     return [perm for perm in ROLE_PERMISSIONS if has_permission(role, perm)]
 
 
-def _resolve_user(request: Request) -> User | None:
+def _normalize_roles(roles: str | Collection[str]) -> frozenset[str]:
+    raw = (roles,) if isinstance(roles, str) else tuple(roles)
+    if not raw:
+        raise ValueError("roles must not be empty")
+    normalized: set[str] = set()
+    for role in raw:
+        name = (role or "").strip().lower()
+        if name not in ROLE_RANK:
+            raise ValueError(f"unknown role: {role!r}")
+        normalized.add(name)
+    return frozenset(normalized)
+
+
+def require_role(principal: Any, roles: str | Collection[str]) -> Any:
+    """Enforce that `principal` is an active person principal holding one of `roles`.
+
+    Raises 401 when `principal` is None and 403 when principal kind, status, or role is disallowed.
+    """
+    allowed = _normalize_roles(roles)
+    if principal is None:
+        raise ApiError(ErrorCode.unauthenticated, "Sign in to continue.")
+    kind = getattr(principal, "kind", PRINCIPAL_KIND_PERSON)
+    if kind not in VALID_PRINCIPAL_KINDS:
+        raise ApiError(ErrorCode.permission_denied, "Only a person principal can perform this action.")
+    user = getattr(principal, "user", principal)
+    if getattr(user, "status", "active") != "active":
+        raise ApiError(ErrorCode.permission_denied, "This account is disabled.")
+    role = (getattr(principal, "role", None) or getattr(user, "role", None) or "").strip().lower()
+    if role not in allowed:
+        raise ApiError(ErrorCode.permission_denied, "You do not have permission to perform this action.")
+    return principal
+
+
+def is_less_strict(old: str, new: str) -> bool:
+    """Return True when changing a task or policy level from `old` to `new` loosens restrictions (REQ-WF-081)."""
+    old_norm = (old or "").strip().lower()
+    new_norm = (new or "").strip().lower()
+    if old_norm not in POLICY_STRICTNESS:
+        raise ValueError(f"unknown policy level: {old!r}")
+    if new_norm not in POLICY_STRICTNESS:
+        raise ValueError(f"unknown policy level: {new!r}")
+    return POLICY_STRICTNESS[new_norm] < POLICY_STRICTNESS[old_norm]
+
+
+def require_strictness_change(principal: Any, old: str, new: str) -> Any:
+    """Enforce REQ-WF-081: only an organization Admin can make a task or policy level less strict."""
+    require_role(principal, ("admin", "member"))
+    if is_less_strict(old, new):
+        require_role(principal, ("admin",))
+    return principal
+
+
+def _resolve_principal(request: Request) -> Any:
     principal = getattr(request.state, "principal", None)
     if principal is not None:
-        user = getattr(principal, "user", principal)
-        if isinstance(user, User):
-            return user
+        return principal
     found = request.app.state.sessions.current(request.cookies.get(SESSION_COOKIE))
     return found[1] if found else None
+
+
+def _resolve_user(request: Request) -> User | None:
+    principal = _resolve_principal(request)
+    if principal is None:
+        return None
+    user = getattr(principal, "user", principal)
+    return user if isinstance(user, User) else None
 
 
 def require(permission: str) -> Callable[[Request], User]:
     """FastAPI dependency enforcing `permission`. Returns 401 if unauthenticated, 403 if role is too low."""
     if permission not in ROLE_PERMISSIONS:
         raise ValueError(f"unknown permission: {permission!r}")
+    min_rank = ROLE_RANK[ROLE_PERMISSIONS[permission]]
+    allowed_roles = tuple(role for role, rank in ROLE_RANK.items() if rank >= min_rank)
 
     def _check(request: Request) -> User:
-        user = _resolve_user(request)
-        if user is None:
+        principal = _resolve_principal(request)
+        checked = require_role(principal, allowed_roles)
+        user = getattr(checked, "user", checked)
+        if not isinstance(user, User):
             raise ApiError(ErrorCode.unauthenticated, "Sign in to continue.")
-        if not has_permission(user.role, permission):
-            raise ApiError(ErrorCode.permission_denied, "You do not have permission to perform this action.")
         return user
 
     _check.required_permission = permission  # type: ignore[attr-defined]

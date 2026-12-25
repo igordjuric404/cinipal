@@ -189,13 +189,18 @@ class Flow:
         except Exception as e:
             print(f"ephemeral post failed: {M.redact(e)}", flush=True)
 
-    def _not_linked_message(self, reason: str) -> str:
+    def _not_linked_message(self, reason: str, *, action: str = "approve actions") -> str:
         if reason == "account_disabled":
-            return "Your Cinipal account is disabled. Sign in or contact an admin to approve actions."
+            return f"Your Cinipal account is disabled. Sign in or contact an admin to {action}."
         return (
             "Your Slack account is not linked to a Cinipal user. "
-            "Sign in to the web app to get a link code, then run `/cinipal link <code>` to approve actions."
+            f"Sign in to the web app to get a link code, then run `/cinipal link <code>` to {action}."
         )
+
+    def _refusal_message(self, actor: ActorResult, *, action: str) -> str:
+        if actor.mapped and not actor.has_role():
+            return f"Your Cinipal role does not allow you to {action}. Contact an admin."
+        return self._not_linked_message(actor.reason, action=action)
 
     def resolve_slack_actor(
         self, user_id: str, *, team_id: str = ""
@@ -545,15 +550,16 @@ class Flow:
             if actor.is_bot:
                 print("click ignored: bot actor refused", flush=True)
                 return
-            if not actor.mapped or not actor.can_approve:
-                self.ephemeral(p["channel"], user_id, self._not_linked_message(actor.reason))
+            if not actor.has_role() or not actor.can_approve:
+                reason = actor.reason or ("role_denied" if actor.mapped else "not_linked")
+                self.ephemeral(p["channel"], user_id, self._refusal_message(actor, action="approve actions"))
                 self.events.add(
                     p["channel"],
                     "fix_click_rejected",
                     {
                         "proposal_id": proposal_id,
                         "approve": approve,
-                        "reason": actor.reason or "not_linked",
+                        "reason": reason,
                         "source": source,
                     },
                     investigation_id=p.get("investigation_id"),
@@ -723,6 +729,34 @@ class Flow:
         except Exception as e:
             print(f"mention {cid}/{ts} not handled: conversations.info failed: {M.redact(e)}", flush=True)
             return
+        requester_id = user
+        requester_label = f"<@{user}>" if user else "another user"
+        if self.actor_client is not None:
+            if not user:
+                return
+            slack_user, actor, why = self.resolve_slack_actor(user, team_id=event.get("team") or "")
+            if slack_user is None:
+                print(f"mention {cid}/{ts} ignored: {why}", flush=True)
+                return
+            if actor is not None:
+                if actor.is_bot:
+                    print(f"mention {cid}/{ts} ignored: bot actor refused", flush=True)
+                    return
+                if not actor.has_role():
+                    reason = actor.reason or ("role_denied" if actor.mapped else "not_linked")
+                    self.ephemeral(cid, user, self._refusal_message(actor, action="ask questions"))
+                    with self.lock:
+                        self.asked.add((cid, ts))
+                    self.events.add(
+                        cid,
+                        "ask_rejected",
+                        {"ts": ts, "thread_ts": thread_ts, "reason": reason, "source": source},
+                        investigation_id=self.investigations.get((cid, "")),
+                    )
+                    return
+                if actor.user_id:
+                    requester_id = actor.user_id
+                    requester_label = actor.email or requester_label
         if not name.startswith(PREFIX):
             try:
                 self.reply(cid, thread_ts, M.ask_outside_message())
@@ -734,13 +768,6 @@ class Flow:
             self.events.add(cid, "ask_outside", {"ts": ts, "user": user, "source": source, "channel_name": name})
             return
         question = self.question_text(event.get("text", ""))
-        requester_id = user
-        requester_label = f"<@{user}>" if user else "another user"
-        if self.actor_client is not None and user:
-            slack_user, actor, _why = self.resolve_slack_actor(user, team_id=event.get("team") or "")
-            if slack_user is not None and actor is not None and actor.mapped and actor.user_id:
-                requester_id = actor.user_id
-                requester_label = actor.email or requester_label
 
         channel_inv_id = self.investigations.get((cid, ""))
         sess_row = None
