@@ -19,6 +19,7 @@ from .api import analytics, auth, keys, mcp, slack_actor, users
 from .api import limits as limits_api
 from .api import sessions as sessions_api
 from .api import usage as usage_api
+from .api import usage_settings as usage_settings_api
 from .audit import is_v1_api_path, record_api_request
 from .auth import allowed_methods_for_request, enforce_request_auth, is_public_api_path
 from .oidc import OidcClient
@@ -90,7 +91,10 @@ def create_app(settings: Settings, store: AuthStore, org_id: str, *, oidc: OidcC
             if allowed:
                 response.headers["Allow"] = ", ".join(allowed)
         add_security_headers(response, settings)
-        if request.url.path == "/mcp" or request.url.path.startswith(("/auth/", "/api/", "/admin/", "/mcp/")):
+        if (
+            request.url.path in ("/mcp", "/settings/usage")
+            or request.url.path.startswith(("/auth/", "/api/", "/admin/", "/mcp/"))
+        ):
             response.headers["Cache-Control"] = "no-store"
         return response
 
@@ -118,6 +122,7 @@ def create_app(settings: Settings, store: AuthStore, org_id: str, *, oidc: OidcC
     app.include_router(sessions_api.router)
     app.include_router(analytics.router)
     app.include_router(usage_api.router)
+    app.include_router(usage_settings_api.router)
     app.include_router(mcp.router)
     app.include_router(mcp.well_known_router)
     for router in routers:

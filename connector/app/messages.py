@@ -454,6 +454,23 @@ def cap_refused_message(
     return _cut(safe, 300), [_section("cinipal_cap_refused", _cut(safe, 1500))]
 
 
+def budget_refused_message(
+    *,
+    budget_class: str,
+    window: str,
+    limit: int,
+    resets_at_iso: str | None = None,
+) -> tuple[str, list]:
+    """Short notice when a new investigation is refused by the hourly/daily investigation budget."""
+    until = f" Resets at {resets_at_iso}." if resets_at_iso else ""
+    text = (
+        f":no_entry_sign: Investigation budget reached for `{budget_class}` "
+        f"({limit}/{window}).{until}"
+    )
+    safe = _slack_escape(redact(text))
+    return _cut(safe, 300), [_section("cinipal_budget_refused", _cut(safe, 1500))]
+
+
 def progress_from_line(obj: dict) -> str | None:
     """Turn one stream-json line into a short progress text, or None.
     Best effort: any unknown shape gives None."""
