@@ -194,6 +194,46 @@ def update_proposal_state(
     return _norm_proposal(row) if row else None
 
 
+def claim_proposal(
+    store,
+    org_id: str,
+    proposal_id: str,
+    state: str,
+    *,
+    decided_by: str | None = None,
+    decided_at=None,
+) -> dict | None:
+    """Atomically move a pending proposal to `state`; None when another decision won."""
+    if store.is_memory:
+        with store.db.lock:
+            row = store.db.proposals.get(proposal_id)
+            if not row or row["org_id"] != org_id or row["state"] != "pending":
+                return None
+            row["state"] = state
+            if decided_by is not None:
+                row["decided_by"] = decided_by
+                row["decided_at"] = decided_at or now_utc()
+            elif decided_at is not None:
+                row["decided_at"] = decided_at
+            return _norm_proposal(row)
+
+    effective_decided_at = decided_at if decided_at is not None else (now_utc() if decided_by is not None else None)
+    with store.connection() as conn:
+        row = conn.execute(
+            """
+            UPDATE proposals
+            SET state = %s,
+                decided_by = COALESCE(%s::text, decided_by),
+                decided_at = COALESCE(%s::timestamptz, decided_at)
+            WHERE org_id = %s AND id = %s AND state = 'pending'
+            RETURNING id, org_id, investigation_id, slack_channel_id, slack_ts,
+                      action, target, params, reason, state, created_at, decided_by, decided_at
+            """,
+            (state, decided_by, effective_decided_at, org_id, proposal_id),
+        ).fetchone()
+    return _norm_proposal(row) if row else None
+
+
 def end_pending_for_channel(store, org_id: str, slack_channel_id: str) -> list[dict]:
     if store.is_memory:
         with store.db.lock:

@@ -8,6 +8,7 @@
 !db/migrations
 !gateway
 !secrets_store
+!tools
 control/tests
 control/web/node_modules
 control/web/dist

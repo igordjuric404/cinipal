@@ -21,11 +21,15 @@ FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0
 WORKDIR /srv
 COPY control/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-# The store and audit modules are shared with the connector and keep their import name, app.*.
+# Shared connector modules keep their import name, app.*.
 COPY connector/app/__init__.py ./app/__init__.py
 COPY connector/app/messages.py ./app/messages.py
 COPY connector/app/audit_redact.py ./app/audit_redact.py
 COPY connector/app/audit.py ./app/audit.py
+COPY connector/app/budget.py ./app/budget.py
+COPY connector/app/caps.py ./app/caps.py
+COPY connector/app/causal.py ./app/causal.py
+COPY connector/app/metering.py ./app/metering.py
 COPY connector/app/store ./app/store
 COPY db/migrations /opt/cinipal/migrations
 COPY analytics ./analytics
@@ -33,8 +37,10 @@ COPY api ./api
 COPY common ./common
 COPY gateway ./gateway
 COPY secrets_store ./secrets_store
+COPY tools ./tools
 COPY control/*.py ./control/
 COPY control/api ./control/api
+COPY control/connectors ./control/connectors
 COPY --from=web-build /web/dist ./control/web/dist
 ENV PYTHONUNBUFFERED=1
 USER 1000:1000

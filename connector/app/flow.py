@@ -20,6 +20,8 @@ from typing import Any, Callable
 
 from slack_sdk import WebClient
 
+from tools.registry import ToolBlockedError, demo_connection_id, registry_for_store, seed_demo_tools
+
 from . import audit, budget, caps, causal, kb, limits, metering
 from . import messages as M
 from .actor import ActorResult
@@ -112,6 +114,7 @@ class Flow:
         limit_store=None,
         paging_adapter=None,
         clock: Callable[[], datetime] | None = None,
+        tool_registry=None,
     ):
         self.client = client
         self.bot_user_id = bot_user_id
@@ -124,6 +127,9 @@ class Flow:
         self.org_id = org_id
         self.outbound = OutboundClient(self.store, org_id)
         self.actor_client = actor_client
+        self.tool_registry = tool_registry or registry_for_store(self.store)
+        if tool_registry is None:
+            seed_demo_tools(self.tool_registry, org_id)
         self.lock = threading.Lock()
         self.seen_channels: set[str] = set()
         self.investigations: dict[tuple[str, str], str] = {}  # (channel id, thread_ts) -> investigation id
@@ -1107,59 +1113,76 @@ class Flow:
             with self.lock:
                 ended = self.ended_channels.get(cid)  # the judge incident ended: no active buttons
             target_warning = rc_info.get("fix_target_mismatch")
-            ts = self.post(
-                cid,
-                M.fix_proposal_message(
-                    fix,
-                    proposal_id,
-                    f"*{ended}*" if ended else None,
-                    target_warning=target_warning,
-                ),
-                proactive=True,
-            )
             plan = M.fix_plan(fix)
-            late = None
+            blocked_error = None
             if plan["runnable"]:
-                with self.lock:
-                    late = None if ended else self.ended_channels.get(cid)  # ended while posting
-                    prop_state = "ended" if ended or late else "pending"
-                    self.proposals[proposal_id] = {
-                        "state": prop_state, "channel": cid, "ts": ts or "", "fix": fix, "plan": plan,
-                        "investigation_id": inv_id,
-                    }
-                store_proposals.create_proposal(
-                    self.store,
-                    self.org_id,
-                    proposal_id=proposal_id,
-                    investigation_id=inv_id,
-                    slack_channel_id=cid,
-                    slack_ts=ts or "",
-                    action=str(fix.get("action") or ""),
-                    target=str(plan["service"] or fix.get("target") or ""),
-                    params=plan["params"],
-                    reason=str(fix.get("reason") or ""),
-                    state=prop_state,
+                try:
+                    self._request_action_for_plan(plan)
+                except ToolBlockedError as e:
+                    blocked_error = str(e)
+            ts = None
+            late = None
+            if blocked_error is None:
+                ts = self.post(
+                    cid,
+                    M.fix_proposal_message(
+                        fix,
+                        proposal_id,
+                        f"*{ended}*" if ended else None,
+                        target_warning=target_warning,
+                    ),
+                    proactive=True,
                 )
-                if late and ts:
-                    self.update_quiet(
-                        cid,
-                        ts,
-                        M.fix_proposal_message(
-                            fix,
-                            proposal_id,
-                            f"*{late}*",
-                            target_warning=target_warning,
-                        ),
+                if plan["runnable"]:
+                    with self.lock:
+                        late = None if ended else self.ended_channels.get(cid)  # ended while posting
+                        prop_state = "ended" if ended or late else "pending"
+                        self.proposals[proposal_id] = {
+                            "state": prop_state, "channel": cid, "ts": ts or "", "fix": fix, "plan": plan,
+                            "investigation_id": inv_id,
+                        }
+                    store_proposals.create_proposal(
+                        self.store,
+                        self.org_id,
+                        proposal_id=proposal_id,
+                        investigation_id=inv_id,
+                        slack_channel_id=cid,
+                        slack_ts=ts or "",
+                        action=str(fix.get("action") or ""),
+                        target=str(plan["service"] or fix.get("target") or ""),
+                        params=plan["params"],
+                        reason=str(fix.get("reason") or ""),
+                        state=prop_state,
                     )
-            if ended or (plan["runnable"] and late):
+                    if late and ts:
+                        self.update_quiet(
+                            cid,
+                            ts,
+                            M.fix_proposal_message(
+                                fix,
+                                proposal_id,
+                                f"*{late}*",
+                                target_warning=target_warning,
+                            ),
+                        )
+            if ended or (blocked_error is None and plan["runnable"] and late):
                 self.events.add(cid, "proposal_after_end", {"proposal_id": proposal_id}, investigation_id=inv_id)
-            self.events.add(cid, "fix_proposed", {
-                **self._action_audit_context(cid, inv_id),
-                "proposal_id": proposal_id, "action": fix.get("action"),
-                "target": plan["service"] or fix.get("target"), "params": plan["params"],
-                "allowed": plan["runnable"], "message_ts": ts,
-            }, investigation_id=inv_id)
-            if self.is_proactive_posting(cid):
+            if blocked_error is not None:
+                self.events.add(cid, "fix_blocked", {
+                    **self._action_audit_context(cid, inv_id),
+                    "action": fix.get("action"), "target": plan["service"] or fix.get("target"),
+                    "params": plan["params"], "reason": blocked_error,
+                }, investigation_id=inv_id)
+            else:
+                self.events.add(cid, "fix_proposed", {
+                    **self._action_audit_context(cid, inv_id),
+                    "proposal_id": proposal_id, "action": fix.get("action"),
+                    "target": plan["service"] or fix.get("target"), "params": plan["params"],
+                    "allowed": plan["runnable"], "message_ts": ts,
+                }, investigation_id=inv_id)
+            if blocked_error is not None:
+                done_line = "Investigation done. The proposed fix is blocked by the tool permission policy."
+            elif self.is_proactive_posting(cid):
                 done_line = "Investigation done. The root cause and the fix proposal are below."
             else:
                 rc_summary = (body.get("root_cause") or {}).get("summary") or ""
@@ -1279,6 +1302,14 @@ class Flow:
             self.update_quiet(cid, p["ts"], M.fix_proposal_message(p["fix"], pid, f"*{text}*"))
         self.events.add(cid, "proposals_ended", {"reset": reset, "pending_proposals": len(stale)})
 
+    def _request_action_for_plan(self, plan: dict):
+        """Check the registry permission for the demo write tool behind this fix plan."""
+        connection_id = demo_connection_id(plan.get("service"))
+        row = None
+        if connection_id:
+            row = self.tool_registry.find_by_name(self.org_id, connection_id, str(plan.get("action") or ""))
+        return self.tool_registry.request_action(row.id if row else None, org_id=self.org_id)
+
     def _ended_text(self, p: dict) -> str | None:
         """Call with self.lock held. The text when the proposal belongs to an ended judge
         incident (and marks it ended), else None."""
@@ -1289,27 +1320,25 @@ class Flow:
         return None
 
     def on_click(self, body: dict, approve: bool) -> None:
-        """Runs in a thread after ack()."""
+        """Runs in a thread after ack(). Postgres is the source of truth for the decision."""
         action = (body.get("actions") or [{}])[0]
         proposal_id = action.get("value", "")
         user_id = (body.get("user") or {}).get("id", "")
         source = body.get("_cinipal_click_source", "slack")
+        row = store_proposals.get_proposal(self.store, self.org_id, proposal_id) if proposal_id else None
+        p = self._proposal_entry(row) if row else None
         with self.lock:
-            p = self.proposals.get(proposal_id)
-        if p is None and proposal_id:
-            row = store_proposals.get_proposal(self.store, self.org_id, proposal_id)
-            if row is not None:
-                p = self._proposal_entry(row)
-                with self.lock:
-                    self.proposals[proposal_id] = p
-        with self.lock:
-            p = self.proposals.get(proposal_id)
+            cached = self.proposals.get(proposal_id)
+            if p is not None:
+                if cached is not None and cached.get("plan") is not None:
+                    p["plan"] = cached["plan"]
+                self.proposals[proposal_id] = p
             ended = self._ended_text(p) if p else None
-            if not ended and (not p or p["state"] != "pending"):
-                print(f"click on proposal {proposal_id} ignored: not pending", flush=True)
-                return
         if ended:
             return self.ended_click(p, proposal_id, user_id, approve, source, ended)
+        if not p or p["state"] != "pending":
+            print(f"click on proposal {proposal_id} ignored: not pending", flush=True)
+            return
         team_id = (body.get("team") or {}).get("id") or (body.get("user") or {}).get("team_id") or ""
         user, actor, why = self.resolve_slack_actor(user_id, team_id=team_id)
         if user is None:
@@ -1334,21 +1363,30 @@ class Flow:
                     investigation_id=p.get("investigation_id"),
                 )
                 return
-        with self.lock:  # check again: a second click, or the end of a judge incident, may have come in
+        with self.lock:  # the end of a judge incident may have come in while actor resolution ran
             ended = self._ended_text(p)
-            if not ended and p["state"] != "pending":
-                return
-            if not ended:
-                p["state"] = "approved" if approve else "denied"
         if ended:
             return self.ended_click(p, proposal_id, user_id, approve, source, ended)
-        store_proposals.update_proposal_state(
+        claimed = store_proposals.claim_proposal(
             self.store,
             self.org_id,
             proposal_id,
             "approved" if approve else "denied",
             decided_by=user_id,
         )
+        if claimed is None:
+            fresh = store_proposals.get_proposal(self.store, self.org_id, proposal_id)
+            if fresh is not None:
+                with self.lock:
+                    self.proposals[proposal_id] = self._proposal_entry(fresh)
+            print(f"click on proposal {proposal_id} ignored: decided already", flush=True)
+            return
+        prev_plan = p.get("plan")
+        p = self._proposal_entry(claimed)
+        if prev_plan is not None:
+            p["plan"] = prev_plan
+        with self.lock:
+            self.proposals[proposal_id] = p
         cid, ts, fix = p["channel"], p["ts"], p["fix"]
         word = "Approved" if approve else "Denied"
         decision = f"*{word} by <@{user_id}>*" + ("" if approve else ". No fix will run.")
