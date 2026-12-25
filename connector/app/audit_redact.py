@@ -59,6 +59,7 @@ _AUTH_SCHEME_RE = re.compile(r"\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}\b", r
 _KV_SECRET_RE = re.compile(
     r"(?i)(\b[A-Za-z0-9_.-]*(?:api_?key|token|secret|password|passwd|pwd)\s*=\s*)([^\s&;,\"']+)"
 )
+_SHA256_RE = re.compile(r"[0-9a-f]{64}")
 _LONG_HEX_RE = re.compile(r"(?<![A-Fa-f0-9])[A-Fa-f0-9]{32,}(?![A-Fa-f0-9])")
 
 # PII pattern names configurable under `audit.redaction.patterns` (all on by default per M06-02:63).
@@ -151,6 +152,10 @@ ACTIVITY_ALLOWLIST: dict[str, frozenset[str]] = {
         "type", "method", "url", "path", "http_status", "status_code",
         "body_bytes", "body_hash", "headers", "request_headers", "response_headers",
         "duration_ms", "outcome",
+    }),
+    "integration_call": frozenset({
+        "type", "audit", "method", "url", "request_body_bytes", "request_body_sha256",
+        "status", "outcome", "error", "duration_ms",
     }),
     # Gateway HTTP audit events (M17-08, REQ-INT-017)
     "http_request": frozenset({
@@ -515,6 +520,11 @@ def redact_payload(
                 continue
             if key in ("evidence_refs", "param_names"):
                 cleaned[key] = _redact_string_list(value, patterns=active_patterns)
+                continue
+            if key == "request_body_sha256":
+                # The long-hex rule would redact a digest. Anything else under this key is dropped.
+                if isinstance(value, str) and _SHA256_RE.fullmatch(value):
+                    cleaned[key] = value
                 continue
             if isinstance(value, str):
                 text = redact_text(

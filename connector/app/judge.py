@@ -33,15 +33,15 @@ import math
 import os
 import threading
 import time
-import urllib.error
-import urllib.request
 import uuid
 from datetime import datetime, timezone
+from functools import partial
 
 from slack_sdk.errors import SlackApiError
 
 from . import messages as M
 from .flow import ORDERS_SYNC_URL, PREFIX
+from .outbound import OutboundClient
 
 HUB_NAME = "incidents"
 STATE_PATH = "/data/judge-state.json"
@@ -294,27 +294,23 @@ def agent_failed_note(channel: str | None = None) -> tuple[str, list]:
 
 # ---------------------------------------------------------------- HTTP to the demo app
 
-def http_post(url: str, body: dict | None, timeout: float = 15) -> int:
+def http_post(outbound: OutboundClient, url: str, body: dict | None, timeout: float = 15) -> int:
     """POST and return only the HTTP status (0: no answer). The answer body is never read."""
     data = json.dumps(body).encode() if body is not None else b""
-    req = urllib.request.Request(url, data=data, method="POST", headers={"Content-Type": "application/json"})
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            return r.status
-    except urllib.error.HTTPError as e:
-        e.close()
-        return e.code
+        return outbound.request("POST", url, body=data, headers={"Content-Type": "application/json"},
+                                timeout=timeout, integration_key="orders-sync").status
     except Exception as e:  # noqa: BLE001 - the caller handles "no answer"
         print(f"judge: POST {url} failed: {type(e).__name__}", flush=True)
         return 0
 
 
-def http_fault_count(url: str, timeout: float = 10) -> int:
+def http_fault_count(outbound: OutboundClient, url: str, timeout: float = 10) -> int:
     """GET <orders-sync>/admin/state and return only the number of active faults (-1: no
     answer or not readable). The kinds and parameters are not kept or logged."""
     try:
-        with urllib.request.urlopen(urllib.request.Request(url, method="GET"), timeout=timeout) as r:
-            faults = json.loads(r.read().decode()).get("faults")
+        r = outbound.request("GET", url, timeout=timeout, integration_key="orders-sync", read_body=True)
+        faults = json.loads(r.body.decode()).get("faults")
         return len(faults) if isinstance(faults, list) else -1
     except Exception as e:  # noqa: BLE001
         print(f"judge: GET {url} failed: {type(e).__name__}", flush=True)
@@ -325,19 +321,20 @@ def http_fault_count(url: str, timeout: float = 10) -> int:
 
 class JudgeButton:
     def __init__(self, client, bot_user_id: str, bot_id: str, events, settings: dict | None = None,
-                 state_path: str = STATE_PATH, orders_sync_url: str = ORDERS_SYNC_URL, post=http_post,
-                 clock=time.time, on_end=None, fault_count=http_fault_count):
+                 state_path: str = STATE_PATH, orders_sync_url: str = ORDERS_SYNC_URL, post=None,
+                 clock=time.time, on_end=None, fault_count=None):
         self.client = client
         # Called as on_end(channel id, reset) at every end of a linked incident
         # (Flow.on_judge_end: the fix buttons of that channel stop).
         self.on_end = on_end
-        self.fault_count = fault_count
+        outbound = OutboundClient(events.store, events.org_id)
+        self.fault_count = fault_count or partial(http_fault_count, outbound)
         self.bot_user_id = bot_user_id
         self.bot_id = bot_id
         self.events = events
         self.settings = settings or settings_from_env()
         self.orders_sync_url = orders_sync_url.rstrip("/")
-        self.post = post
+        self.post = post or partial(http_post, outbound)
         self.clock = clock
         self.lock = threading.Lock()         # the state and its file
         self.render_lock = threading.Lock()  # one chat.update of the start message at a time
