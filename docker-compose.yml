@@ -12,3 +12,4 @@ include:
   - agent/compose.yml
   - e2e/compose.yml
   - tests/compose.yml
+  - mocks/compose.yml

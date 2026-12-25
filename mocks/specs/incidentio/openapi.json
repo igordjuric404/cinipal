@@ -1,0 +1,135 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "incident.io REST API v2 (Cinipal pinned subset)",
+    "version": "2.0.0",
+    "x-source-url": "https://api.incident.io/v2/openapi.json",
+    "x-pinned-date": "2026-12-25"
+  },
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {"type": "http", "scheme": "bearer"}
+    },
+    "schemas": {
+      "Error": {
+        "type": "object",
+        "required": ["type", "status", "message"],
+        "properties": {
+          "type": {"type": "string"},
+          "status": {"type": "integer"},
+          "message": {"type": "string"},
+          "request_id": {"type": "string"}
+        }
+      },
+      "Incident": {
+        "type": "object",
+        "required": ["id", "reference", "name", "status", "severity", "created_at"],
+        "properties": {
+          "id": {"type": "string"},
+          "reference": {"type": "string"},
+          "name": {"type": "string"},
+          "summary": {"type": "string", "nullable": true},
+          "status": {"type": "string", "enum": ["triage", "investigating", "fixing", "monitoring", "closed"]},
+          "severity": {"type": "string", "enum": ["minor", "major", "critical"]},
+          "created_at": {"type": "string"}
+        }
+      },
+      "IncidentList": {
+        "type": "object",
+        "required": ["incidents", "pagination_meta"],
+        "properties": {
+          "incidents": {"type": "array", "items": {"$ref": "#/components/schemas/Incident"}},
+          "pagination_meta": {
+            "type": "object",
+            "required": ["page_size", "total_record_count"],
+            "properties": {
+              "after": {"type": "string", "nullable": true},
+              "page_size": {"type": "integer"},
+              "total_record_count": {"type": "integer"}
+            }
+          }
+        }
+      },
+      "IncidentEnvelope": {
+        "type": "object",
+        "required": ["incident"],
+        "properties": {
+          "incident": {"$ref": "#/components/schemas/Incident"}
+        }
+      },
+      "CreateIncidentRequest": {
+        "type": "object",
+        "required": ["idempotency_key", "name", "severity"],
+        "properties": {
+          "idempotency_key": {"type": "string"},
+          "name": {"type": "string"},
+          "summary": {"type": "string"},
+          "severity": {"type": "string", "enum": ["minor", "major", "critical"]}
+        }
+      },
+      "EditIncidentRequest": {
+        "type": "object",
+        "required": ["incident"],
+        "properties": {
+          "incident": {
+            "type": "object",
+            "properties": {
+              "name": {"type": "string"},
+              "summary": {"type": "string"},
+              "status": {"type": "string", "enum": ["triage", "investigating", "fixing", "monitoring", "closed"]}
+            }
+          }
+        }
+      }
+    }
+  },
+  "paths": {
+    "/v2/incidents": {
+      "get": {
+        "operationId": "Incidents V2_List",
+        "responses": {
+          "200": {"description": "OK", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/IncidentList"}}}},
+          "401": {"description": "Unauthorized", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+          "429": {"description": "Rate limited", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}}
+        }
+      },
+      "post": {
+        "operationId": "Incidents V2_Create",
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/CreateIncidentRequest"}}}
+        },
+        "responses": {
+          "200": {"description": "OK", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/IncidentEnvelope"}}}},
+          "401": {"description": "Unauthorized", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+          "422": {"description": "Validation error", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}}
+        }
+      }
+    },
+    "/v2/incidents/{id}": {
+      "get": {
+        "operationId": "Incidents V2_Show",
+        "responses": {
+          "200": {"description": "OK", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/IncidentEnvelope"}}}},
+          "401": {"description": "Unauthorized", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+          "404": {"description": "Not Found", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}}
+        }
+      }
+    },
+    "/v2/incidents/{id}/actions/edit": {
+      "post": {
+        "operationId": "Incidents V2_Edit",
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/EditIncidentRequest"}}}
+        },
+        "responses": {
+          "200": {"description": "OK", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/IncidentEnvelope"}}}},
+          "401": {"description": "Unauthorized", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+          "404": {"description": "Not Found", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+          "422": {"description": "Validation error", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}}
+        }
+      }
+    }
+  }
+}

@@ -1,14 +1,36 @@
 """Postgres state store package for the Cinipal connector."""
 
-from . import action_history, audit, events, investigations, ledger, legacy_import, limits, migrate, proposals, sessions
+from . import (
+    action_history,
+    audit,
+    events,
+    hypotheses,
+    investigations,
+    ledger,
+    legacy_import,
+    limits,
+    migrate,
+    proposals,
+    sessions,
+)
 from .db import DEFAULT_ORG_ID, DEFAULT_ORG_NAME, PostgresStore, create_org, database_url_from_env, get_org
+from .hypotheses import (
+    CANDIDATE_COMPONENTS,
+    HYPOTHESIS_EVIDENCE_ROLES,
+    HYPOTHESIS_STATUSES,
+    HypothesisValidationError,
+)
 from .memory import MemoryDatabase, MemoryStore
 from .sessions import ALLOWED_TRANSITIONS, SESSION_STATUSES, InvalidSessionTransitionError
 
 __all__ = [
     "ALLOWED_TRANSITIONS",
+    "CANDIDATE_COMPONENTS",
     "DEFAULT_ORG_ID",
     "DEFAULT_ORG_NAME",
+    "HYPOTHESIS_EVIDENCE_ROLES",
+    "HYPOTHESIS_STATUSES",
+    "HypothesisValidationError",
     "InvalidSessionTransitionError",
     "MemoryDatabase",
     "MemoryStore",
@@ -20,6 +42,7 @@ __all__ = [
     "database_url_from_env",
     "events",
     "get_org",
+    "hypotheses",
     "investigations",
     "ledger",
     "legacy_import",
