@@ -94,8 +94,12 @@ EVENT_MAP: dict[str, tuple[str, str, str]] = {
     "auth.failed": ("auth", "auth.failed", "user"),
     "role.changed": ("auth", "role.changed", "user"),
     "api.request": ("api", "api.request", "user"),
-    # Tool permission policy changes (M12-01, REQ-ADM-018)
+    # Tool permission policy changes and enforcement checks (M12-01, M03-03)
     "tool_permissions_updated": ("policy", "tool_permissions_updated", "user"),
+    "policy_check": ("policy", "policy_check", "system"),
+    "policy_blocked": ("policy", "policy_blocked", "system"),
+    "approval_refused": ("policy", "approval_refused", "system"),
+    "action_blocked": ("action", "action_blocked", "system"),
     # Access control denials (M15-02)
     "follow_up_denied": ("auth", "follow_up_denied", "user"),
     "access_denied": ("auth", "access_denied", "user"),
@@ -115,11 +119,12 @@ PAYLOAD_KEYS = frozenset({
     "allowed", "approve", "click_source", "ok", "turn", "retry", "runbook_id", "draft_id",
     "trigger_class", "trigger_source", "origin", "reset", "pending_proposals",
     "proactive_posting", "pin_summary", "setting", "proactive", "feedback_id", "direction",
+    "stage", "decision", "permission", "tool",
 })
 
 _NO_CHANGE_TYPES = frozenset({
     "fix_blocked", "fix_denied", "fix_click_after_end", "fix_click_rejected", "proposal_after_end",
-    "follow_up_denied", "access_denied",
+    "follow_up_denied", "access_denied", "approval_refused", "action_blocked", "policy_blocked",
 })
 _SOURCE_BY_TRIGGER = {
     "alert": "alert", "judge": "alert",
