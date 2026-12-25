@@ -7,11 +7,15 @@ import {
   getSlackBehavior,
   listCustomMcpServers,
   listWebhookEndpoints,
+  rotateWebhookToken,
   saveSlackBehavior,
   type SlackBehaviorConfig,
   testCustomMcpServer,
+  testWebhookEndpoint,
   toggleWebhookEndpoint,
   type WebhookEndpoint,
+  type WebhookEndpointWithToken,
+  type WebhookHealthCheckResult,
 } from "./opsApi";
 import { formatRelativeTime } from "./vendors";
 
@@ -23,6 +27,43 @@ const CHANNEL_TYPE_LABELS: Record<SlackBehaviorConfig["channels"][number]["type"
   service_triage: "Service triage",
   ask_only: "Ask-only Q&A",
 };
+
+function defaultSamplePayload(wh: WebhookEndpoint): string {
+  if (wh.kind === "grafana") {
+    return JSON.stringify(
+      {
+        alerts: [
+          {
+            fingerprint: "sample-fp-1",
+            status: "firing",
+            startsAt: "2026-12-25T10:00:00Z",
+            labels: { alertname: "HighErrorRate", severity: "critical" },
+            annotations: { summary: "Sample Grafana alert" },
+          },
+        ],
+      },
+      null,
+      2,
+    );
+  }
+  return JSON.stringify(
+    {
+      id: "sample-alert-1",
+      time: "2026-12-25T10:00:00Z",
+      action: "fire",
+      labels: { alertname: "SampleAlert", service: "orders-sync" },
+    },
+    null,
+    2,
+  );
+}
+
+interface RevealedTokenBanner {
+  name: string;
+  endpointUrl: string;
+  token: string;
+  reason: "created" | "rotated";
+}
 
 export function OpsPanels() {
   const queryClient = useQueryClient();
@@ -41,6 +82,11 @@ export function OpsPanels() {
   const [whSeverity, setWhSeverity] = useState<WebhookEndpoint["min_severity"]>("warning");
   const [whAuto, setWhAuto] = useState(true);
   const [whNote, setWhNote] = useState<string | null>(null);
+  const [revealedToken, setRevealedToken] = useState<RevealedTokenBanner | null>(null);
+  const [tokenCopied, setTokenCopied] = useState(false);
+  const [testingWhId, setTestingWhId] = useState<string | null>(null);
+  const [testPayloadText, setTestPayloadText] = useState("");
+  const [testResult, setTestResult] = useState<WebhookHealthCheckResult | null>(null);
 
   // Slack behavior state
   const [slackDraft, setSlackDraft] = useState<SlackBehaviorConfig | null>(null);
@@ -99,9 +145,39 @@ export function OpsPanels() {
         auto_investigate: whAuto,
         min_severity: whSeverity,
       }),
-    onSuccess: (created) => {
+    onSuccess: (created: WebhookEndpointWithToken) => {
       setWhName("");
       setWhNote(`Created webhook endpoint ${created.name}.`);
+      setTokenCopied(false);
+      setRevealedToken({
+        name: created.name,
+        endpointUrl: created.endpoint_url,
+        token: created.token,
+        reason: "created",
+      });
+      void queryClient.invalidateQueries({ queryKey: ["integrations", "webhooks"] });
+    },
+  });
+
+  const rotateWebhook = useMutation({
+    mutationFn: (id: string) => rotateWebhookToken(id),
+    onSuccess: (rotated: WebhookEndpointWithToken) => {
+      setWhNote(`Rotated token for ${rotated.name}. The previous token is now invalid.`);
+      setTokenCopied(false);
+      setRevealedToken({
+        name: rotated.name,
+        endpointUrl: rotated.endpoint_url,
+        token: rotated.token,
+        reason: "rotated",
+      });
+      void queryClient.invalidateQueries({ queryKey: ["integrations", "webhooks"] });
+    },
+  });
+
+  const testWebhook = useMutation({
+    mutationFn: ({ id, payload }: { id: string; payload: string }) => testWebhookEndpoint(id, payload),
+    onSuccess: (result) => {
+      setTestResult(result);
       void queryClient.invalidateQueries({ queryKey: ["integrations", "webhooks"] });
     },
   });
@@ -283,6 +359,39 @@ export function OpsPanels() {
               <p>{whNote}</p>
             </div>
           )}
+          {revealedToken && (
+            <div
+              className="integrations-inline-alert integrations-inline-alert-success"
+              role="region"
+              aria-label="One-time webhook token"
+            >
+              <p>
+                <strong>
+                  {revealedToken.reason === "created" ? "Webhook created" : "Token rotated"}: {revealedToken.name}
+                </strong>{" "}
+                — Copy this token now. It is shown once and cannot be retrieved again.
+              </p>
+              <p className="integrations-url integrations-mono">Endpoint: {revealedToken.endpointUrl}</p>
+              <p className="integrations-url integrations-mono">
+                Token: <code data-testid="webhook-once-token">{revealedToken.token}</code>
+              </p>
+              <div className="integrations-form-actions">
+                <button
+                  type="button"
+                  className="button"
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(revealedToken.token);
+                    setTokenCopied(true);
+                  }}
+                >
+                  {tokenCopied ? "Copied" : "Copy token"}
+                </button>
+                <button type="button" className="button" onClick={() => setRevealedToken(null)}>
+                  Dismiss token
+                </button>
+              </div>
+            </div>
+          )}
           {whQuery.isPending ? (
             <Loading label="Loading webhook endpoints" />
           ) : whQuery.isError ? (
@@ -296,21 +405,113 @@ export function OpsPanels() {
                       <strong>{wh.name}</strong>
                       <span className="integrations-pill integrations-pill-vendor">{wh.source}</span>
                       <span className="integrations-pill integrations-pill-access">Min: {wh.min_severity}</span>
+                      <span className="integrations-pill integrations-pill-access">
+                        {wh.health_status === "healthy"
+                          ? "Healthy"
+                          : wh.health_status === "unhealthy"
+                            ? "Unhealthy"
+                            : "Untested"}
+                      </span>
                       <span className="integrations-hint">{wh.deliveries_24h} events / 24h</span>
                     </div>
                     <p className="integrations-url integrations-mono">{wh.endpoint_url}</p>
                     <span className="integrations-hint">
-                      Secret: <code>{wh.signing_secret_hint}</code> ·{" "}
+                      Token: <code>{wh.token_prefix ? `${wh.token_prefix}…` : "—"}</code>
+                      {wh.token_created_at ? ` · Created ${formatRelativeTime(wh.token_created_at)}` : ""} ·{" "}
                       {wh.auto_investigate ? "Auto-investigate ON" : "Triage only"}
                     </span>
+                    {wh.health_status === "unhealthy" && wh.last_health_errors.length > 0 && (
+                      <span className="integrations-hint">Last check: {wh.last_health_errors.join("; ")}</span>
+                    )}
+                    {testingWhId === wh.id && (
+                      <div className="integrations-form integrations-inline-form">
+                        <label htmlFor={`wh-test-payload-${wh.id}`}>Sample JSON payload</label>
+                        <textarea
+                          id={`wh-test-payload-${wh.id}`}
+                          className="integrations-input integrations-mono"
+                          rows={6}
+                          value={testPayloadText}
+                          onChange={(e) => setTestPayloadText(e.target.value)}
+                        />
+                        <div className="integrations-form-actions">
+                          <button
+                            type="button"
+                            className="button primary"
+                            disabled={testWebhook.isPending}
+                            onClick={() => testWebhook.mutate({ id: wh.id, payload: testPayloadText })}
+                          >
+                            {testWebhook.isPending ? "Checking…" : "Run health check"}
+                          </button>
+                          <button
+                            type="button"
+                            className="button"
+                            onClick={() => {
+                              setTestingWhId(null);
+                              setTestResult(null);
+                            }}
+                          >
+                            Close
+                          </button>
+                        </div>
+                        {testWebhook.isError && <ErrorNotice error={testWebhook.error} />}
+                        {testResult && (
+                          <div
+                            className={`integrations-inline-alert ${
+                              testResult.ok
+                                ? "integrations-inline-alert-success"
+                                : "integrations-inline-alert-error"
+                            }`}
+                            role={testResult.ok ? "status" : "alert"}
+                          >
+                            {testResult.ok ? (
+                              <p>
+                                Health check passed — normalized {testResult.alerts.length} alert(s) (id:{" "}
+                                <code>{testResult.alerts[0]?.id}</code>, action:{" "}
+                                <code>{testResult.alerts[0]?.action}</code>).
+                              </p>
+                            ) : (
+                              <div>
+                                <p>Health check failed:</p>
+                                <ul>
+                                  {testResult.errors.map((err, idx) => (
+                                    <li key={idx}>{err}</li>
+                                  ))}
+                                </ul>
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
-                  <button
-                    type="button"
-                    className="button"
-                    onClick={() => toggleWebhook.mutate({ id: wh.id, enabled: !wh.enabled })}
-                  >
-                    {wh.enabled ? "Disable" : "Enable"}
-                  </button>
+                  <div className="integrations-form-actions">
+                    <button
+                      type="button"
+                      className="button"
+                      onClick={() => {
+                        setTestingWhId(wh.id);
+                        setTestPayloadText(defaultSamplePayload(wh));
+                        setTestResult(null);
+                      }}
+                    >
+                      Test
+                    </button>
+                    <button
+                      type="button"
+                      className="button"
+                      disabled={rotateWebhook.isPending}
+                      onClick={() => rotateWebhook.mutate(wh.id)}
+                    >
+                      Rotate token
+                    </button>
+                    <button
+                      type="button"
+                      className="button"
+                      onClick={() => toggleWebhook.mutate({ id: wh.id, enabled: !wh.enabled })}
+                    >
+                      {wh.enabled ? "Disable" : "Enable"}
+                    </button>
+                  </div>
                 </div>
               ))}
             </div>
@@ -342,7 +543,10 @@ export function OpsPanels() {
                   <option value="pagerduty">PagerDuty</option>
                   <option value="datadog">Datadog</option>
                   <option value="opsgenie">Opsgenie</option>
+                  <option value="sentry">Sentry</option>
+                  <option value="cloudwatch">CloudWatch</option>
                   <option value="custom">Custom JSON</option>
+                  <option value="incident_channel">Incident channel auto-join</option>
                 </select>
               </div>
               <div className="integrations-field">
@@ -363,9 +567,10 @@ export function OpsPanels() {
               <input type="checkbox" checked={whAuto} onChange={(e) => setWhAuto(e.target.checked)} />
               <span>Automatically start an investigation when matching alerts fire</span>
             </label>
+            {addWebhook.isError && <ErrorNotice error={addWebhook.error} />}
             <div className="integrations-form-actions">
               <button type="submit" className="button primary" disabled={addWebhook.isPending}>
-                {addWebhook.isPending ? "Creating…" : "Create webhook endpoint"}
+                {addWebhook.isPending ? "Creating…" : "Create webhook"}
               </button>
             </div>
           </form>
@@ -451,7 +656,19 @@ export function OpsPanels() {
               </div>
 
               <div className="integrations-ops-list">
-                <h3>Channel types &amp; routing rules</h3>
+                <div className="integrations-card-title-row">
+                  <h3>Channel types &amp; routing rules</h3>
+                  <button
+                    type="button"
+                    className="button"
+                    onClick={() => {
+                      setWhSource("incident_channel");
+                      setSubTab("webhooks");
+                    }}
+                  >
+                    Create webhook
+                  </button>
+                </div>
                 {slackDraft.channels.map((rule) => (
                   <div key={rule.id} className="integrations-ops-row">
                     <div className="integrations-ops-info">

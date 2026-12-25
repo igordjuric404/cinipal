@@ -73,6 +73,7 @@ with tempfile.TemporaryDirectory() as tmp:
         "0201_tool_registry.sql",
         "0202_secret_store.sql",
         "0203_connections.sql",
+        "0204_secret_names.sql",
     ):
         shutil.copyfile(source / name, selected / name)
     applied = migrate.apply_migrations(db_url, selected)

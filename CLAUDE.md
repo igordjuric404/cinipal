@@ -31,7 +31,7 @@ Fast checks first: `make test` (unit tests in `tests/`, `control/tests/` and `co
 | `make e2e-scenarios [PHASE=all\|demo\|agent] [KINDS=a,b]` | Feature C, all 7 kinds. `e2e-scenarios-demo` makes no Slack posts or model calls, but it starts the whole stack, and the connector exits without valid Slack tokens. | Slack, model |
 | `make e2e-scenarios-hermetic [KINDS=a,b]` | The demo phase with only `lgtm` and `orders-sync` running (~17 min). | — |
 | `make gate` | `lint`, `test` and every e2e test in order, then `demo-ready`. Stops at the first failure. | Slack, model |
-| `make e2e-judges`, `e2e-judges-real` | Judge-button guards. Wipes `/data/judge-state.json`. | Slack (real: model) |
+| `make e2e-judges`, `e2e-judges-real` | Judge-button guards. Clears the saved guards first (`make judge-reset`). | Slack (real: model) |
 | `make deploy HOST=<ssh host>` | Stop the laptop connector, copy `git archive HEAD` and `.env` to the VM, set it up. See `docs/deploy.md`. | VM |
 | `make e2e-remote HOST=...` | Stop the laptop stack, run `e2e-strict` on the VM, then `make up` there. | VM, Slack, model |
 | `make e2e-deploy` | Deploy to two simulated Ubuntu VMs (`deploy/sim/`, SSH ports 2222/2223) and test them (~17 min). | Slack, model |
@@ -82,7 +82,7 @@ Agent turns:
 - `runbook` (feature B): only if verify says `recovered`. Posts a draft with Approve / Edit / Discard. A save writes `runbooks/<id>.md` to the KB volume, moves the old version to `runbooks/history/`, and adds an incident note. A stale draft (sha check) writes nothing.
 - Judge button (feature D2, `connector/app/judge.py`): pinned message in `#incidents`. A press calls `POST /admin/fault/random` and links to the next new channel. The incident ends on resolve, archive, a failed investigate turn or the hang timeout. At the end the channel's fix buttons stop working.
 
-Fixes: the agent picks an action name. `connector/app/messages.py` `FIX_ACTIONS` maps it to `POST /admin/fix/<path>` with one checked JSON parameter. An action not in the table gets no buttons. The call carries `X-Approved-By` (Slack user id) and `X-Proposal-Id`; missing headers give 400.
+Fixes: the agent picks an action name. `connector/app/messages.py` `FIX_ACTIONS` maps it to `POST /admin/fix/<path>` with one checked JSON parameter. An action not in the table gets no buttons. The call carries `X-Approved-By` (Slack user id) and `X-Proposal-Id`; missing headers give 400. The call goes through `tools/executor.py`, the only code that loads `write` secrets, and only for a proposal in state `approved`. A plugin names a credential as `$.load.<NAME>` in a header; `tools/inject.py` fills in the value when the request is sent.
 
 ### Adding a new incident kind
 
@@ -98,13 +98,13 @@ Change all of these:
 ## State
 
 - Survives restart and `make down` (volumes):
-  - `cinipal-pg`: Postgres, with `events` (read at `GET :8070/events?channel=<id>`) and the append-only `audit_events`.
-  - `connector-data` (`/data`): `events.jsonl` (old event log, imported once into `audit_events`), `runbook-drafts.json`, `judge-state.json`. Judge tests leave the judge state dirty; wipe it only with the connector stopped (`e2e/mk/tests-cd.mk`).
+  - `cinipal-pg`: Postgres, with `events` (read at `GET :8070/events?channel=<id>`) the append-only `audit_events`, fix proposals, and `tasks` (background work that DBOS resumes after a restart: parked fixes, runbook drafts, judge timers; read at `GET :8070/tasks`). The judge guards are in `judge_guards`. Judge tests leave them dirty; `make judge-reset` clears them.
+  - `connector-data` (`/data`): `events.jsonl` (old event log, imported once into `audit_events`), and `runbook-drafts.json` and `judge-state.json` of older versions (imported once).
   - `cinipal-kb`: read-write in the connector, read-only in agents. At each start the connector copies missing files from the repo's `kb/` and refreshes files nobody edited (`.seed-hashes.json`). Files a person edited are never overwritten.
   - `standin-data`: `incidents.json`, `counter.json`.
   - `cinipal-agent-state-<channel id>`: one per incident.
 - Rebuilt from the event log at start: sessions and handled mentions.
-- Memory only: pending fix proposals. A connector restart makes old Approve buttons do nothing.
+- A fix that was being sent when the connector died is never sent again: its task ends `failed` with `reconcile_required`.
 
 ## Gotchas
 

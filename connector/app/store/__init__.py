@@ -17,6 +17,7 @@ from . import (
     proposals,
     sessions,
     skills,
+    tasks,
     test_runs,
     workflows,
 )
@@ -72,6 +73,7 @@ __all__ = [
     "proposals",
     "sessions",
     "skills",
+    "tasks",
     "test_runs",
     "workflows",
 ]

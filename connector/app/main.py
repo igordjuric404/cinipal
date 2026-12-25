@@ -55,8 +55,6 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
         database_url = database_url_from_env()
         migrate.apply_migrations(database_url)
         store = PostgresStore(database_url)
-    if not store.is_memory and os.environ.get("CINIPAL_DISABLE_DBOS", "") != "1":
-        workflow.init_dbos(store.database_url)
     if actor_client is None:
         actor_client = actor_client_from_env()
     event_log_path = os.environ.get("EVENT_LOG_PATH", "/data/events.jsonl")
@@ -84,9 +82,15 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
     # Feature D2: the judge button in #incidents (connector/app/judge.py).
     # At every end of a judge incident, the fix buttons of its channel stop working; a failed
     # investigate turn ends the judge incident at once.
-    judge = JudgeButton(app.client, auth["user_id"], auth.get("bot_id", ""), events, on_end=flow.on_judge_end)
+    judge = JudgeButton(app.client, auth["user_id"], auth.get("bot_id", ""), events, on_end=flow.on_judge_end,
+                        tasks=flow.tasks)
     flow.on_investigate_failed = judge.agent_failed
     flow.get_judge_starter = judge.starter_for_channel
+    flow.tasks.on_judge_timer = judge.on_timer
+    # DBOS starts the interrupted workflows as soon as it launches, so everything they use is ready.
+    if not store.is_memory and os.environ.get("CINIPAL_DISABLE_DBOS", "") != "1":
+        workflow.init_dbos(store.database_url)
+    flow.tasks.resume()
 
     @app.event("channel_created")
     def on_channel_created(event):
@@ -250,6 +254,11 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
     @api.get("/events")
     def get_events(channel: str | None = None):
         return events.get(channel)
+
+    @api.get("/tasks")
+    def get_tasks(channel: str | None = None):
+        """Background tasks, oldest first."""
+        return [t for t in flow.tasks.list() if channel is None or t["payload"].get("channel") == channel]
 
     @api.post("/investigations/{investigation_id}/stop")
     def stop_investigation(investigation_id: str, request: Request, payload: dict = Body(default={})):

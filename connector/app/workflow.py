@@ -16,6 +16,7 @@ import os
 import re
 import socket
 import threading
+import time
 import uuid
 from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Any, Callable
@@ -27,12 +28,19 @@ from .store import workflows as store_workflows
 
 INVESTIGATION_QUEUE_NAME = "cinipal_investigations"
 SUBAGENT_QUEUE_NAME = "cinipal_subagents"
+TASK_QUEUE_NAME = "cinipal_tasks"
+
+# DBOS recovers a workflow only under the version that started it. The default, a hash of the
+# source, would strand every parked task at the next deploy. Change this when the order of the
+# steps in a workflow changes; tasks.resume() then parks the open tasks again.
+WORKFLOW_VERSION = "1"
 
 _DBOS_LOCK = threading.Lock()
 _DBOS_LAUNCHED = False
 _DBOS_WORKER_ID = ""
 _INVESTIGATION_QUEUE: Queue | None = None
 _SUBAGENT_QUEUE: Queue | None = None
+_TASK_QUEUE: Queue | None = None
 
 _RUNTIME_LOCK = threading.Lock()
 _RUNTIMES: dict[str, "WorkflowRuntime"] = {}
@@ -49,7 +57,7 @@ _SAFE_DOCKER_RE = re.compile(r"[^a-zA-Z0-9_.-]+")
 
 
 @contextlib.contextmanager
-def _workflow_partition_context(partition_key: str):
+def workflow_partition_context(partition_key: str):
     token = _ACTIVE_WORKFLOW_PARTITION.set(partition_key)
     try:
         yield partition_key
@@ -84,6 +92,14 @@ def workflow_container_name(workflow_id: str, step_name: str, attempt: int) -> s
     return f"cinipal-agent-{wf_part}-{clean_step}-a{int(attempt)}"[:63]
 
 
+def turn_container_name(cid: str, turn: str, workflow_id: str, attempt: int) -> str:
+    """`cinipal-agent-<channel id>-<turn>-<workflow hash>-a<attempt>`: the locked strict check
+    finds the containers of a channel by this prefix."""
+    digest = hashlib.sha256(str(workflow_id).encode("utf-8")).hexdigest()[:8]
+    clean_cid = _SAFE_DOCKER_RE.sub("-", str(cid or "")).strip("-.")[:24] or "none"
+    return f"cinipal-agent-{clean_cid}-{turn}-{digest}-a{int(attempt)}"[:63]
+
+
 def is_dbos_launched() -> bool:
     with _DBOS_LOCK:
         return _DBOS_LAUNCHED
@@ -114,6 +130,15 @@ def get_subagent_queue() -> Queue:
     return q
 
 
+def get_task_queue() -> Queue:
+    if _TASK_QUEUE is not None:
+        return _TASK_QUEUE
+    q = DBOS.retrieve_queue(TASK_QUEUE_NAME)
+    if q is None:
+        q = DBOS.register_queue(TASK_QUEUE_NAME, polling_interval_sec=0.2)
+    return q
+
+
 def init_dbos(
     database_url: str,
     *,
@@ -123,7 +148,7 @@ def init_dbos(
     dbos_system_schema: str = "dbos",
 ) -> str:
     """Configure and launch DBOS Python on the existing Postgres instance (D25)."""
-    global _DBOS_LAUNCHED, _DBOS_WORKER_ID, _INVESTIGATION_QUEUE, _SUBAGENT_QUEUE
+    global _DBOS_LAUNCHED, _DBOS_WORKER_ID, _INVESTIGATION_QUEUE, _SUBAGENT_QUEUE, _TASK_QUEUE
     wid = worker_id or default_worker_id()
     with _DBOS_LOCK:
         if _DBOS_LAUNCHED:
@@ -132,6 +157,7 @@ def init_dbos(
             "name": app_name,
             "system_database_url": database_url,
             "executor_id": wid,
+            "application_version": WORKFLOW_VERSION,
             "dbos_system_schema": dbos_system_schema,
             "enable_otlp": False,
             "log_level": os.environ.get("DBOS_LOG_LEVEL", "WARNING"),
@@ -148,13 +174,14 @@ def init_dbos(
                 SUBAGENT_QUEUE_NAME,
                 polling_interval_sec=0.2,
             )
+            _TASK_QUEUE = DBOS.register_queue(TASK_QUEUE_NAME, polling_interval_sec=0.2)
             _DBOS_LAUNCHED = True
         _DBOS_WORKER_ID = wid
         return wid
 
 
 def shutdown_dbos(*, workflow_completion_timeout_sec: int = 0) -> None:
-    global _DBOS_LAUNCHED, _DBOS_WORKER_ID, _INVESTIGATION_QUEUE, _SUBAGENT_QUEUE
+    global _DBOS_LAUNCHED, _DBOS_WORKER_ID, _INVESTIGATION_QUEUE, _SUBAGENT_QUEUE, _TASK_QUEUE
     with _DBOS_LOCK:
         if not _DBOS_LAUNCHED:
             return
@@ -168,6 +195,7 @@ def shutdown_dbos(*, workflow_completion_timeout_sec: int = 0) -> None:
             _DBOS_WORKER_ID = ""
             _INVESTIGATION_QUEUE = None
             _SUBAGENT_QUEUE = None
+            _TASK_QUEUE = None
 
 
 def register_runtime(runtime: "WorkflowRuntime") -> str:
@@ -514,7 +542,7 @@ def investigate_workflow(
     lease = runtime.acquire_lease(org_id, investigation_id, workflow_id=wf_id)
     lease_epoch = lease["lease_epoch"] if lease else None
     try:
-        with _workflow_partition_context(investigation_id):
+        with workflow_partition_context(investigation_id):
             inv_res = dbos_investigate_agent_step(
                 runtime_id, org_id, investigation_id, cid, channel_name, alert_text, status_ts, wf_id, lease_epoch
             )
@@ -528,139 +556,6 @@ def investigate_workflow(
                 runtime_id, org_id, investigation_id, cid, rc_info.get("body") or body, status_ts, rc_info, wf_id, lease_epoch
             )
             return {"ok": True, "root_cause": rc_info, "proposal": prop_info}
-    finally:
-        if lease is not None:
-            runtime.release_lease(org_id, investigation_id, lease_epoch=lease["lease_epoch"])
-
-
-@DBOS.step()
-def dbos_execute_fix_step(
-    runtime_id: str,
-    org_id: str,
-    investigation_id: str,
-    cid: str,
-    proposal_id: str,
-    user_id: str,
-    workflow_id: str,
-    lease_epoch: int | None,
-) -> dict:
-    runtime = get_runtime(runtime_id)
-    return runtime._step_execute_fix(
-        org_id=org_id,
-        investigation_id=investigation_id,
-        cid=cid,
-        proposal_id=proposal_id,
-        user_id=user_id,
-        workflow_id=workflow_id,
-        lease_epoch=lease_epoch,
-    )
-
-
-@DBOS.step()
-def dbos_verify_agent_step(
-    runtime_id: str,
-    org_id: str,
-    investigation_id: str,
-    cid: str,
-    proposal_id: str,
-    user_id: str,
-    exec_info: dict,
-    workflow_id: str,
-    lease_epoch: int | None,
-) -> dict:
-    runtime = get_runtime(runtime_id)
-    return runtime._step_verify_agent(
-        org_id=org_id,
-        investigation_id=investigation_id,
-        cid=cid,
-        proposal_id=proposal_id,
-        user_id=user_id,
-        exec_info=exec_info,
-        workflow_id=workflow_id,
-        lease_epoch=lease_epoch,
-    )
-
-
-@DBOS.step()
-def dbos_draft_runbook_step(
-    runtime_id: str,
-    org_id: str,
-    investigation_id: str,
-    cid: str,
-    fix: dict,
-    user_id: str,
-    workflow_id: str,
-    lease_epoch: int | None,
-) -> dict:
-    runtime = get_runtime(runtime_id)
-    return runtime._step_draft_runbook(
-        org_id=org_id,
-        investigation_id=investigation_id,
-        cid=cid,
-        fix=fix,
-        user_id=user_id,
-        workflow_id=workflow_id,
-        lease_epoch=lease_epoch,
-    )
-
-
-@DBOS.workflow()
-def verify_workflow(
-    runtime_id: str,
-    org_id: str,
-    investigation_id: str,
-    cid: str,
-    proposal_id: str,
-    user_id: str,
-) -> dict:
-    runtime = get_runtime(runtime_id)
-    wf_id = DBOS.workflow_id or f"verify-{proposal_id}"
-    lease = runtime.acquire_lease(org_id, investigation_id, workflow_id=wf_id)
-    lease_epoch = lease["lease_epoch"] if lease else None
-    try:
-        with _workflow_partition_context(investigation_id):
-            exec_info = dbos_execute_fix_step(
-                runtime_id, org_id, investigation_id, cid, proposal_id, user_id, wf_id, lease_epoch
-            )
-            if not exec_info.get("proceed_verify"):
-                return exec_info
-            verify_info = dbos_verify_agent_step(
-                runtime_id, org_id, investigation_id, cid, proposal_id, user_id, exec_info, wf_id, lease_epoch
-            )
-            if verify_info.get("recovered"):
-                dbos_draft_runbook_step(
-                    runtime_id,
-                    org_id,
-                    investigation_id,
-                    cid,
-                    exec_info.get("fix") or {},
-                    user_id,
-                    wf_id,
-                    lease_epoch,
-                )
-            return {"ok": True, "execute": exec_info, "verify": verify_info}
-    finally:
-        if lease is not None:
-            runtime.release_lease(org_id, investigation_id, lease_epoch=lease["lease_epoch"])
-
-
-@DBOS.workflow()
-def runbook_workflow(
-    runtime_id: str,
-    org_id: str,
-    investigation_id: str,
-    cid: str,
-    fix: dict,
-    user_id: str,
-) -> dict:
-    runtime = get_runtime(runtime_id)
-    wf_id = DBOS.workflow_id or f"runbook-{investigation_id}-{uuid.uuid4().hex[:8]}"
-    lease = runtime.acquire_lease(org_id, investigation_id, workflow_id=wf_id)
-    lease_epoch = lease["lease_epoch"] if lease else None
-    try:
-        return dbos_draft_runbook_step(
-            runtime_id, org_id, investigation_id, cid, fix, user_id, wf_id, lease_epoch
-        )
     finally:
         if lease is not None:
             runtime.release_lease(org_id, investigation_id, lease_epoch=lease["lease_epoch"])
@@ -806,6 +701,10 @@ class WorkflowRuntime:
                 )
             return q
 
+    def run_in_lane(self, investigation_id: str, fn: Callable[..., Any], *args) -> Any:
+        """Without DBOS: run `fn` after the earlier turns of this investigation, and wait for it."""
+        return self._local_queue(investigation_id).submit(fn, *args).result()
+
     def acquire_lease(
         self, org_id: str, investigation_id: str | None, *, workflow_id: str
     ) -> dict | None:
@@ -833,6 +732,35 @@ class WorkflowRuntime:
             lease_epoch=lease_epoch,
         )
 
+    @contextlib.contextmanager
+    def hold_lease(self, org_id: str, investigation_id: str, *, workflow_id: str):
+        """Wait for the investigation's lease, then renew it until the block ends. Yields its epoch.
+
+        A dead worker's lease ends at its TTL; a live worker renews, so it is never overtaken."""
+        while (lease := self.acquire_lease(org_id, investigation_id, workflow_id=workflow_id)) is None:
+            time.sleep(min(1.0, self.lease_ttl_seconds / 5))
+        epoch = lease["lease_epoch"]
+        stopped = threading.Event()
+
+        def renew() -> None:
+            while not stopped.wait(self.lease_ttl_seconds / 3):
+                try:
+                    renewed = self.acquire_lease(org_id, investigation_id, workflow_id=workflow_id)
+                except Exception as e:  # tried again before the TTL ends
+                    print(f"lease renewal failed for {investigation_id}: {type(e).__name__}", flush=True)
+                    continue
+                if renewed is None or renewed["lease_epoch"] != epoch:
+                    return  # lost: the next fenced write raises StaleWorkerError
+
+        thread = threading.Thread(target=renew, name="lease-renew", daemon=True)
+        thread.start()
+        try:
+            yield epoch
+        finally:
+            stopped.set()
+            thread.join(timeout=5)
+            self.release_lease(org_id, investigation_id, lease_epoch=epoch)
+
     def next_container(
         self,
         cid: str,
@@ -845,7 +773,7 @@ class WorkflowRuntime:
         wf_id = workflow_id or f"{cid}-{uuid.uuid4().hex[:8]}"
         if attempt is None:
             attempt = store_workflows.next_step_attempt(self.store, self.org_id, wf_id, turn)
-        return workflow_container_name(wf_id, turn, attempt)
+        return turn_container_name(cid, turn, wf_id, attempt)
 
     # ---------- Agent turn queue submission (replaces Flow.channel_queue / _run_queued) ----------
 
@@ -856,7 +784,7 @@ class WorkflowRuntime:
         make_input: Callable[[], dict | None],
         on_line: Callable[[dict, str], None],
         *,
-        timeout: int,
+        timeout: int | None = None,
         name: str | None = None,
         investigation_id: str | None = None,
         workflow_id: str | None = None,
@@ -883,6 +811,7 @@ class WorkflowRuntime:
                     name=cname,
                     investigation_id=investigation_id,
                     workflow_id=wf_id,
+                    worker_id=self.worker_id,
                 )
                 fut.set_result(res)
             except BaseException as exc:
@@ -969,36 +898,23 @@ class WorkflowRuntime:
             return {"type": "cinipal_result", "ok": False, "error": "WorkflowRuntime has no Flow bound"}
         inv_id = investigation_id or None
 
-        def _do_turn(_step_run: dict | None = None) -> dict:
-            cname = spec["name"]
-            if not cname:
-                attempt = int(_step_run["attempt"]) if _step_run else 1
-                cname = workflow_container_name(workflow_id, turn, attempt)
-            return self.flow._execute_turn_once(
-                cid=cid,
-                turn=turn,
-                make_input=spec["make_input"],
-                on_line=spec["on_line"],
-                timeout=spec["timeout"],
-                name=cname,
-                investigation_id=inv_id,
-                workflow_id=workflow_id,
-            )
-
         if inv_id:
-            return run_durable_step(
-                self.store,
-                org_id,
-                investigation_id=inv_id,
-                workflow_id=workflow_id,
-                step_name=turn,
-                fn=_do_turn,
-                worker_id=self.worker_id,
-                is_safe=True,
-                lease_epoch=lease_epoch,
-                container_name=spec["name"],
-            )
-        return _do_turn(None)
+            existing = store_workflows.get_completed_step_run(self.store, org_id, workflow_id, turn)
+            if existing is not None:
+                return existing["result"]
+
+        return self.flow._execute_turn_once(
+            cid=cid,
+            turn=turn,
+            make_input=spec["make_input"],
+            on_line=spec["on_line"],
+            timeout=spec["timeout"],
+            name=spec["name"],
+            investigation_id=inv_id,
+            workflow_id=workflow_id,
+            worker_id=self.worker_id,
+            lease_epoch=lease_epoch,
+        )
 
     # ---------- High-level workflow submissions ----------
 
@@ -1059,7 +975,7 @@ class WorkflowRuntime:
         lease = self.acquire_lease(org_id, investigation_id, workflow_id=wf_id)
         lease_epoch = lease["lease_epoch"] if lease else None
         try:
-            with _workflow_partition_context(investigation_id):
+            with workflow_partition_context(investigation_id):
                 inv_res = self._step_investigate_agent(
                     org_id=org_id,
                     investigation_id=investigation_id,
@@ -1208,86 +1124,6 @@ class WorkflowRuntime:
             fn=lambda sr: self.flow._run_propose_fix_step(
                 cid, investigation_id, body, status_ts, rc_info, sr
             ),
-            worker_id=self.worker_id,
-            is_safe=True,
-            lease_epoch=lease_epoch,
-        )
-
-    def _step_execute_fix(
-        self,
-        *,
-        org_id: str,
-        investigation_id: str,
-        cid: str,
-        proposal_id: str,
-        user_id: str,
-        workflow_id: str,
-        lease_epoch: int | None,
-    ) -> dict:
-        if self.flow is None:
-            raise RuntimeError("WorkflowRuntime has no Flow bound")
-        return run_durable_step(
-            self.store,
-            org_id,
-            investigation_id=investigation_id,
-            workflow_id=workflow_id,
-            step_name=f"execute_fix_{proposal_id}",
-            fn=lambda sr: self.flow._run_execute_fix_step(
-                cid, investigation_id, proposal_id, user_id, workflow_id, sr, lease_epoch
-            ),
-            worker_id=self.worker_id,
-            is_safe=False,
-            lease_epoch=lease_epoch,
-        )
-
-    def _step_verify_agent(
-        self,
-        *,
-        org_id: str,
-        investigation_id: str,
-        cid: str,
-        proposal_id: str,
-        user_id: str,
-        exec_info: dict,
-        workflow_id: str,
-        lease_epoch: int | None,
-    ) -> dict:
-        if self.flow is None:
-            raise RuntimeError("WorkflowRuntime has no Flow bound")
-        return run_durable_step(
-            self.store,
-            org_id,
-            investigation_id=investigation_id,
-            workflow_id=workflow_id,
-            step_name=f"verify_{proposal_id}",
-            fn=lambda sr: self.flow._run_verify_step(
-                cid, investigation_id, proposal_id, user_id, exec_info, sr
-            ),
-            worker_id=self.worker_id,
-            is_safe=True,
-            lease_epoch=lease_epoch,
-        )
-
-    def _step_draft_runbook(
-        self,
-        *,
-        org_id: str,
-        investigation_id: str,
-        cid: str,
-        fix: dict,
-        user_id: str,
-        workflow_id: str,
-        lease_epoch: int | None,
-    ) -> dict:
-        if self.flow is None:
-            raise RuntimeError("WorkflowRuntime has no Flow bound")
-        return run_durable_step(
-            self.store,
-            org_id,
-            investigation_id=investigation_id,
-            workflow_id=workflow_id,
-            step_name="draft_runbook",
-            fn=lambda sr: {"drafted": bool(self.flow.runbooks.draft(cid, fix, user_id))},
             worker_id=self.worker_id,
             is_safe=True,
             lease_epoch=lease_epoch,
