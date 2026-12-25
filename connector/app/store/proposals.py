@@ -4,7 +4,8 @@ import copy
 
 from psycopg.types.json import Jsonb
 
-from .db import now_utc
+from .db import now_utc, str_uuid
+from .workflows import current_step_run_id
 
 
 def _norm_proposal(row: dict) -> dict:
@@ -12,6 +13,7 @@ def _norm_proposal(row: dict) -> dict:
         "id": row["id"],
         "org_id": str(row["org_id"]),
         "investigation_id": str(row["investigation_id"]),
+        "step_run_id": str_uuid(row.get("step_run_id")),
         "slack_channel_id": row["slack_channel_id"],
         "slack_ts": row["slack_ts"],
         "action": row["action"],
@@ -38,14 +40,17 @@ def create_proposal(
     params: dict | None = None,
     reason: str = "",
     state: str = "pending",
+    step_run_id: str | None = None,
 ) -> dict:
     params_val = copy.deepcopy(params) if params is not None else {}
+    effective_step_run_id = step_run_id if step_run_id is not None else current_step_run_id()
     if store.is_memory:
         with store.db.lock:
             row = {
                 "id": proposal_id,
                 "org_id": org_id,
                 "investigation_id": investigation_id,
+                "step_run_id": effective_step_run_id,
                 "slack_channel_id": slack_channel_id,
                 "slack_ts": slack_ts,
                 "action": action,
@@ -64,17 +69,18 @@ def create_proposal(
         row = conn.execute(
             """
             INSERT INTO proposals (
-                id, org_id, investigation_id, slack_channel_id, slack_ts,
+                id, org_id, investigation_id, step_run_id, slack_channel_id, slack_ts,
                 action, target, params, reason, state
             )
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-            RETURNING id, org_id, investigation_id, slack_channel_id, slack_ts,
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            RETURNING id, org_id, investigation_id, step_run_id, slack_channel_id, slack_ts,
                       action, target, params, reason, state, created_at, decided_by, decided_at
             """,
             (
                 proposal_id,
                 org_id,
                 investigation_id,
+                effective_step_run_id,
                 slack_channel_id,
                 slack_ts,
                 action,
@@ -97,7 +103,7 @@ def get_proposal(store, org_id: str, proposal_id: str) -> dict | None:
     with store.connection() as conn:
         row = conn.execute(
             """
-            SELECT id, org_id, investigation_id, slack_channel_id, slack_ts,
+            SELECT id, org_id, investigation_id, step_run_id, slack_channel_id, slack_ts,
                    action, target, params, reason, state, created_at, decided_by, decided_at
             FROM proposals
             WHERE org_id = %s AND id = %s
@@ -140,7 +146,7 @@ def list_proposals(
         clauses.append("investigation_id = %s")
         params.append(investigation_id)
     sql = (
-        "SELECT id, org_id, investigation_id, slack_channel_id, slack_ts, "
+        "SELECT id, org_id, investigation_id, step_run_id, slack_channel_id, slack_ts, "
         "action, target, params, reason, state, created_at, decided_by, decided_at "
         f"FROM proposals WHERE {' AND '.join(clauses)} ORDER BY created_at ASC"
     )
@@ -180,7 +186,7 @@ def update_proposal_state(
                 decided_by = COALESCE(%s::text, decided_by),
                 decided_at = COALESCE(%s::timestamptz, decided_at)
             WHERE org_id = %s AND id = %s
-            RETURNING id, org_id, investigation_id, slack_channel_id, slack_ts,
+            RETURNING id, org_id, investigation_id, step_run_id, slack_channel_id, slack_ts,
                       action, target, params, reason, state, created_at, decided_by, decided_at
             """,
             (state, decided_by, effective_decided_at, org_id, proposal_id),
@@ -208,7 +214,7 @@ def end_pending_for_channel(store, org_id: str, slack_channel_id: str) -> list[d
             UPDATE proposals
             SET state = 'ended'
             WHERE org_id = %s AND slack_channel_id = %s AND state = 'pending'
-            RETURNING id, org_id, investigation_id, slack_channel_id, slack_ts,
+            RETURNING id, org_id, investigation_id, step_run_id, slack_channel_id, slack_ts,
                       action, target, params, reason, state, created_at, decided_by, decided_at
             """,
             (org_id, slack_channel_id),

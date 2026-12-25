@@ -13,7 +13,7 @@ from slack_bolt.adapter.socket_mode import SocketModeHandler
 from slack_bolt.request import BoltRequest
 from slack_sdk import WebClient
 
-from . import kb, legacy_import, metering
+from . import kb, legacy_import, metering, workflow
 from .actor import actor_client_from_env
 from .eventlog import EventLog
 from .flow import Flow
@@ -48,6 +48,8 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
         database_url = database_url_from_env()
         migrate.apply_migrations(database_url)
         store = PostgresStore(database_url)
+    if not store.is_memory and os.environ.get("CINIPAL_DISABLE_DBOS", "") != "1":
+        workflow.init_dbos(store.database_url)
     if actor_client is None:
         actor_client = actor_client_from_env()
     event_log_path = os.environ.get("EVENT_LOG_PATH", "/data/events.jsonl")
