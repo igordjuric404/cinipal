@@ -1,9 +1,13 @@
 """Configuration, model routing, and diff guardrails."""
 from __future__ import annotations
 
+import json
+import logging
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
+
+LOG = logging.getLogger("local_orchestrator")
 
 CREDENTIAL_FILE_RE = re.compile(
     r"(^|/)(\.env(\..+)?|.*\.pem|.*\.key|.*\.p12|.*\.pfx|kek|id_rsa|id_ed25519)$",
@@ -53,6 +57,8 @@ class OrchestratorConfig:
     push_cadence: str = "epic"  # "epic" | "ticket" | "never"
     remote_name: str = "origin"
     main_branch: str = "main"
+    exclude_epics: tuple[str, ...] = ()
+    only_epics: tuple[str, ...] | None = None
     state_dir: Path | None = None
     worktree_dir: Path | None = None
     check_commands: list[list[str]] | None = None
@@ -74,6 +80,11 @@ class OrchestratorConfig:
             raise ValueError("review_timeout_s must be > 0")
         if self.push_cadence not in ("epic", "ticket", "never"):
             raise ValueError(f"Invalid push_cadence {self.push_cadence!r}; expected 'epic', 'ticket', or 'never'")
+        if self.only_epics is not None and not self.only_epics:
+            self.only_epics = None
+        if self.only_epics and set(self.only_epics) & set(self.exclude_epics):
+            overlap = sorted(set(self.only_epics) & set(self.exclude_epics))
+            raise ValueError(f"Epics in both --only-epic and --exclude-epic: {', '.join(overlap)}")
         if self.state_dir is None:
             self.state_dir = self.repo_root / ".local-orchestrator"
         else:
@@ -94,6 +105,33 @@ class OrchestratorConfig:
     @property
     def runs_dir(self) -> Path:
         return self.state_dir / "runs"
+
+
+def apply_epic_filter_file(config: OrchestratorConfig) -> bool:
+    """Re-read the optional epic filter file and apply it to config in place.
+
+    `.local-orchestrator/epic-filter.json` (JSON object with optional
+    `exclude_epics` and/or `only_epics` string lists) overrides the CLI flags
+    so the scope of a running orchestrator can be changed without stopping it.
+    An absent file leaves config unchanged; an empty object resets to no filter.
+    Returns True when a filter file was found and applied.
+    """
+    path = config.state_dir / "epic-filter.json"
+    if not path.exists():
+        return False
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        LOG.warning("Ignoring unreadable epic filter file %s: %s", path, exc)
+        return False
+    if not isinstance(data, dict):
+        LOG.warning("Ignoring epic filter file %s: expected a JSON object", path)
+        return False
+    exclude = data.get("exclude_epics") or []
+    only = data.get("only_epics") or None
+    config.exclude_epics = tuple(str(e) for e in exclude)
+    config.only_epics = tuple(str(e) for e in only) if only else None
+    return True
 
 
 def is_risky_core_ticket(ticket: dict) -> bool:

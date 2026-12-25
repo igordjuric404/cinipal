@@ -7,7 +7,7 @@ import logging
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .config import OrchestratorConfig
+from .config import OrchestratorConfig, apply_epic_filter_file
 from .integrator import (
     IntegrationLock,
     generate_handover_report,
@@ -202,6 +202,8 @@ class Orchestrator:
                     summary.stopped_reason = f"Plan validation errors: {'; '.join(plan_errors)}"
                     LOG.error(summary.stopped_reason)
                     break
+
+                apply_epic_filter_file(self.config)
 
                 can_dispatch_more = max_tickets is None or dispatched_total < max_tickets
                 if can_dispatch_more and len(active) < self.config.max_workers:

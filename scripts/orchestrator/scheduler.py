@@ -103,6 +103,13 @@ def select_batch(
             skipped[tid] = f"attempt cap reached ({rec.get('attempts')}/{config.max_attempts})"
             continue
 
+        if config.exclude_epics and t["epic"] in config.exclude_epics:
+            skipped[tid] = f"epic {t['epic']} excluded (--exclude-epic)"
+            continue
+        if config.only_epics and t["epic"] not in config.only_epics:
+            skipped[tid] = f"epic {t['epic']} not in --only-epic scope"
+            continue
+
         if t["epic"] in active_epics:
             skipped[tid] = f"epic {t['epic']} already has an active worker"
             continue

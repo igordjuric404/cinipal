@@ -23,6 +23,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 import local_orchestrator as cli  # noqa: E402
 from orchestrator.config import (  # noqa: E402
     OrchestratorConfig,
+    apply_epic_filter_file,
     is_big_or_risky_ticket,
     is_risky_core_ticket,
     select_model,
@@ -287,6 +288,75 @@ def test_scheduler_enforces_epic_and_directory_disjointness(tmp_path):
     assert selected_ids == ["M02-01", "M10-01"]
     assert "M02-02" in skipped and "epic" in skipped["M02-02"]
     assert "M04-01" in skipped and "connector/app/" in skipped["M04-01"]
+
+
+def _sched_tickets():
+    t1 = {"id": "M02-01", "epic": "M02", "priority": "P0", "size": "M", "depends_on": [], "_text": "connector/app/x.py"}
+    t2 = {"id": "M04-01", "epic": "M04", "priority": "P0", "size": "M", "depends_on": [], "_text": "kb/y.py"}
+    t3 = {"id": "M10-01", "epic": "M10", "priority": "P0", "size": "M", "depends_on": [], "_text": "kb/z.py"}
+    tickets = {t["id"]: t for t in (t1, t2, t3)}
+    return tickets, [t1, t2, t3]
+
+
+def test_scheduler_exclude_epic(tmp_path):
+    cfg = OrchestratorConfig(repo_root=tmp_path, max_workers=3, exclude_epics=("M04",))
+    state = StateStore(tmp_path / "state.json")
+    tickets, ready = _sched_tickets()
+    batch, skipped = select_batch(
+        tickets=tickets, ready_tickets=ready, state=state, active_ticket_ids=set(), config=cfg,
+    )
+    selected_ids = [t["id"] for t, _, _ in batch]
+    assert "M04-01" not in selected_ids
+    assert "M04-01" in skipped and "excluded" in skipped["M04-01"]
+    assert "M02-01" in selected_ids
+
+
+def test_scheduler_only_epic(tmp_path):
+    cfg = OrchestratorConfig(repo_root=tmp_path, max_workers=3, only_epics=("M10",))
+    state = StateStore(tmp_path / "state.json")
+    tickets, ready = _sched_tickets()
+    batch, skipped = select_batch(
+        tickets=tickets, ready_tickets=ready, state=state, active_ticket_ids=set(), config=cfg,
+    )
+    selected_ids = [t["id"] for t, _, _ in batch]
+    assert selected_ids == ["M10-01"]
+    assert "M02-01" in skipped and "only-epic" in skipped["M02-01"]
+
+
+def test_scheduler_epic_filter_conflict_rejected(tmp_path):
+    import pytest
+
+    with pytest.raises(ValueError, match="both"):
+        OrchestratorConfig(repo_root=tmp_path, only_epics=("M04",), exclude_epics=("M04",))
+
+
+def test_epic_filter_file_overrides_config(tmp_path):
+    cfg = OrchestratorConfig(repo_root=tmp_path, max_workers=3, exclude_epics=("M04",))
+    cfg.state_dir.mkdir(parents=True, exist_ok=True)
+    assert not apply_epic_filter_file(cfg)
+    assert cfg.exclude_epics == ("M04",)
+
+    (cfg.state_dir / "epic-filter.json").write_text('{"exclude_epics": ["M07"], "only_epics": null}', encoding="utf-8")
+    assert apply_epic_filter_file(cfg)
+    assert cfg.exclude_epics == ("M07",)
+    assert cfg.only_epics is None
+
+    (cfg.state_dir / "epic-filter.json").write_text('{"only_epics": ["M02", "M10"]}', encoding="utf-8")
+    assert apply_epic_filter_file(cfg)
+    assert cfg.only_epics == ("M02", "M10")
+    assert cfg.exclude_epics == ()
+
+    (cfg.state_dir / "epic-filter.json").write_text("not json", encoding="utf-8")
+    assert not apply_epic_filter_file(cfg)
+    assert cfg.only_epics == ("M02", "M10")
+
+
+def test_cli_parses_epic_filter_args():
+    parser = cli.build_parser()
+    args = parser.parse_args(["run", "--dry-run", "--exclude-epic", "M04,M07", "--exclude-epic", "M08", "--only-epic", "M10"])
+    cfg = cli._build_config(args)
+    assert cfg.exclude_epics == ("M04", "M07", "M08")
+    assert cfg.only_epics == ("M10",)
 
 
 def test_state_crash_recovery_and_weekly_acu_cap(tmp_path):
