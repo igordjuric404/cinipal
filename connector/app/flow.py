@@ -85,6 +85,9 @@ class Flow:
         # Set by main.py (judge.agent_failed): called with the channel id when the investigate
         # turn failed after all retries, so a judge incident ends at once.
         self.on_investigate_failed: Callable[[str], None] | None = None
+        # Set by main.py (judge.starter_for_channel): returns Slack user id if the channel
+        # was started by a Judge button press (D16: counted as human-triggered).
+        self.get_judge_starter: Callable[[str], str | None] | None = None
         self.restore()
         self.runbooks = Runbooks(self)  # feature B: the runbook draft after "Recovered"
 
@@ -104,14 +107,32 @@ class Flow:
             "investigation_id": row["investigation_id"],
         }
 
-    def ensure_investigation(self, cid: str, thread_ts: str = "", owner_id: str | None = None) -> str:
+    def ensure_investigation(
+        self,
+        cid: str,
+        thread_ts: str = "",
+        owner_id: str | None = None,
+        *,
+        trigger_class: str = "auto",
+        trigger_source: str = "alert",
+        starter_id: str | None = None,
+        parent_investigation_id: str | None = None,
+    ) -> str:
         key = (cid, thread_ts)
         with self.lock:
             existing = self.investigations.get(key)
         if existing:
             return existing
         inv = store_investigations.get_or_create_by_slack_thread(
-            self.store, self.org_id, cid, thread_ts, owner_id=owner_id
+            self.store,
+            self.org_id,
+            cid,
+            thread_ts,
+            owner_id=owner_id,
+            trigger_class=trigger_class,
+            trigger_source=trigger_source,
+            starter_id=starter_id,
+            parent_investigation_id=parent_investigation_id,
         )
         with self.lock:
             self.investigations[key] = inv["id"]
@@ -410,7 +431,42 @@ class Flow:
         return ""
 
     def run_incident(self, cid: str, name: str) -> None:
-        inv_id = self.ensure_investigation(cid, "")
+        judge_user = self.get_judge_starter(cid) if self.get_judge_starter else None
+        if judge_user:
+            actor = None
+            if self.actor_client is not None:
+                _, actor, _ = self.resolve_slack_actor(judge_user)
+                if actor is not None and (actor.is_bot or not actor.mapped):
+                    actor = None
+            trigger_source = "judge"
+            trigger_class = metering.classify_trigger(trigger_source, actor)
+            starter_id = metering.resolve_starter_id(
+                trigger_class, actor, fallback_starter_id=judge_user
+            )
+        else:
+            trigger_source = "alert"
+            trigger_class = metering.classify_trigger(trigger_source, None)
+            starter_id = None
+
+        inv_id = self.ensure_investigation(
+            cid,
+            "",
+            owner_id=starter_id,
+            trigger_class=trigger_class,
+            trigger_source=trigger_source,
+            starter_id=starter_id,
+        )
+        try:
+            metering.record_investigation_unit(
+                self.store,
+                self.org_id,
+                inv_id,
+                trigger_class=trigger_class,
+                trigger_source=trigger_source,
+                starter_id=starter_id,
+            )
+        except metering.DuplicateInvestigationUnitError:
+            pass
         volume_name = f"cinipal-agent-state-{cid}"
         store_investigations.assign_sandbox(self.store, self.org_id, inv_id, volume_name)
         store_ledger.append_ledger_entry(
@@ -528,10 +584,17 @@ class Flow:
                 if row_id:
                     store_sessions.set_agent_session_id(self.store, self.org_id, row_id, session_id)
             auth = "api_key" if key_source in ("ANTHROPIC_API_KEY", "apiKeyHelper") else "subscription"
-            self.events.add(cid, "agent_started", {
+            start_data = {
                 "session_id": session_id, "container": container,
                 "host": socket.gethostname(), "auth": auth, "api_key_source": key_source,
-            }, investigation_id=investigation_id)
+            }
+            if investigation_id:
+                inv_row = store_investigations.get_investigation(self.store, self.org_id, investigation_id)
+                if inv_row:
+                    start_data["trigger_class"] = inv_row["trigger_class"]
+                    start_data["trigger_source"] = inv_row["trigger_source"]
+                    start_data["starter_id"] = inv_row["starter_id"]
+            self.events.add(cid, "agent_started", start_data, investigation_id=investigation_id)
 
         def on_line(obj: dict, container: str) -> None:
             if obj.get("type") == "system" and obj.get("subtype") == "init" and obj.get("session_id"):
@@ -793,6 +856,7 @@ class Flow:
             return
         requester_id = user
         requester_label = f"<@{user}>" if user else "another user"
+        actor: ActorResult | None = None
         if self.actor_client is not None:
             if not user:
                 return
@@ -880,7 +944,60 @@ class Flow:
             return
         with self.lock:
             self.asked.add((cid, ts))
-        thread_inv_id = self.ensure_investigation(cid, thread_ts, owner_id=user)
+        trigger_source = "slack_dm" if event.get("channel_type") == "im" else "slack_mention"
+        trigger_class = metering.classify_trigger(trigger_source, actor)
+        starter_id = metering.resolve_starter_id(
+            trigger_class, actor, fallback_starter_id=requester_id or user or None
+        )
+
+        # Follow-up detection (M12-04): if an investigation already exists in this channel
+        # or on this thread, link to it as parent, write no new usage unit, and land
+        # all follow-up turn tokens on the parent investigation.
+        parent_inv_id = channel_inv_id
+        if parent_inv_id is None:
+            root_row = store_investigations.get_by_slack_thread(self.store, self.org_id, cid, "")
+            if root_row:
+                parent_inv_id = root_row["id"]
+        if parent_inv_id is None:
+            existing_thread = store_investigations.get_by_slack_thread(self.store, self.org_id, cid, thread_ts)
+            if existing_thread:
+                parent_inv_id = existing_thread.get("parent_investigation_id") or existing_thread["id"]
+
+        if parent_inv_id is not None:
+            thread_inv_id = self.ensure_investigation(
+                cid,
+                thread_ts,
+                owner_id=requester_id or user,
+                trigger_class=trigger_class,
+                trigger_source=trigger_source,
+                starter_id=starter_id,
+                parent_investigation_id=parent_inv_id,
+            )
+            metering_inv_id = parent_inv_id
+        else:
+            thread_inv_id = self.ensure_investigation(
+                cid,
+                thread_ts,
+                owner_id=requester_id or user,
+                trigger_class=trigger_class,
+                trigger_source=trigger_source,
+                starter_id=starter_id,
+                parent_investigation_id=None,
+            )
+            try:
+                metering.record_investigation_unit(
+                    self.store,
+                    self.org_id,
+                    thread_inv_id,
+                    trigger_class=trigger_class,
+                    trigger_source=trigger_source,
+                    starter_id=starter_id,
+                    parent_investigation_id=None,
+                )
+            except metering.DuplicateInvestigationUnitError:
+                pass
+            metering_inv_id = thread_inv_id
+
         store_ledger.append_ledger_entry(
             self.store,
             self.org_id,
@@ -889,10 +1006,16 @@ class Flow:
             {"role": "user", "user": user, "ts": ts, "thread_ts": thread_ts, "text": question},
         )
         # Logged after the reply: restore() reads it as "handled".
-        self.events.add(cid, "ask_received", {"ts": ts, "thread_ts": thread_ts, "user": user, "source": source,
-                                              "question": question, "reply_ts": reply_ts},
-                        investigation_id=thread_inv_id)
-        self.start(self.answer_question, cid, ts, reply_ts, question, user, time.time(), thread_inv_id)
+        ask_event_data = {
+            "ts": ts, "thread_ts": thread_ts, "user": user, "source": source,
+            "question": question, "reply_ts": reply_ts,
+            "trigger_class": trigger_class, "trigger_source": trigger_source,
+            "starter_id": starter_id,
+        }
+        if parent_inv_id is not None:
+            ask_event_data["parent_investigation_id"] = parent_inv_id
+        self.events.add(cid, "ask_received", ask_event_data, investigation_id=thread_inv_id)
+        self.start(self.answer_question, cid, ts, reply_ts, question, user, time.time(), metering_inv_id)
 
     def answer_question(
         self,

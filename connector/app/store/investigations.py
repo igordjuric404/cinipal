@@ -4,6 +4,37 @@ import uuid
 
 from .db import now_utc, str_uuid
 
+TRIGGER_CLASSES: tuple[str, ...] = ("human", "auto", "worker")
+TRIGGER_SOURCES: tuple[str, ...] = (
+    "slack_mention",
+    "slack_dm",
+    "web",
+    "api_user",
+    "alert",
+    "schedule",
+    "worker",
+    "judge",
+)
+
+_INV_COLS = (
+    "id, org_id, owner_id, status, slack_channel_id, thread_ts, "
+    "alert_record_id, trigger_class, trigger_source, starter_id, "
+    "parent_investigation_id, metered, created_at, updated_at, closed_at"
+)
+
+
+def _validate_classification(
+    trigger_class: str,
+    trigger_source: str,
+    starter_id: str | None,
+) -> None:
+    if trigger_class not in TRIGGER_CLASSES:
+        raise ValueError(f"invalid trigger_class: {trigger_class!r}")
+    if trigger_source not in TRIGGER_SOURCES:
+        raise ValueError(f"invalid trigger_source: {trigger_source!r}")
+    if trigger_class != "human" and starter_id is not None:
+        raise ValueError("starter_id is only allowed for human-triggered investigations")
+
 
 def _norm_investigation(row: dict) -> dict:
     return {
@@ -14,6 +45,11 @@ def _norm_investigation(row: dict) -> dict:
         "slack_channel_id": row["slack_channel_id"],
         "thread_ts": row["thread_ts"],
         "alert_record_id": row["alert_record_id"],
+        "trigger_class": row.get("trigger_class", "auto"),
+        "trigger_source": row.get("trigger_source", "alert"),
+        "starter_id": row.get("starter_id"),
+        "parent_investigation_id": str_uuid(row.get("parent_investigation_id")),
+        "metered": bool(row.get("metered", False)),
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
         "closed_at": row["closed_at"],
@@ -39,7 +75,13 @@ def create_investigation(
     slack_channel_id: str | None = None,
     thread_ts: str | None = None,
     alert_record_id: str | None = None,
+    trigger_class: str = "auto",
+    trigger_source: str = "alert",
+    starter_id: str | None = None,
+    parent_investigation_id: str | None = None,
+    metered: bool = False,
 ) -> dict:
+    _validate_classification(trigger_class, trigger_source, starter_id)
     inv_id = str(uuid.uuid4())
     if store.is_memory:
         now = now_utc()
@@ -64,6 +106,11 @@ def create_investigation(
                 "slack_channel_id": slack_channel_id,
                 "thread_ts": thread_ts,
                 "alert_record_id": alert_record_id,
+                "trigger_class": trigger_class,
+                "trigger_source": trigger_source,
+                "starter_id": starter_id,
+                "parent_investigation_id": parent_investigation_id,
+                "metered": bool(metered),
                 "created_at": now,
                 "updated_at": now,
                 "closed_at": None,
@@ -73,14 +120,17 @@ def create_investigation(
 
     with store.connection() as conn:
         row = conn.execute(
-            """
+            f"""
             INSERT INTO investigations
-                (id, org_id, owner_id, status, slack_channel_id, thread_ts, alert_record_id)
-            VALUES (%s, %s, %s, %s, %s, %s, %s)
-            RETURNING id, org_id, owner_id, status, slack_channel_id, thread_ts,
-                      alert_record_id, created_at, updated_at, closed_at
+                (id, org_id, owner_id, status, slack_channel_id, thread_ts, alert_record_id,
+                 trigger_class, trigger_source, starter_id, parent_investigation_id, metered)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            RETURNING {_INV_COLS}
             """,
-            (inv_id, org_id, owner_id, status, slack_channel_id, thread_ts, alert_record_id),
+            (
+                inv_id, org_id, owner_id, status, slack_channel_id, thread_ts, alert_record_id,
+                trigger_class, trigger_source, starter_id, parent_investigation_id, bool(metered),
+            ),
         ).fetchone()
     return _norm_investigation(row)
 
@@ -94,9 +144,8 @@ def get_investigation(store, org_id: str, investigation_id: str) -> dict | None:
             return dict(row)
     with store.connection() as conn:
         row = conn.execute(
-            """
-            SELECT id, org_id, owner_id, status, slack_channel_id, thread_ts,
-                   alert_record_id, created_at, updated_at, closed_at
+            f"""
+            SELECT {_INV_COLS}
             FROM investigations
             WHERE org_id = %s AND id = %s
             """,
@@ -118,9 +167,8 @@ def get_by_slack_thread(store, org_id: str, slack_channel_id: str, thread_ts: st
             return None
     with store.connection() as conn:
         row = conn.execute(
-            """
-            SELECT id, org_id, owner_id, status, slack_channel_id, thread_ts,
-                   alert_record_id, created_at, updated_at, closed_at
+            f"""
+            SELECT {_INV_COLS}
             FROM investigations
             WHERE org_id = %s AND slack_channel_id = %s AND thread_ts = %s
             """,
@@ -136,10 +184,16 @@ def get_or_create_by_slack_thread(
     thread_ts: str = "",
     *,
     owner_id: str | None = None,
+    trigger_class: str = "auto",
+    trigger_source: str = "alert",
+    starter_id: str | None = None,
+    parent_investigation_id: str | None = None,
+    metered: bool = False,
 ) -> dict:
     existing = get_by_slack_thread(store, org_id, slack_channel_id, thread_ts)
     if existing:
         return existing
+    _validate_classification(trigger_class, trigger_source, starter_id)
     if store.is_memory:
         return create_investigation(
             store,
@@ -147,20 +201,30 @@ def get_or_create_by_slack_thread(
             owner_id=owner_id,
             slack_channel_id=slack_channel_id,
             thread_ts=thread_ts,
+            trigger_class=trigger_class,
+            trigger_source=trigger_source,
+            starter_id=starter_id,
+            parent_investigation_id=parent_investigation_id,
+            metered=metered,
         )
     inv_id = str(uuid.uuid4())
     with store.connection() as conn:
         row = conn.execute(
-            """
-            INSERT INTO investigations (id, org_id, owner_id, status, slack_channel_id, thread_ts)
-            VALUES (%s, %s, %s, 'open', %s, %s)
+            f"""
+            INSERT INTO investigations (
+                id, org_id, owner_id, status, slack_channel_id, thread_ts,
+                trigger_class, trigger_source, starter_id, parent_investigation_id, metered
+            )
+            VALUES (%s, %s, %s, 'open', %s, %s, %s, %s, %s, %s, %s)
             ON CONFLICT (org_id, slack_channel_id, thread_ts)
             WHERE slack_channel_id IS NOT NULL AND thread_ts IS NOT NULL
             DO UPDATE SET updated_at = investigations.updated_at
-            RETURNING id, org_id, owner_id, status, slack_channel_id, thread_ts,
-                      alert_record_id, created_at, updated_at, closed_at
+            RETURNING {_INV_COLS}
             """,
-            (inv_id, org_id, owner_id, slack_channel_id, thread_ts),
+            (
+                inv_id, org_id, owner_id, slack_channel_id, thread_ts,
+                trigger_class, trigger_source, starter_id, parent_investigation_id, bool(metered),
+            ),
         ).fetchone()
     return _norm_investigation(row)
 
@@ -174,9 +238,8 @@ def get_by_alert(store, org_id: str, alert_record_id: str) -> dict | None:
             return None
     with store.connection() as conn:
         row = conn.execute(
-            """
-            SELECT id, org_id, owner_id, status, slack_channel_id, thread_ts,
-                   alert_record_id, created_at, updated_at, closed_at
+            f"""
+            SELECT {_INV_COLS}
             FROM investigations
             WHERE org_id = %s AND alert_record_id = %s
             """,
@@ -191,25 +254,46 @@ def get_or_create_by_alert(
     alert_record_id: str,
     *,
     owner_id: str | None = None,
+    trigger_class: str = "auto",
+    trigger_source: str = "alert",
+    starter_id: str | None = None,
+    parent_investigation_id: str | None = None,
+    metered: bool = False,
 ) -> dict:
     existing = get_by_alert(store, org_id, alert_record_id)
     if existing:
         return existing
+    _validate_classification(trigger_class, trigger_source, starter_id)
     if store.is_memory:
-        return create_investigation(store, org_id, owner_id=owner_id, alert_record_id=alert_record_id)
+        return create_investigation(
+            store,
+            org_id,
+            owner_id=owner_id,
+            alert_record_id=alert_record_id,
+            trigger_class=trigger_class,
+            trigger_source=trigger_source,
+            starter_id=starter_id,
+            parent_investigation_id=parent_investigation_id,
+            metered=metered,
+        )
     inv_id = str(uuid.uuid4())
     with store.connection() as conn:
         row = conn.execute(
-            """
-            INSERT INTO investigations (id, org_id, owner_id, status, alert_record_id)
-            VALUES (%s, %s, %s, 'open', %s)
+            f"""
+            INSERT INTO investigations (
+                id, org_id, owner_id, status, alert_record_id,
+                trigger_class, trigger_source, starter_id, parent_investigation_id, metered
+            )
+            VALUES (%s, %s, %s, 'open', %s, %s, %s, %s, %s, %s)
             ON CONFLICT (org_id, alert_record_id)
             WHERE alert_record_id IS NOT NULL
             DO UPDATE SET updated_at = investigations.updated_at
-            RETURNING id, org_id, owner_id, status, slack_channel_id, thread_ts,
-                      alert_record_id, created_at, updated_at, closed_at
+            RETURNING {_INV_COLS}
             """,
-            (inv_id, org_id, owner_id, alert_record_id),
+            (
+                inv_id, org_id, owner_id, alert_record_id,
+                trigger_class, trigger_source, starter_id, parent_investigation_id, bool(metered),
+            ),
         ).fetchone()
     return _norm_investigation(row)
 
@@ -220,6 +304,8 @@ def list_investigations(
     *,
     slack_channel_id: str | None = None,
     status: str | None = None,
+    trigger_class: str | None = None,
+    starter_id: str | None = None,
 ) -> list[dict]:
     if store.is_memory:
         with store.db.lock:
@@ -229,6 +315,8 @@ def list_investigations(
                 if r["org_id"] == org_id
                 and (slack_channel_id is None or r["slack_channel_id"] == slack_channel_id)
                 and (status is None or r["status"] == status)
+                and (trigger_class is None or r["trigger_class"] == trigger_class)
+                and (starter_id is None or r["starter_id"] == starter_id)
             ]
             rows.sort(key=lambda r: r["created_at"], reverse=True)
             return rows
@@ -241,9 +329,14 @@ def list_investigations(
     if status is not None:
         clauses.append("status = %s")
         params.append(status)
+    if trigger_class is not None:
+        clauses.append("trigger_class = %s")
+        params.append(trigger_class)
+    if starter_id is not None:
+        clauses.append("starter_id = %s")
+        params.append(starter_id)
     sql = (
-        "SELECT id, org_id, owner_id, status, slack_channel_id, thread_ts, "
-        "alert_record_id, created_at, updated_at, closed_at "
+        f"SELECT {_INV_COLS} "
         f"FROM investigations WHERE {' AND '.join(clauses)} ORDER BY created_at DESC"
     )
     with store.connection() as conn:
@@ -262,18 +355,37 @@ def update_investigation(
     owner_id=_UNSET,
     status=_UNSET,
     closed_at=_UNSET,
+    trigger_class=_UNSET,
+    trigger_source=_UNSET,
+    starter_id=_UNSET,
+    parent_investigation_id=_UNSET,
+    metered=_UNSET,
 ) -> dict | None:
     if store.is_memory:
         with store.db.lock:
             row = store.db.investigations.get(investigation_id)
             if not row or row["org_id"] != org_id:
                 return None
+            next_class = row["trigger_class"] if trigger_class is _UNSET else trigger_class
+            next_source = row["trigger_source"] if trigger_source is _UNSET else trigger_source
+            next_starter = row["starter_id"] if starter_id is _UNSET else starter_id
+            _validate_classification(next_class, next_source, next_starter)
             if owner_id is not _UNSET:
                 row["owner_id"] = owner_id
             if status is not _UNSET:
                 row["status"] = status
             if closed_at is not _UNSET:
                 row["closed_at"] = closed_at
+            if trigger_class is not _UNSET:
+                row["trigger_class"] = trigger_class
+            if trigger_source is not _UNSET:
+                row["trigger_source"] = trigger_source
+            if starter_id is not _UNSET:
+                row["starter_id"] = starter_id
+            if parent_investigation_id is not _UNSET:
+                row["parent_investigation_id"] = parent_investigation_id
+            if metered is not _UNSET:
+                row["metered"] = bool(metered)
             row["updated_at"] = now_utc()
             return dict(row)
 
@@ -288,12 +400,29 @@ def update_investigation(
     if closed_at is not _UNSET:
         sets.append("closed_at = %s")
         params.append(closed_at)
+    if trigger_class is not _UNSET:
+        if trigger_class not in TRIGGER_CLASSES:
+            raise ValueError(f"invalid trigger_class: {trigger_class!r}")
+        sets.append("trigger_class = %s")
+        params.append(trigger_class)
+    if trigger_source is not _UNSET:
+        if trigger_source not in TRIGGER_SOURCES:
+            raise ValueError(f"invalid trigger_source: {trigger_source!r}")
+        sets.append("trigger_source = %s")
+        params.append(trigger_source)
+    if starter_id is not _UNSET:
+        sets.append("starter_id = %s")
+        params.append(starter_id)
+    if parent_investigation_id is not _UNSET:
+        sets.append("parent_investigation_id = %s")
+        params.append(parent_investigation_id)
+    if metered is not _UNSET:
+        sets.append("metered = %s")
+        params.append(bool(metered))
     params.extend([org_id, investigation_id])
     sql = (
         f"UPDATE investigations SET {', '.join(sets)} "
-        "WHERE org_id = %s AND id = %s "
-        "RETURNING id, org_id, owner_id, status, slack_channel_id, thread_ts, "
-        "alert_record_id, created_at, updated_at, closed_at"
+        f"WHERE org_id = %s AND id = %s RETURNING {_INV_COLS}"
     )
     with store.connection() as conn:
         row = conn.execute(sql, params).fetchone()
@@ -350,6 +479,8 @@ def get_sandbox(store, org_id: str, investigation_id: str) -> dict | None:
 
 
 __all__ = [
+    "TRIGGER_CLASSES",
+    "TRIGGER_SOURCES",
     "assign_sandbox",
     "create_investigation",
     "get_by_alert",
