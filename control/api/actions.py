@@ -1,14 +1,16 @@
-"""Admin-only Action History read routes (M12-01, REQ-WF-094).
+"""Admin-only Action History, Activity tab, and CSV export routes (M12-01, M12-13).
 
-Returns each proposal_id with its derived status and linked audit events.
-Mounted under `/api/v1/actions/history` and `/admin/actions/history`.
+Covers REQ-WF-094 (Action History), REQ-WEB-020, REQ-WF-093 (Activity tab & CSV),
+and REQ-GEN-005 (exportable audit log with approver identity and outcome).
 """
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Query, Request
+from fastapi.responses import Response
 
 from api.errors import ApiError, ErrorCode
 from app.store import action_history as store_action_history
 
+from .. import activity as activity_mod
 from ..authz import require
 from ..store import User
 
@@ -47,6 +49,127 @@ def _get_history(
     return entry
 
 
+def _list_activity(
+    request: Request,
+    status: str | None = None,
+    requester: str | None = None,
+    requested_by: str | None = None,
+    action: str | None = None,
+    integration: str | None = None,
+    connection: str | None = None,
+    start: str | None = None,
+    end: str | None = None,
+    days: int | None = None,
+    user: User = Depends(require("actions.policy")),
+) -> dict:
+    now = request.app.state.sessions.clock()
+    effective_requester = requester if requester is not None else requested_by
+    effective_integration = integration if integration is not None else connection
+    try:
+        activity_mod.normalize_status_filter(status)
+        activity_mod.resolve_date_range(start, end, days=days, now=now)
+    except ValueError as exc:
+        raise ApiError(ErrorCode.invalid_argument, str(exc)) from exc
+
+    org_id = request.app.state.org_id
+    audit_store = getattr(request.app.state, "audit_store", None)
+    if user.org_id != org_id or audit_store is None:
+        return {"items": [], "total": 0, "next_cursor": None}
+
+    try:
+        items = activity_mod.query_activity(
+            audit_store,
+            org_id,
+            status=status,
+            requester=effective_requester,
+            action=action,
+            integration=effective_integration,
+            start=start,
+            end=end,
+            days=days,
+            now=now,
+        )
+    except ValueError as exc:
+        raise ApiError(ErrorCode.invalid_argument, str(exc)) from exc
+    return {"items": items, "total": len(items), "next_cursor": None}
+
+
+def _export_activity_csv(
+    request: Request,
+    status: str | None = None,
+    requester: str | None = None,
+    requested_by: str | None = None,
+    action: str | None = None,
+    integration: str | None = None,
+    connection: str | None = None,
+    start: str | None = None,
+    end: str | None = None,
+    days: int | None = None,
+    source: str = Query(default="actions"),
+    user: User = Depends(require("actions.policy")),
+) -> Response:
+    source_norm = (source or "actions").strip().lower()
+    if source_norm not in ("actions", "audit"):
+        raise ApiError(ErrorCode.invalid_argument, "source must be 'actions' or 'audit'.")
+
+    now = request.app.state.sessions.clock()
+    effective_requester = requester if requester is not None else requested_by
+    effective_integration = integration if integration is not None else connection
+    try:
+        activity_mod.normalize_status_filter(status)
+        activity_mod.resolve_date_range(start, end, days=days, now=now)
+    except ValueError as exc:
+        raise ApiError(ErrorCode.invalid_argument, str(exc)) from exc
+
+    org_id = request.app.state.org_id
+    audit_store = getattr(request.app.state, "audit_store", None)
+    if user.org_id != org_id or audit_store is None:
+        rows: list[dict] = []
+    else:
+        try:
+            if source_norm == "audit":
+                rows = activity_mod.query_audit_rows(
+                    audit_store,
+                    org_id,
+                    status=status,
+                    requester=effective_requester,
+                    action=action,
+                    integration=effective_integration,
+                    start=start,
+                    end=end,
+                    days=days,
+                    now=now,
+                )
+            else:
+                rows = activity_mod.query_activity(
+                    audit_store,
+                    org_id,
+                    status=status,
+                    requester=effective_requester,
+                    action=action,
+                    integration=effective_integration,
+                    start=start,
+                    end=end,
+                    days=days,
+                    now=now,
+                )
+        except ValueError as exc:
+            raise ApiError(ErrorCode.invalid_argument, str(exc)) from exc
+
+    if source_norm == "audit":
+        csv_body = activity_mod.build_audit_csv(rows)
+        filename = "audit-log.csv"
+    else:
+        csv_body = activity_mod.build_activity_csv(rows)
+        filename = "activity.csv"
+
+    return Response(
+        content=csv_body.encode("utf-8"),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
 @router.get("/api/v1/actions/history")
 def list_actions_history(
     request: Request,
@@ -81,3 +204,11 @@ def get_admin_action_history(
     user: User = Depends(require("actions.policy")),
 ) -> dict:
     return _get_history(proposal_id, request, user=user)
+
+
+router.add_api_route("/api/v1/actions/activity", _list_activity, methods=["GET"])
+router.add_api_route("/api/v1/activity", _list_activity, methods=["GET"])
+router.add_api_route("/admin/activity", _list_activity, methods=["GET"])
+router.add_api_route("/api/v1/activity.csv", _export_activity_csv, methods=["GET"])
+router.add_api_route("/api/v1/actions/activity.csv", _export_activity_csv, methods=["GET"])
+router.add_api_route("/admin/activity.csv", _export_activity_csv, methods=["GET"])
