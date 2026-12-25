@@ -71,7 +71,7 @@ test:
 
 # Rebuild the generated board in docs/plan/TRACKER.md from the ticket files, then check the plan.
 plan:
-	$(DC) run --rm --build -v "$(CURDIR)/docs/plan:/repo/docs/plan" unit python scripts/plan.py --write
+	PLAN_DIR="$(CURDIR)/docs/plan" $(DC) -f docker-compose.yml -f tests/compose.plan.yml run --rm --build unit python scripts/plan.py --write
 
 lint:
 	$(DC) run --rm --build unit ruff check --no-cache .

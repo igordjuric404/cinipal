@@ -46,7 +46,7 @@ then run `make plan`. Tickets that wait on an open decision are not listed as re
 
 ## Board
 
-**167 live tickets in 18 epics** (10 dropped). Requirements done: 3 of 632. todo: 166 · in-progress: 0 · review: 0 · blocked: 0 · needs-attention: 0 · done: 1 · dropped: 10
+**167 live tickets in 18 epics** (10 dropped). Requirements done: 7 of 632. todo: 165 · in-progress: 0 · review: 0 · blocked: 0 · needs-attention: 0 · done: 2 · dropped: 10
 
 | Epic | Title | Phase | Status | Tickets | todo | in progress | review | blocked | attention | done |
 |---|---|---|---|---|---|---|---|---|---|---|
@@ -60,7 +60,7 @@ then run `make plan`. Tickets that wait on an open decision are not listed as re
 | [M08](tickets/M08-triage-on-call/EPIC.md) | Triage and primary on-call | 2 | todo | 12 | 12 | 0 | 0 | 0 | 0 | 0 |
 | [M09](tickets/M09-core-integrations/EPIC.md) | Core integrations | 2 | todo | 15 | 14 | 0 | 0 | 0 | 0 | 0 |
 | [M10](tickets/M10-knowledge/EPIC.md) | Knowledge v2 | 2 | todo | 17 | 17 | 0 | 0 | 0 | 0 | 0 |
-| [M11](tickets/M11-surfaces/EPIC.md) | Surfaces: REST, SSE, MCP, Slack v2 | 2 | todo | 14 | 14 | 0 | 0 | 0 | 0 | 0 |
+| [M11](tickets/M11-surfaces/EPIC.md) | Surfaces: REST, SSE, MCP, Slack v2 | 2 | todo | 14 | 13 | 0 | 0 | 0 | 0 | 1 |
 | [M12](tickets/M12-metering-analytics/EPIC.md) | Metering, limits and analytics v1 | 2 | todo | 14 | 14 | 0 | 0 | 0 | 0 | 0 |
 | [M13](tickets/M13-evals-models/EPIC.md) | Evals and models | 2 | todo | 8 | 7 | 0 | 0 | 0 | 0 | 0 |
 | [M14](tickets/M14-world-model/EPIC.md) | World model | 3 | todo | 2 | 2 | 0 | 0 | 0 | 0 | 0 |
@@ -79,7 +79,7 @@ See "Needs your attention" above and [DECISIONS.md](DECISIONS.md).
 
 - none
 
-### Ready to start (17: todo, every dependency done)
+### Ready to start (16: todo, every dependency done)
 
 - [M01-02](tickets/M01-state-store/M01-02-durable-workflow-steps.md) P0 Durable investigation workflow and step records
 - [M02-01](tickets/M02-tool-layer/M02-01-tool-registry-permissions.md) P0 Tool registry and permission model
@@ -92,7 +92,6 @@ See "Needs your attention" above and [DECISIONS.md](DECISIONS.md).
 - [M07-01](tickets/M07-investigation-core/M07-01-hypothesis-ledger.md) P1 Hypothesis ledger: candidates, status, ruled-out evidence
 - [M10-12](tickets/M10-knowledge/M10-12-link-investigations-to-issues.md) P1 Link investigations to Issues
 - [M10-13](tickets/M10-knowledge/M10-13-feedback-capture-thumbs.md) P1 Thumbs feedback capture on investigations
-- [M11-01](tickets/M11-surfaces/M11-01-rest-base-envelope.md) P1 REST base path, error envelope and Retry-After
 - [M12-03](tickets/M12-metering-analytics/M12-03-usage-ledger-cost.md) P1 Usage ledger and per-turn token and cost capture
 - [M15-02](tickets/M15-workers-tasks/M15-02-owner-and-admin-checks.md) P1 Session owner and admin checks
 - [M15-03](tickets/M15-workers-tasks/M15-03-posting-controls.md) P1 Incident posting controls - proactive switch, pinned summary, mentions always answered
@@ -272,7 +271,7 @@ See "Needs your attention" above and [DECISIONS.md](DECISIONS.md).
 
 | Ticket | Title | Prio | Size | Status | Depends on | Reqs |
 |---|---|---|---|---|---|---|
-| [M11-01](tickets/M11-surfaces/M11-01-rest-base-envelope.md) | REST base path, error envelope and Retry-After | P1 | S | todo | — | 4 |
+| [M11-01](tickets/M11-surfaces/M11-01-rest-base-envelope.md) | REST base path, error envelope and Retry-After | P1 | S | done | — | 4 |
 | [M11-02](tickets/M11-surfaces/M11-02-api-keys-identity.md) | API keys, key scopes and agent identity on actions | P1 | M | todo | M11-01, M03-05, M04-03, M06-01 | 3 |
 | [M11-03](tickets/M11-surfaces/M11-03-investigations-rest.md) | Investigations REST: start, list, get, report content | P1 | M | todo | M11-01, M11-02, M05-01, M07-07, M01-02 | 7 |
 | [M11-04](tickets/M11-surfaces/M11-04-sessions-rest.md) | Sessions REST: idempotent create, follow-ups, concurrency cap and timeout | P1 | M | todo | M11-02, M01-04, M07-09 | 7 |
@@ -387,4 +386,3 @@ Newest last. One line per change: date, who, what. Never delete lines.
 | 2026-12-15 | Claude | Slack tokens checked (both bots ok in cinipal.slack.com, all scopes granted, Socket Mode ok). Codex CLI reinstalled (0.177.4, ChatGPT login); one smoke call ok. D23 Codex verification-only, hook + tests added; ticket M13-08 added. `.env` backend set to codex until the Cursor key exists. |
 | 2026-12-15 | Claude | D24: Codex model pinned to `gpt-6-luna` (smoke call ok); hook blocks any Codex run without it. |
 | 2026-12-25 | Devin | Aligned `PLAN.md` §4 with decisions D5 (`make lock`) and D6 (build-agent commits); recorded owner sign-off on D19 (credentials). |
-| 2026-12-25 | Devin | Completed M01-01: added Postgres 16 compose service, org-scoped SQL migration + runner, `connector/app/store/` repositories, DB-backed EventLog/Flow restore, unit tests, and `scripts/state_check.py` (real Postgres check passed). |

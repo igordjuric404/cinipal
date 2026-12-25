@@ -3,7 +3,7 @@ id: M11-01
 title: REST base path, error envelope and Retry-After
 epic: M11
 priority: P1
-status: todo
+status: done
 size: S
 depends_on: []
 reqs: [REQ-API-001, REQ-API-002, REQ-API-003, REQ-KNW-084]
@@ -27,13 +27,13 @@ Put every public REST route under one versioned base path and one error shape, w
 - Keep the connector's :8070 routes as they are. Do not move or rename `/healthz` or `/events` in this ticket.
 
 ## Acceptance criteria
-- [ ] Every route under `/api/v1` answers with the prefix. The event-log route is served under `/api/v0/` and its response is marked beta.
-- [ ] An unknown path under `/api/v1` returns 404 with `error.code` = `not_found` and the envelope body (no `detail` key).
-- [ ] Every error body matches `{"error": {"code": <one of the 11 codes>, "message": <string>}}`, plus `retry_after` only when set.
-- [ ] A response whose body has `retry_after` has a `Retry-After` header with the same integer value. A response without `retry_after` has no `Retry-After` header.
-- [ ] A 401 response carries `WWW-Authenticate: Bearer`. A 405 response carries an `Allow` header.
-- [ ] The unit test asserts that the code enum has exactly 11 members, matching REQ-API-002.
-- [ ] The connector's `GET :8070/healthz` and `GET :8070/events?channel=` return the same bodies as before this ticket (locked e2e still passes).
+- [x] Every route under `/api/v1` answers with the prefix. The event-log route is served under `/api/v0/` and its response is marked beta.
+- [x] An unknown path under `/api/v1` returns 404 with `error.code` = `not_found` and the envelope body (no `detail` key).
+- [x] Every error body matches `{"error": {"code": <one of the 11 codes>, "message": <string>}}`, plus `retry_after` only when set.
+- [x] A response whose body has `retry_after` has a `Retry-After` header with the same integer value. A response without `retry_after` has no `Retry-After` header.
+- [x] A 401 response carries `WWW-Authenticate: Bearer`. A 405 response carries an `Allow` header.
+- [x] The unit test asserts that the code enum has exactly 11 members, matching REQ-API-002.
+- [x] The connector's `GET :8070/healthz` and `GET :8070/events?channel=` return the same bodies as before this ticket (locked e2e still passes).
 
 ## Tests
 - Unit (`tests/test_api_envelope.py`, FastAPI TestClient, no network): each status-to-code mapping, `Retry-After` present and absent, 401 and 405 headers, unknown route, unhandled exception returns `internal` with no traceback text.

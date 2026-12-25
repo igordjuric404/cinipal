@@ -9,6 +9,14 @@ Section B (git and branches) and item 20 (nightly CI) were left out on request.
 
 ---
 
+## 2026-12-25: `make plan` can write the board again
+
+- `docker compose run -v` no longer overrides the read-only `docs/plan` mount from `tests/compose.yml`, so
+  `make plan` failed with "Read-only file system". New `tests/compose.plan.yml` re-mounts it writable through
+  `PLAN_DIR`; the `plan` target uses it. `make test` still mounts every folder read-only.
+
+---
+
 ## 2026-12-25: CI skips irrelevant changes
 
 - `.github/workflows/ci.yml`: a push that changes only files no CI step reads (root `*.md`, the `agent/`, `demo/`

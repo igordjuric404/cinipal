@@ -1,0 +1,6 @@
+# `make plan` writes TRACKER.md: the plan generator needs docs/plan read-write,
+# while the test profile mounts it read-only. PLAN_DIR is set by the Makefile.
+services:
+  unit:
+    volumes:
+      - ${PLAN_DIR}:/repo/docs/plan

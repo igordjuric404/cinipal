@@ -14,6 +14,7 @@ services:
     volumes:
       - ../pyproject.toml:/repo/pyproject.toml:ro
       - ../tests:/repo/tests:ro
+      - ../api:/repo/api:ro
       - ../connector:/repo/connector:ro
       - ../db:/repo/db:ro
       - ../demo:/repo/demo:ro
