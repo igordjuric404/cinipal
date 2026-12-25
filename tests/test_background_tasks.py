@@ -232,9 +232,16 @@ def test_fix_that_may_have_been_sent_is_not_sent_again(parked, db, tmp_path):
 
 
 def test_fix_with_a_recorded_success_goes_on_to_verify(parked, db, tmp_path):
+    real_add = parked.log.add
+
+    def fail_on_executed(ch, kind, data, **kw):
+        if kind == "fix_executed":
+            raise WorkerDied
+        return real_add(ch, kind, data, **kw)
+
     with patch.object(Flow, "_fix_logged", side_effect=AssertionError("not reached")), \
-            patch.object(parked.log, "add", side_effect=[None, WorkerDied]), pytest.raises(WorkerDied):
-        parked.approve()  # the first event is fix_approved, the second fix_executed
+            patch.object(parked.log, "add", side_effect=fail_on_executed), pytest.raises(WorkerDied):
+        parked.approve()  # worker dies right when logging fix_executed after recording success
 
     second = Connector(db, tmp_path, "w2")
     second.resume()

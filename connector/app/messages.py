@@ -553,15 +553,15 @@ def fix_proposal_message(
     # The agent's action (when not on the list), target and reason are escaped.
     action = _esc(plan["action"])
     target = _esc(plan["service"] or fix.get("target") or "?")
-    lines = [":wrench: *Proposed fix*", f"*Action*: `{action}`"]
+    lines = [":wrench: *Proposed fix* (suggestion)", f"*Action*: `{action}`"]
     if plan["params"]:
         lines.append(f"*Parameter*: {_param_text(plan)}")
     lines += [f"*Target*: `{target}`", f"*Why*: {_esc(fix.get('reason', ''))}"]
     if target_warning:
         lines.append(f":warning: *Target mismatch*: {_esc(target_warning)}")
     if not plan["runnable"]:
-        lines.append(f"_{_esc(plan['why_not'])} This needs a person: I will not run anything. "
-                     f"A person must decide what to do._")
+        lines.append(f"_{_esc(plan['why_not'])} This is a suggestion only and needs a person: "
+                     f"I will not run anything. A person must decide what to do._")
         return f"Proposed fix: {action} (needs a person)", [_section("cinipal_fix_proposal", "\n".join(lines))]
     lines.append("*Runs as*: the person who clicks Approve. Nothing runs before that.")
     blocks = [_section("cinipal_fix_proposal_text", "\n".join(lines)), DIVIDER]
