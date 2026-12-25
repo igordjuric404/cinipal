@@ -13,6 +13,8 @@ from slack_bolt.adapter.socket_mode import SocketModeHandler
 from slack_bolt.request import BoltRequest
 from slack_sdk import WebClient
 
+from tools.registry import registry_for_store, seed_demo_tools
+
 from . import kb, legacy_import, metering
 from .actor import actor_client_from_env
 from .eventlog import EventLog
@@ -21,6 +23,7 @@ from .judge import START_ACTION, JudgeButton
 from .messages import redact
 from .sandbox import SandboxManager
 from .store import DEFAULT_ORG_ID, PostgresStore, database_url_from_env, migrate
+from .store import feedback as store_feedback
 from .store import investigations as store_investigations
 
 
@@ -61,9 +64,11 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
         print(f"legacy import failed: {redact(e)}", flush=True)
     events = EventLog(event_log_path, store=store, org_id=org_id)
     sandbox = SandboxManager(events=events, store=store, org_id=org_id)
+    tool_registry = registry_for_store(store)
+    seed_demo_tools(tool_registry, org_id)
     flow = Flow(
         app.client, auth["user_id"], auth.get("bot_id", ""), events,
-        store=store, org_id=org_id, actor_client=actor_client,
+        store=store, org_id=org_id, actor_client=actor_client, tool_registry=tool_registry,
     )
     # Feature D2: the judge button in #incidents (connector/app/judge.py).
     # At every end of a judge incident, the fix buttons of its channel stop working; a failed
@@ -139,6 +144,21 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
     @app.view("runbook_edit_modal")
     def on_runbook_submit(ack, body, view):
         flow.runbooks.on_submit(ack, body, view)
+
+    # M10-13: thumbs up / thumbs down feedback on investigation reports and chat answers.
+    @app.action("feedback_up")
+    def on_feedback_up(ack, body):
+        ack()
+        flow.start(flow.feedback.on_click, body, "up")
+
+    @app.action("feedback_down")
+    def on_feedback_down(ack, body):
+        ack()
+        flow.start(flow.feedback.on_click, body, "down")
+
+    @app.view("feedback_modal")
+    def on_feedback_submit(ack, body, view):
+        flow.feedback.on_submit(ack, body, view)
 
     # M10-12: a new issue is created, and a link removed, only by a person's click.
     @app.action("issue_approve")
@@ -250,6 +270,30 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
             raise HTTPException(status_code=404, detail="run not found")
         return summary
 
+    @api.get("/investigations/{investigation_id}/feedback")
+    def get_investigation_feedback(
+        investigation_id: str,
+        include_history: bool = False,
+        include_lineage: bool = False,
+    ):
+        if include_lineage:
+            rows = store_feedback.list_feedback_for_lineage(
+                store, org_id, investigation_id, include_history=include_history
+            )
+            lineage = store_feedback.get_investigation_lineage(store, org_id, investigation_id)
+            return {
+                "investigation_id": investigation_id,
+                "lineage": lineage,
+                "feedback": rows,
+            }
+        rows = store_feedback.list_feedback(
+            store, org_id, investigation_id, include_history=include_history
+        )
+        return {
+            "investigation_id": investigation_id,
+            "feedback": rows,
+        }
+
     @api.post("/test/slack-action")
     def test_slack_action(request: Request, payload: dict = Body(...)):
         if os.environ.get("E2E_TEST_HOOKS", "0") != "1":
@@ -283,7 +327,8 @@ def main() -> None:
     print(f"connector: applied {len(applied)} migrations: {applied}", flush=True)
     store = PostgresStore(database_url)
     try:
-        print(kb.seed(), flush=True)  # feature B: copy missing kb/ seed files into the cinipal-kb volume
+        # Feature B: copy missing kb/ seed files into the cinipal-kb volume and import the volume once.
+        print(kb.seed(store=store, org_id=DEFAULT_ORG_ID), flush=True)
     except Exception as e:
         print(f"KB seed failed: {type(e).__name__}: {e}", flush=True)
     handler, api, judge = build(auth, store=store)

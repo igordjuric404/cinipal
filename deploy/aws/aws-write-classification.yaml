@@ -1,0 +1,26 @@
+# AWS write vs destructive operation classification (M09-13).
+# Unknown operations always fall back to `aws.destructive` (default: blocked).
+aws.write:
+  prefixes:
+    - Create
+    - Update
+    - Put
+    - Modify
+    - Attach
+    - Reboot
+    - Start
+    - Stop
+    - Tag
+    - Scale
+
+aws.destructive:
+  prefixes:
+    - Delete
+    - Terminate
+    - Remove
+    - Deregister
+    - Detach
+    - Purge
+    - Destroy
+    - Drop
+    - Revoke
