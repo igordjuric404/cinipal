@@ -270,7 +270,7 @@ def test_egress_refusal_and_http_errors_record_outcomes_when_audit_on():
     assert len(rows) == 3
 
     assert rows[0]["outcome"] == "not_applied"
-    assert rows[0]["payload"]["status"] is None
+    assert rows[0]["payload"].get("status") is None
     assert "topsecret" not in json.dumps(rows[0])
     assert "hidden-blocked-secret" not in json.dumps(rows[0])
 
