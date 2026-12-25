@@ -9,6 +9,14 @@ Section B (git and branches) and item 20 (nightly CI) were left out on request.
 
 ---
 
+## 2026-12-25: make targets run the demo profile (M02-06)
+
+- The `Makefile` exports `CINIPAL_DEMO_PROFILE=1` unless it is already set, and `deploy/setup-vm.sh` sets it, so
+  the demo connections get write access (D22). A plain `docker compose up` leaves them read-only on a fresh
+  database. New live check: `scripts/gate_check.py`.
+
+---
+
 ## 2026-12-25: `make plan` can write the board again
 
 - `docker compose run -v` no longer overrides the read-only `docs/plan` mount from `tests/compose.yml`, so

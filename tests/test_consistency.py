@@ -64,6 +64,15 @@ def test_registry_write_set_equals_fix_actions_keys():
     assert sorted(row.name for row in writes) == sorted(M.FIX_ACTIONS)
 
 
+def test_every_fix_action_is_a_write_tool_that_needs_approval():
+    registry = InMemoryToolRegistry()
+    seed_builtin_tools(registry)
+    tools = {row.name: row for row in registry.list_tools(DEFAULT_ORG_ID)}
+    for action in M.FIX_ACTIONS:
+        assert tools[action].kind is ToolKind.WRITE, action
+        assert tools[action].permission is ToolPermission.NEEDS_APPROVAL, action
+
+
 def test_registry_read_tools_equal_the_agent_allowlist():
     script = (ROOT / "agent" / "bin" / "cinipal-agent").read_text()
     lines = re.findall(r"--allowedTools (.+)", script)

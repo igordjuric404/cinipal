@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Mapping
 
 from tools.registry import AGENT_READ_TOOLS, DEMO_CONNECTION_IDS
 
@@ -10,6 +11,12 @@ from .store import ConnectionConflictError, ConnectionRecord, ConnectionStoreBas
 
 DEFAULT_ORDERS_SYNC_URL = "http://orders-sync:8080"
 AGENT_PLUGIN_ID = "agent"
+
+
+def demo_writes_enabled(env: Mapping[str, str] | None = None) -> bool:
+    """Demo writes are on only for the demo profile or the e2e test hooks (D22)."""
+    env = os.environ if env is None else env
+    return env.get("CINIPAL_DEMO_PROFILE") == "1" or env.get("E2E_TEST_HOOKS") == "1"
 
 
 def _ensure_connection(store: ConnectionStoreBase, org_id: str, connection_id: str, name: str,
@@ -33,16 +40,24 @@ def ensure_demo_connections(
     org_id: str,
     base_url: str | None = None,
 ) -> list[ConnectionRecord]:
-    """Create the fixed-id demo connection rows once, without changing existing rows.
+    """Create the fixed-id demo connection rows once.
 
-    M02-06 owns the write-enabled flag and destination seeding. This minimal seed exists
-    because M02-03 adds the foreign key that demo tool registration needs on a fresh database.
+    Existing rows are left as they are, except that demo mode (D22) grants them write access.
     """
     url = (base_url or os.environ.get("ORDERS_SYNC_URL") or DEFAULT_ORDERS_SYNC_URL).rstrip("/")
-    return [
+    rows = [
         _ensure_connection(store, org_id, connection_id, service, "orders-sync",
                            {"base_url": url, "timeout_s": 5})
         for service, connection_id in sorted(DEMO_CONNECTION_IDS.items())
+    ]
+    if not demo_writes_enabled():
+        return rows
+    return [
+        row if row.write_enabled else store.update_connection(
+            row.id, org_id, name=row.name, plugin=row.plugin, environments=row.environments,
+            config=row.config, status=row.status, write_enabled=True,
+        )
+        for row in rows
     ]
 
 
