@@ -21,6 +21,7 @@ from typing import Any, Callable
 from slack_sdk import WebClient
 
 from connectors.demo import ensure_builtin_connections_for_store
+from tools.executor import ActionExecutor, ActionNotSentError
 from tools.registry import (
     ToolBlockedError,
     ToolPermission,
@@ -29,17 +30,17 @@ from tools.registry import (
     seed_builtin_tools,
 )
 
-from . import agent, audit, budget, caps, causal, kb, limits, metering
+from . import agent, audit, budget, calls, caps, causal, kb, limits, metering
 from . import messages as M
 from .actor import ActorResult
-from .agent import TIMEOUT, run_turn
+from .agent import run_turn
 from .eventlog import EventLog
 from .feedback import FeedbackHandler
 from .issues import Issues
 from .outbound import OutboundClient
 from .policy import policy_store_for_store, seed_default_policies
 from .runbook import Runbooks
-from .store import DEFAULT_ORG_ID, InvalidSessionTransitionError
+from .store import DEFAULT_ORG_ID, InvalidSessionTransitionError, StaleWorkerError
 from .store import action_history as store_action_history
 from .store import channel_settings as store_channel_settings
 from .store import events as store_events
@@ -51,6 +52,7 @@ from .store import limits as store_limits
 from .store import proposals as store_proposals
 from .store import sessions as store_sessions
 from .store import tasks as store_tasks
+from .store import workflows as store_workflows
 from .tasks import TaskManager
 from .workflow import WorkflowRuntime, dispatch_external_write, turn_container_name
 
@@ -63,9 +65,6 @@ SKIP_SUBTYPES = {"channel_join", "channel_topic", "channel_purpose", "channel_na
 
 ASK_TIMEOUT = 170          # seconds; the agent script stops claude after 150 s
 MAX_QUESTION_CHARS = 2000
-# A Claude run that fails on a rate limit or an overload is tried again, at most twice.
-RETRY_DELAYS = (10, 30)    # seconds before retry 1 and retry 2
-RETRYABLE_RE = re.compile(r"\b(429|529)\b|rate.?limit|overloaded|too many requests|usage limit", re.IGNORECASE)
 
 
 def now_iso() -> str:
@@ -76,14 +75,14 @@ def classify_transport_error(exc: BaseException) -> str:
     """Classify a transport error from a write call (D18, REQ-WF-095).
 
     Returns 'failed' when the request definitely did not leave the client (e.g. connection
-    refused, DNS failure), and 'unknown' when the request may have been sent (e.g. timeout,
-    connection reset, remote disconnect). Never retries either branch.
+    refused, DNS failure, refused by the executor), and 'unknown' when the request may have been
+    sent (e.g. timeout, connection reset, remote disconnect). Never retries either branch.
     """
     seen: set[int] = set()
     cur: BaseException | None = exc
     while cur is not None and id(cur) not in seen:
         seen.add(id(cur))
-        if isinstance(cur, (ConnectionRefusedError, socket.gaierror)):
+        if isinstance(cur, (ActionNotSentError, ConnectionRefusedError, socket.gaierror)):
             return "failed"
         if isinstance(cur, OSError) and cur.errno == errno.ECONNREFUSED:
             return "failed"
@@ -127,6 +126,7 @@ class Flow:
         clock: Callable[[], datetime] | None = None,
         tool_registry=None,
         policy_store=None,
+        sleep: Callable[[float], None] = time.sleep,
     ):
         self.client = client
         self.bot_user_id = bot_user_id
@@ -136,6 +136,7 @@ class Flow:
         self.limit_store = limit_store if limit_store is not None else self.store
         self.paging_adapter = paging_adapter
         self.clock = clock
+        self.sleep = sleep
         self.org_id = org_id
         self.outbound = OutboundClient(self.store, org_id)
         self.actor_client = actor_client
@@ -652,7 +653,7 @@ class Flow:
         turn: str,
         make_input: Callable[[], dict | None],
         on_line: Callable[[dict, str], None],
-        timeout: int = TIMEOUT,
+        timeout: int | None = None,
         name: str | None = None,
         investigation_id: str | None = None,
     ) -> dict:
@@ -671,7 +672,7 @@ class Flow:
         turn: str,
         make_input: Callable[[], dict | None],
         on_line: Callable[[dict, str], None],
-        timeout: int = TIMEOUT,
+        timeout: int | None = None,
         name: str | None = None,
         investigation_id: str | None = None,
     ) -> Any:
@@ -697,10 +698,12 @@ class Flow:
         turn: str,
         make_input,
         on_line,
-        timeout: int,
-        name: str | None,
+        timeout: int | None = None,
+        name: str | None = None,
         investigation_id: str | None = None,
         workflow_id: str | None = None,
+        worker_id: str = "",
+        lease_epoch: int | None = None,
     ) -> dict:
         try:
             input_obj = make_input()
@@ -715,9 +718,28 @@ class Flow:
                        if resolved_inv_id else None)
             volume = ({"volume": sandbox["volume_name"]}
                       if sandbox and sandbox["volume_name"] != agent.state_volume(cid) else {})
-            for attempt in range(len(RETRY_DELAYS) + 1):
-                if attempt or not name:
-                    name = turn_container_name(cid, turn, wf_id, attempt + 1)
+            policy = calls.get_policy("model_turn", timeout_s=timeout)
+            current_container = {"name": name or ""}
+
+            def _run_attempt(attempt: int, timeout_s: int | float) -> dict:
+                attempt_name = name if (attempt == 1 and name) else turn_container_name(cid, turn, wf_id, attempt)
+                current_container["name"] = attempt_name
+                step_run_id: str | None = None
+                if resolved_inv_id:
+                    step_run = store_workflows.begin_step_run(
+                        self.store,
+                        self.org_id,
+                        resolved_inv_id,
+                        workflow_id=wf_id,
+                        step_name=turn,
+                        worker_id=worker_id,
+                        container_name=attempt_name,
+                        is_safe=True,
+                        lease_epoch=lease_epoch,
+                        clear_prior_failed=True,
+                    )
+                    step_run_id = step_run["id"]
+
                 meter = None
                 try:
                     meter = metering.TurnMeter(
@@ -732,7 +754,7 @@ class Flow:
                     print(f"metering start failed: {M.redact(e)}", flush=True)
                     meter = None
 
-                def _on_line(obj: dict, n: str = name, m: metering.TurnMeter | None = meter) -> None:
+                def _on_line(obj: dict, n: str = attempt_name, m: metering.TurnMeter | None = meter) -> None:
                     if m is not None:
                         try:
                             m.on_line(obj)
@@ -740,25 +762,104 @@ class Flow:
                             print(f"metering line update failed: {M.redact(e)}", flush=True)
                     on_line(obj, n)
 
-                res = run_turn(cid, turn, input_obj, _on_line, name, timeout, **volume)
+                try:
+                    if step_run_id is not None:
+                        with store_workflows.step_run_context(step_run_id):
+                            res = run_turn(cid, turn, input_obj, _on_line, attempt_name, timeout_s, **volume)
+                    else:
+                        res = run_turn(cid, turn, input_obj, _on_line, attempt_name, timeout_s, **volume)
+                except StaleWorkerError:
+                    raise
+                except Exception as exc:
+                    if step_run_id is not None:
+                        try:
+                            store_workflows.fail_step_run(
+                                self.store,
+                                self.org_id,
+                                step_run_id,
+                                error=M.redact(str(exc)),
+                                worker_id=worker_id,
+                                lease_epoch=lease_epoch,
+                            )
+                        except StaleWorkerError:
+                            pass
+                    raise
+
                 if meter is not None:
                     try:
                         meter.finish(res)
                     except Exception as e:
                         print(f"metering finish failed: {M.redact(e)}", flush=True)
-                error = str(res.get("error") or "")
-                if res.get("ok") or attempt == len(RETRY_DELAYS) or not RETRYABLE_RE.search(error):
-                    if res.get("ok") and res.get("session_id"):
-                        self._remember_session(cid, resolved_inv_id, res["session_id"])
-                    return res
-                delay = RETRY_DELAYS[attempt]
-                self.events.add(cid, "agent_retry", {"turn": turn, "container": name, "retry": attempt + 1,
-                                                     "delay_s": delay, "error": M.redact(error)[:300]},
-                                investigation_id=resolved_inv_id)
-                time.sleep(delay)
+
+                if step_run_id is not None:
+                    if res.get("ok"):
+                        store_workflows.complete_step_run(
+                            self.store,
+                            self.org_id,
+                            step_run_id,
+                            result=res,
+                            worker_id=worker_id,
+                            lease_epoch=lease_epoch,
+                        )
+                    else:
+                        store_workflows.fail_step_run(
+                            self.store,
+                            self.org_id,
+                            step_run_id,
+                            error=M.redact(str(res.get("error") or "")),
+                            worker_id=worker_id,
+                            lease_epoch=lease_epoch,
+                        )
+                return res
+
+            def _on_attempt(ev: dict) -> None:
+                self.events.add(
+                    cid,
+                    "call_attempt",
+                    {
+                        "call_kind": ev["call_kind"],
+                        "turn": turn,
+                        "container": current_container["name"],
+                        "attempt": ev["attempt"],
+                        "timeout_s": ev["timeout_s"],
+                        "ok": ev["ok"],
+                        "error": ev["error"],
+                        "error_kind": ev["error_kind"],
+                        "will_retry": ev["will_retry"],
+                        "delay_s": ev["delay_s"],
+                    },
+                    investigation_id=resolved_inv_id,
+                )
+                if ev["will_retry"]:
+                    self.events.add(
+                        cid,
+                        "agent_retry",
+                        {
+                            "call_kind": ev["call_kind"],
+                            "turn": turn,
+                            "container": current_container["name"],
+                            "attempt": ev["attempt"],
+                            "retry": ev["attempt"],
+                            "timeout_s": ev["timeout_s"],
+                            "delay_s": ev["delay_s"],
+                            "error": ev["error"],
+                        },
+                        investigation_id=resolved_inv_id,
+                    )
+
+            res = calls.run_with_policy(
+                policy,
+                _run_attempt,
+                on_attempt=_on_attempt,
+                sleep=self.sleep,
+            )
+            if res.get("ok") and res.get("session_id"):
+                self._remember_session(cid, resolved_inv_id, res["session_id"])
+            return res
+        except StaleWorkerError:
+            raise
         except Exception as e:  # the caller posts the error
             return {"type": "cinipal_result", "ok": False, "error": f"the agent turn crashed: {M.redact(e)}"}
-        return {"type": "cinipal_result", "ok": False, "error": "no attempt ran"}
 
     def _remember_session(self, cid: str, inv_id: str | None, session_id: str) -> None:
         """Keep the newest agent session, also for a task that resumes it after a restart."""
@@ -1507,6 +1608,15 @@ class Flow:
 
     # ---------- point 6: run the fix, then verify ----------
 
+    def _is_approved_action(self, action_id: str) -> bool:
+        row = store_proposals.get_proposal(self.store, self.org_id, action_id)
+        return bool(row) and row["state"] == "approved"
+
+    def _action_executor(self) -> ActionExecutor:
+        return ActionExecutor(
+            org_id=self.org_id, send=self.outbound.request, is_approved=self._is_approved_action,
+        )
+
     def execute(self, cid: str, p: dict, proposal_id: str, user_id: str) -> None:
         """Run the approved fix of a proposal that has no task (it cannot survive a restart)."""
         info = self._send_fix(cid, p, proposal_id, user_id)
@@ -1532,9 +1642,9 @@ class Flow:
         return self._verify_fix(cid, task["investigation_id"], info, task["agent_session_id"] or "", name)
 
     def _send_fix(self, cid: str, p: dict, proposal_id: str, user_id: str, workflow_id: str | None = None) -> dict:
-        """Send the approved fix once: the path and the parameter come from the fixed table
-        (messages.FIX_ACTIONS), never from free text of the agent. Returns `proceed_verify` and,
-        when true, what the verify turn needs."""
+        """Send the approved fix once through the action executor (tools/executor.py): the path comes
+        from the plugin's write tool and the parameter from the plan, never from free text of the
+        agent. Returns `proceed_verify` and, when true, what the verify turn needs."""
         fix, plan = p["fix"], p["plan"]
         inv_id = p.get("investigation_id") or self.investigations.get((cid, ""))
 
@@ -1549,8 +1659,12 @@ class Flow:
             )
 
         param_names = sorted(plan["params"].keys()) if isinstance(plan.get("params"), dict) else []
+        executor = self._action_executor()
+        connection_config = {"base_url": ORDERS_SYNC_URL}
+        placeholders = executor.placeholders("orders-sync", plan["action"], connection_config)
         exec_ctx = self._action_audit_context(
-            cid, inv_id, approver_id=user_id, credential_used="orders_sync_internal",
+            cid, inv_id, approver_id=user_id,
+            credential_used=", ".join(placeholders) or "orders_sync_internal",  # names, never values
         )
         response = None
         transport_exc: Exception | None = None
@@ -1558,13 +1672,15 @@ class Flow:
         def _send_outbound() -> dict:
             nonlocal response, transport_exc
             try:
-                response = self.outbound.request(
-                    "POST",
-                    f"{ORDERS_SYNC_URL}/admin/fix/{plan['path']}",
-                    body=json.dumps(plan["params"]).encode(),
-                    headers={"Content-Type": "application/json", "X-Approved-By": user_id, "X-Proposal-Id": proposal_id},
-                    integration_key=plan["service"],
+                response = executor.execute(
                     action_id=proposal_id,
+                    approved_by=user_id,
+                    connection_id=demo_connection_id(plan["service"]),
+                    plugin_id="orders-sync",
+                    config=connection_config,
+                    tool_name=plan["action"],
+                    params=plan["params"],
+                    integration_key=plan["service"],
                     incident_id=cid,
                     investigation_id=inv_id,
                     result_limit=MAX_RESULT_BYTES,

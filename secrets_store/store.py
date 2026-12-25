@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import threading
 import uuid
 from collections.abc import Callable, Mapping
@@ -19,6 +20,8 @@ log = logging.getLogger("cinipal.secrets_store")
 SECRET_PURPOSES = ("read", "write", "mcp_auth")
 SECRET_STATUSES = ("active", "previous", "revoked")
 SECRET_AAD_PURPOSE = "secret"
+DEFAULT_SECRET_NAME = "TOKEN"
+SECRET_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}")
 
 DEFAULT_ALLOWED_CALLERS: dict[str, frozenset[str]] = {
     "read": frozenset({"tool_server"}),
@@ -93,6 +96,7 @@ class SecretRecord:
     status: str
     created_at: datetime
     revoked_at: datetime | None = None
+    name: str = DEFAULT_SECRET_NAME
 
 
 def _now_utc() -> datetime:
@@ -103,6 +107,12 @@ def _validate_purpose(purpose: str) -> str:
     if purpose not in SECRET_PURPOSES:
         raise SecretStoreError(f"invalid secret purpose: {purpose!r}")
     return purpose
+
+
+def _validate_name(name: str) -> str:
+    if not isinstance(name, str) or not SECRET_NAME_RE.fullmatch(name):
+        raise SecretStoreError("secret name must be letters, digits and underscores, not starting with a digit")
+    return name
 
 
 class MemorySecretRepo:
@@ -122,13 +132,14 @@ class MemorySecretRepo:
         purpose: str,
         ciphertext: bytes,
         key_id: str,
+        name: str = DEFAULT_SECRET_NAME,
     ) -> SecretRecord:
         with self._lock:
             max_version = 0
             for sid, row in list(self.rows.items()):
                 if row.connection_id == connection_id and row.purpose == purpose:
                     max_version = max(max_version, row.version)
-                    if row.org_id == org_id and row.status == "active":
+                    if row.org_id == org_id and row.name == name and row.status == "active":
                         self.rows[sid] = SecretRecord(
                             id=row.id,
                             org_id=row.org_id,
@@ -140,6 +151,7 @@ class MemorySecretRepo:
                             status="previous",
                             created_at=row.created_at,
                             revoked_at=row.revoked_at,
+                            name=row.name,
                         )
             rec = SecretRecord(
                 id=secret_id,
@@ -152,6 +164,7 @@ class MemorySecretRepo:
                 status="active",
                 created_at=_now_utc(),
                 revoked_at=None,
+                name=name,
             )
             self.rows[rec.id] = rec
             return rec
@@ -192,6 +205,7 @@ class MemorySecretRepo:
                     and row.org_id == target.org_id
                     and row.connection_id == target.connection_id
                     and row.purpose == target.purpose
+                    and row.name == target.name
                     and row.status == "active"
                 ):
                     self.rows[sid] = SecretRecord(
@@ -205,6 +219,7 @@ class MemorySecretRepo:
                         status="previous",
                         created_at=row.created_at,
                         revoked_at=row.revoked_at,
+                        name=row.name,
                     )
             activated = SecretRecord(
                 id=target.id,
@@ -217,6 +232,7 @@ class MemorySecretRepo:
                 status="active",
                 created_at=target.created_at,
                 revoked_at=target.revoked_at,
+                name=target.name,
             )
             self.rows[target.id] = activated
             return activated
@@ -227,6 +243,7 @@ class MemorySecretRepo:
         purpose: str,
         *,
         org_id: str | None = None,
+        name: str = DEFAULT_SECRET_NAME,
     ) -> SecretRecord | None:
         with self._lock:
             matching = [
@@ -234,6 +251,7 @@ class MemorySecretRepo:
                 for row in self.rows.values()
                 if row.connection_id == connection_id
                 and row.purpose == purpose
+                and row.name == name
                 and (org_id is None or row.org_id == org_id)
             ]
             current_active = next((r for r in matching if r.status == "active"), None)
@@ -255,6 +273,7 @@ class MemorySecretRepo:
                     status="previous",
                     created_at=current_active.created_at,
                     revoked_at=current_active.revoked_at,
+                    name=current_active.name,
                 )
             if not previous_candidates:
                 return None
@@ -270,6 +289,7 @@ class MemorySecretRepo:
                 status="active",
                 created_at=target.created_at,
                 revoked_at=target.revoked_at,
+                name=target.name,
             )
             self.rows[restored.id] = restored
             return restored
@@ -292,6 +312,7 @@ class MemorySecretRepo:
                         status="revoked",
                         created_at=row.created_at,
                         revoked_at=row.revoked_at or now,
+                        name=row.name,
                     )
                     count += 1
             self.connection_statuses[str(connection_id)] = "credentials_revoked"
@@ -338,6 +359,7 @@ class PostgresSecretRepo:
             status=str(row["status"]),
             created_at=row["created_at"],
             revoked_at=row.get("revoked_at"),
+            name=str(row["name"]),
         )
 
     def insert_active(
@@ -349,6 +371,7 @@ class PostgresSecretRepo:
         purpose: str,
         ciphertext: bytes,
         key_id: str,
+        name: str = DEFAULT_SECRET_NAME,
     ) -> SecretRecord:
         with self._store.connection() as conn:
             with conn.transaction():
@@ -357,9 +380,10 @@ class PostgresSecretRepo:
                         """
                         UPDATE secrets
                         SET status = 'previous'
-                        WHERE org_id = %s AND connection_id IS NULL AND purpose = %s AND status = 'active'
+                        WHERE org_id = %s AND connection_id IS NULL AND purpose = %s AND name = %s
+                          AND status = 'active'
                         """,
-                        (org_id, purpose),
+                        (org_id, purpose, name),
                     )
                     max_row = conn.execute(
                         """
@@ -374,9 +398,10 @@ class PostgresSecretRepo:
                         """
                         UPDATE secrets
                         SET status = 'previous'
-                        WHERE org_id = %s AND connection_id = %s AND purpose = %s AND status = 'active'
+                        WHERE org_id = %s AND connection_id = %s AND purpose = %s AND name = %s
+                          AND status = 'active'
                         """,
-                        (org_id, connection_id, purpose),
+                        (org_id, connection_id, purpose, name),
                     )
                     max_row = conn.execute(
                         """
@@ -389,12 +414,12 @@ class PostgresSecretRepo:
                 next_version = int(max_row["max_v"]) + 1
                 row = conn.execute(
                     """
-                    INSERT INTO secrets (id, org_id, connection_id, purpose, version, ciphertext, key_id, status)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, 'active')
+                    INSERT INTO secrets (id, org_id, connection_id, purpose, version, ciphertext, key_id, name, status)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'active')
                     RETURNING id, org_id, connection_id, purpose, version, ciphertext, key_id, status,
-                              created_at, revoked_at
+                              created_at, revoked_at, name
                     """,
-                    (secret_id, org_id, connection_id, purpose, next_version, ciphertext, key_id),
+                    (secret_id, org_id, connection_id, purpose, next_version, ciphertext, key_id, name),
                 ).fetchone()
         return self._row_to_record(row)
 
@@ -407,7 +432,7 @@ class PostgresSecretRepo:
             row = conn.execute(
                 """
                 SELECT id, org_id, connection_id, purpose, version, ciphertext, key_id, status,
-                       created_at, revoked_at
+                       created_at, revoked_at, name
                 FROM secrets
                 WHERE id = %s
                 """,
@@ -435,7 +460,7 @@ class PostgresSecretRepo:
             params.append(org_id)
         sql = (
             "SELECT id, org_id, connection_id, purpose, version, ciphertext, key_id, status, "
-            "created_at, revoked_at FROM secrets WHERE " + " AND ".join(clauses) + " LIMIT 1"
+            "created_at, revoked_at, name FROM secrets WHERE " + " AND ".join(clauses) + " LIMIT 1"
         )
         with self._store.connection() as conn:
             row = conn.execute(sql, tuple(params)).fetchone()
@@ -447,7 +472,7 @@ class PostgresSecretRepo:
                 row = conn.execute(
                     """
                     SELECT id, org_id, connection_id, purpose, version, ciphertext, key_id, status,
-                           created_at, revoked_at
+                           created_at, revoked_at, name
                     FROM secrets
                     WHERE id = %s
                     FOR UPDATE
@@ -463,20 +488,20 @@ class PostgresSecretRepo:
                         """
                         UPDATE secrets
                         SET status = 'previous'
-                        WHERE org_id = %s AND connection_id IS NULL AND purpose = %s
+                        WHERE org_id = %s AND connection_id IS NULL AND purpose = %s AND name = %s
                           AND status = 'active' AND id <> %s
                         """,
-                        (row["org_id"], row["purpose"], row["id"]),
+                        (row["org_id"], row["purpose"], row["name"], row["id"]),
                     )
                 else:
                     conn.execute(
                         """
                         UPDATE secrets
                         SET status = 'previous'
-                        WHERE org_id = %s AND connection_id = %s AND purpose = %s
+                        WHERE org_id = %s AND connection_id = %s AND purpose = %s AND name = %s
                           AND status = 'active' AND id <> %s
                         """,
-                        (row["org_id"], row["connection_id"], row["purpose"], row["id"]),
+                        (row["org_id"], row["connection_id"], row["purpose"], row["name"], row["id"]),
                     )
                 updated = conn.execute(
                     """
@@ -484,7 +509,7 @@ class PostgresSecretRepo:
                     SET status = 'active'
                     WHERE id = %s
                     RETURNING id, org_id, connection_id, purpose, version, ciphertext, key_id, status,
-                              created_at, revoked_at
+                              created_at, revoked_at, name
                     """,
                     (row["id"],),
                 ).fetchone()
@@ -496,18 +521,19 @@ class PostgresSecretRepo:
         purpose: str,
         *,
         org_id: str | None = None,
+        name: str = DEFAULT_SECRET_NAME,
     ) -> SecretRecord | None:
         with self._store.connection() as conn:
             with conn.transaction():
                 org_clause = "AND org_id = %s" if org_id is not None else ""
-                params: list[Any] = [connection_id, purpose]
+                params: list[Any] = [connection_id, purpose, name]
                 if org_id is not None:
                     params.append(org_id)
                 active_row = conn.execute(
                     f"""
                     SELECT id, version
                     FROM secrets
-                    WHERE connection_id = %s AND purpose = %s {org_clause} AND status = 'active'
+                    WHERE connection_id = %s AND purpose = %s AND name = %s {org_clause} AND status = 'active'
                     ORDER BY version DESC
                     LIMIT 1
                     FOR UPDATE
@@ -528,7 +554,7 @@ class PostgresSecretRepo:
                     f"""
                     SELECT id
                     FROM secrets
-                    WHERE connection_id = %s AND purpose = %s {org_clause}
+                    WHERE connection_id = %s AND purpose = %s AND name = %s {org_clause}
                       AND status = 'previous' {version_clause}
                     ORDER BY version DESC
                     LIMIT 1
@@ -544,7 +570,7 @@ class PostgresSecretRepo:
                     SET status = 'active'
                     WHERE id = %s
                     RETURNING id, org_id, connection_id, purpose, version, ciphertext, key_id, status,
-                              created_at, revoked_at
+                              created_at, revoked_at, name
                     """,
                     (prev_row["id"],),
                 ).fetchone()
@@ -618,7 +644,7 @@ class PostgresSecretRepo:
             params.append(purpose)
         sql = (
             "SELECT id, org_id, connection_id, purpose, version, ciphertext, key_id, status, "
-            "created_at, revoked_at FROM secrets WHERE "
+            "created_at, revoked_at, name FROM secrets WHERE "
             + " AND ".join(clauses)
             + " ORDER BY purpose ASC, version ASC"
         )
@@ -668,9 +694,12 @@ class SecretStore:
         connection: str | None,
         purpose: str,
         value: bytes | str,
+        *,
+        name: str = DEFAULT_SECRET_NAME,
     ) -> SecretVersion:
-        """Encrypt and store a new active credential version for (org, connection, purpose)."""
+        """Encrypt and store a new active credential version for (org, connection, purpose, name)."""
         purpose = _validate_purpose(purpose)
+        name = _validate_name(name)
         raw_bytes = value.encode("utf-8") if isinstance(value, str) else bytes(value)
         if not raw_bytes:
             raise SecretStoreError("secret value must not be empty")
@@ -689,6 +718,7 @@ class SecretStore:
                 purpose=purpose,
                 ciphertext=ciphertext,
                 key_id=key_id,
+                name=name,
             )
         except SecretStoreError:
             raise
@@ -799,10 +829,11 @@ class SecretStore:
         purpose: str,
         *,
         org: str | None = None,
+        name: str = DEFAULT_SECRET_NAME,
     ) -> SecretVersion | None:
         """Restore the previous non-revoked secret version, or leave none active if none exists."""
         purpose = _validate_purpose(purpose)
-        restored = self.repo.rollback(connection, purpose, org_id=org)
+        restored = self.repo.rollback(connection, purpose, org_id=org, name=name)
         if restored is None:
             log.info("secret rollback left no active secret: connection=%s purpose=%s", connection, purpose)
             return None
@@ -828,11 +859,12 @@ class SecretStore:
         purpose: str,
         *,
         org: str | None = None,
+        name: str = DEFAULT_SECRET_NAME,
     ) -> SecretRecord | None:
-        """Return the currently active secret record for (connection, purpose), or None."""
+        """Return the active secret record whose name equals `name` exactly, or None."""
         purpose = _validate_purpose(purpose)
         rows = self.repo.list_for_connection(connection, org_id=org, purpose=purpose)
-        return next((r for r in rows if r.status == "active"), None)
+        return next((r for r in rows if r.status == "active" and r.name == name), None)
 
     def revoke_all(self, connection: str, *, org: str | None = None) -> int:
         """Revoke and zero every secret for a connection and mark it credentials_revoked."""

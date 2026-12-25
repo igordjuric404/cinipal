@@ -82,7 +82,7 @@ Agent turns:
 - `runbook` (feature B): only if verify says `recovered`. Posts a draft with Approve / Edit / Discard. A save writes `runbooks/<id>.md` to the KB volume, moves the old version to `runbooks/history/`, and adds an incident note. A stale draft (sha check) writes nothing.
 - Judge button (feature D2, `connector/app/judge.py`): pinned message in `#incidents`. A press calls `POST /admin/fault/random` and links to the next new channel. The incident ends on resolve, archive, a failed investigate turn or the hang timeout. At the end the channel's fix buttons stop working.
 
-Fixes: the agent picks an action name. `connector/app/messages.py` `FIX_ACTIONS` maps it to `POST /admin/fix/<path>` with one checked JSON parameter. An action not in the table gets no buttons. The call carries `X-Approved-By` (Slack user id) and `X-Proposal-Id`; missing headers give 400.
+Fixes: the agent picks an action name. `connector/app/messages.py` `FIX_ACTIONS` maps it to `POST /admin/fix/<path>` with one checked JSON parameter. An action not in the table gets no buttons. The call carries `X-Approved-By` (Slack user id) and `X-Proposal-Id`; missing headers give 400. The call goes through `tools/executor.py`, the only code that loads `write` secrets, and only for a proposal in state `approved`. A plugin names a credential as `$.load.<NAME>` in a header; `tools/inject.py` fills in the value when the request is sent.
 
 ### Adding a new incident kind
 
