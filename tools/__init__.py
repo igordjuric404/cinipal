@@ -1,6 +1,7 @@
 """Tool registry and permission model for integration tools."""
 
 from .registry import (
+    AGENT_READ_TOOLS,
     DEMO_CONNECTION_IDS,
     DEMO_FIX_TOOLS,
     BlockedToolError,
@@ -12,19 +13,23 @@ from .registry import (
     ToolPermission,
     ToolRecord,
     ToolSpec,
+    agent_read_tool_specs,
     classify,
     demo_connection_id,
     demo_fix_action_view,
     demo_tool_specs,
+    list_write_actions,
     permission_for,
     register,
     registry_for_store,
     request_action,
     schema_sha256,
+    seed_builtin_tools,
     seed_demo_tools,
 )
 
 __all__ = [
+    "AGENT_READ_TOOLS",
     "DEMO_CONNECTION_IDS",
     "DEMO_FIX_TOOLS",
     "BlockedToolError",
@@ -36,14 +41,17 @@ __all__ = [
     "ToolPermission",
     "ToolRecord",
     "ToolSpec",
+    "agent_read_tool_specs",
     "classify",
     "demo_connection_id",
     "demo_fix_action_view",
     "demo_tool_specs",
+    "list_write_actions",
     "permission_for",
     "register",
     "registry_for_store",
     "request_action",
     "schema_sha256",
+    "seed_builtin_tools",
     "seed_demo_tools",
 ]
