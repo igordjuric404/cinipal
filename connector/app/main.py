@@ -148,6 +148,18 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
         }
         return JSONResponse(body, status_code=200 if connected else 503)
 
+    @api.get("/readyz")
+    def readyz():
+        from gateway.health import check_readiness
+
+        ok, body = check_readiness(
+            slack_connected=handler.client.is_connected,
+            loki_url=os.environ.get("LOKI_URL", "http://lgtm:3100"),
+            prometheus_url=os.environ.get("PROM_URL") or os.environ.get("PROMETHEUS_URL", "http://lgtm:9090"),
+            store=store,
+        )
+        return JSONResponse(body, status_code=200 if ok else 503)
+
     @api.get("/events")
     def get_events(channel: str | None = None):
         return events.get(channel)
@@ -209,7 +221,8 @@ def main() -> None:
     handler, api, judge = build(auth, store=store)
     handler.connect()  # does not block; the HTTP server keeps the process alive
     judge.start()      # the start message in #incidents, then the watchdog (a thread)
-    uvicorn.run(api, host="0.0.0.0", port=int(os.environ.get("CONNECTOR_PORT", "8070")))
+    port = int(os.environ.get("CONNECTOR_PORT") or os.environ.get("HTTP_PORT") or "8070")
+    uvicorn.run(api, host="0.0.0.0", port=port)
 
 
 if __name__ == "__main__":
