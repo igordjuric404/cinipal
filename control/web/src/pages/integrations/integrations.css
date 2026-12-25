@@ -578,3 +578,23 @@
   background: var(--bg-side);
   font-size: 13px;
 }
+
+.integrations-catalog-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.integrations-catalog-search {
+  min-width: 240px;
+  flex: 1 1 240px;
+  max-width: 340px;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 13px;
+}
