@@ -11,7 +11,7 @@ HOOKS := $(if $(filter inject,$(CLICK)),1,0)
 INVITE := $(if $(filter wait,$(CLICK)),1,0)
 
 .PHONY: help build up down ps logs incident reset preflight preflight-click e2e e2e-demo e2e-agent \
-	test lint plan web-mock web-oidc-test admin-create mocks-up mocks-down e2e-scenarios-hermetic demo-ready gate status
+	test lint plan web-mock web-oidc-test smoke-control admin-create mocks-up mocks-down e2e-scenarios-hermetic demo-ready gate status
 
 help:
 	@echo "Run the system"
@@ -28,6 +28,7 @@ help:
 	@echo "  make web-mock                the web app on mock data, live reload: http://localhost:3102"
 	@echo "  make mocks-up | mocks-down   start or stop the vendor API mocks and local stand-ins (M09-15)"
 	@echo "  make web-oidc-test           the real web app with a test sign-in provider: http://localhost:3100"
+	@echo "  make smoke-control           build the web image, verify imports, boot with Postgres and check /healthz"
 	@echo "  make admin-create ARGS=...   bootstrap the initial Admin user (e.g. ARGS='--email a@b.test')"
 	@echo "  make plan                    rebuild the board in docs/plan/TRACKER.md and check the plan"
 	@echo "  make e2e-demo                fault -> alert -> direct fix -> alert clears (demo system only)"
@@ -102,6 +103,15 @@ web-oidc-test:
 	CINIPAL_PUBLIC_URL=http://localhost:3100 CINIPAL_DEV_INSECURE_COOKIES=1 CINIPAL_OIDC_CLIENT_ID=cinipal \
 	CINIPAL_OIDC_ISSUER=http://oidc-test:3101 CINIPAL_OIDC_CLIENT_SECRET= CINIPAL_OIDC_EXTRA_HOSTS= \
 	$(DC) up -d --build --wait oidc-test web
+
+# Build the production control-plane image, verify clean imports, boot with Postgres and check /healthz.
+smoke-control:
+	$(DC) build web
+	$(DC) run --rm --no-deps --entrypoint python web -c "import control.main, control.app, control.cli"
+	@trap '$(DC) stop web postgres >/dev/null 2>&1 || true' EXIT; \
+	 $(DC) up -d --wait web && \
+	 curl -fsS http://127.0.0.1:3100/healthz | grep -q '"ok":true' && \
+	 echo "control /healthz OK"
 
 # Bootstrap the initial Admin user for the default org (M04-02).
 admin-create:

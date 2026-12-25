@@ -13,6 +13,8 @@ from slack_bolt.adapter.socket_mode import SocketModeHandler
 from slack_bolt.request import BoltRequest
 from slack_sdk import WebClient
 
+from tools.registry import registry_for_store, seed_demo_tools
+
 from . import kb, legacy_import, metering
 from .actor import actor_client_from_env
 from .eventlog import EventLog
@@ -63,9 +65,11 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
         print(f"legacy import failed: {redact(e)}", flush=True)
     events = EventLog(event_log_path, store=store, org_id=org_id)
     sandbox = SandboxManager(events=events, store=store, org_id=org_id)
+    tool_registry = registry_for_store(store)
+    seed_demo_tools(tool_registry, org_id)
     flow = Flow(
         app.client, auth["user_id"], auth.get("bot_id", ""), events,
-        store=store, org_id=org_id, actor_client=actor_client,
+        store=store, org_id=org_id, actor_client=actor_client, tool_registry=tool_registry,
     )
     # Feature D2: the judge button in #incidents (connector/app/judge.py).
     # At every end of a judge incident, the fix buttons of its channel stop working; a failed
