@@ -20,7 +20,7 @@ Add an Elasticsearch connector whose queries reach only the indices on its `inde
 
 ## Scope
 
-- Connector plugin `elasticsearch` (M02 interface). `connection` block: `url` (base URL), `secret_ref` (API key), `indexAllowList`
+- Connector plugin `elasticsearch` (M02 interface), built on the official **`elasticsearch`** Python client (and `opensearch-py` for OpenSearch flavor, D25 — do not hand-roll HTTP, auth, or pagination). `connection` block: `url` (base URL), `secret_ref` (API key), `indexAllowList`
   (list of index names or patterns), `environment`. The same connector serves OpenSearch through a `flavor` field (proposal).
 - Query tool: takes an index pattern. The tool server resolves it against `indexAllowList` and sends only the matched names
   to Elasticsearch. A request for `*`, `_all` or a pattern that matches nothing on the list is refused.

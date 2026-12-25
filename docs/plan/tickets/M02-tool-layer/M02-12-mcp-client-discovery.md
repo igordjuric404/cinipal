@@ -20,7 +20,7 @@ Connect the tool server to an external MCP server over Streamable HTTP or HTTP w
 
 ## Scope
 
-- Module `tools/mcp_client.py`: a client for the MCP protocol with two transports (Streamable HTTP, and HTTP with SSE). Calls `initialize`, then `tools/list` on first connect, then `tools/list` again every `MCP_REFRESH_S` (default 600 s). Method `tools/call` takes `name` and `arguments` (used by M02-14 and M02-13).
+- Module `tools/mcp_client.py`: the **single shared outbound MCP client** for Cinipal, built on the **official Python MCP SDK (`mcp`)** (`streamablehttp_client` and `sse_client` transports with `ClientSession`, D25 — do not hand-build MCP JSON-RPC, initialization, or SSE/Streamable HTTP framing). Calls `initialize`, then `tools/list` on first connect, then `tools/list` again every `MCP_REFRESH_S` (default 600 s). Method `tools/call` takes `name` and `arguments` (reused by M02-13, M02-14, M09-08, and M11-11; keep write classification, secret injection, and evidence recording in Cinipal).
 - Plugin type `mcp`: a connection whose `config` has `url` and `transport`. Its tools are registered in M02-01 with `kind` decided in M02-13.
 - Health: `tools/list` fails (error, non-2xx, timeout) or returns zero tools → connection `status = unhealthy` (REQ-MCP-022), with the reason stored in `connection_health`.
 - Allowlist (REQ-MCP-027): table `mcp_provider_allowlist` (`org_id`, `host`, `added_by`, `added_at`). A provider-hosted server URL is accepted only if its host is on the list, which an admin sets; the check runs on save and on each connect (redirects re-checked, as with `destinations` in M02-03).

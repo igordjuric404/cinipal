@@ -36,10 +36,10 @@ Twenty entries: four merge into existing D2-D5 (no new id), sixteen new (D7-D22)
 ### D4 (existing, merged): job execution and queues
 - **Question:** Postgres queue (blueprint decision 4, option 1) or Temporal? Also: should parallel tests run in the job queue or the per-channel queue?
 - **Options:** (a) Postgres queue; (b) Temporal worker, which replaces M01-02 and needs new designs for M01-03/04; (c) hybrid.
-- **Recommended:** (a), the Postgres queue. Reason: it is the simplest, and the epic already assumes it. Parallel tests get their own lane so they never wait behind a same-channel turn.
-- **Waits:** M01-02, M01-03, M01-04, M07-02.
+- **Recommended:** (a), the Postgres queue — specifically **DBOS Python** (MIT) on the existing Postgres instance (see D25). Reason: it stays on Postgres with no second datastore, covers durable steps (`M01-02`), background tasks and crash recovery (`M01-04`), and schedules (`M15-05`), and keeps Cinipal's evidence ledger and unknown-write rule on top. Parallel tests get their own lane so they never wait behind a same-channel turn.
+- **Waits:** M01-02, M01-03, M01-04, M07-02, M15-05.
 - **Covers:** `EPIC/M01:52`, `M01-02:58`, `M07-02:62`
-- **Owner sign-off:** yes (D4 is open).
+- **Owner sign-off:** yes (decided; library choice recorded in D25).
 
 ### D5 (existing, merged): locked tests and the e2e lock
 - **Question:** May a change renew `e2e/LOCK.sha256` (with a reason in the log), or must the work stay off locked files?
@@ -137,8 +137,8 @@ Twenty entries: four merge into existing D2-D5 (no new id), sixteen new (D7-D22)
 
 ### D19: credentials, secret store, key-encryption key and GitHub auth
 - **Question:** Which secret manager (REQ-KNW-186): the M02 encrypted store, AWS Secrets Manager, or Vault? Where does the key-encryption key come from for the first release? Do the Slack and Claude tokens move into `secrets`? Is GitHub auth a GitHub App per customer or a token per connection, and is the GitHub write token valid for 8 hours per token or per session?
-- **Options:** (a) M02 encrypted store; KEK from a file in the deploy environment with a KMS adapter behind the same interface; bot tokens stay in `.env`; GitHub uses a fine-grained token per connection with the same effective-permission checks, and the write token lasts 8 hours per token, not refreshed; (b) AWS Secrets Manager now; (c) GitHub App now.
-- **Recommended:** (a). Reason: it needs no new cloud dependency and no customer-side app. Owner sign-off on the KEK source and the GitHub model, since both are security choices.
+- **Options:** (a) M02 encrypted store; KEK from a file (`CINIPAL_KEK_FILE`) in the deploy environment with a KMS adapter behind the same interface; one versioned DEK per org (`org_keys`) via maintained envelope-encryption primitives shared by M02-02 and M17-01 (see D25); bot tokens stay in `.env`; GitHub uses a fine-grained token per connection with the same effective-permission checks, and the write token lasts 8 hours per token, not refreshed; (b) AWS Secrets Manager now; (c) GitHub App now.
+- **Recommended:** (a). Reason: it needs no new cloud dependency and no customer-side app. Owner signed off on 2026-12-25.
 - **Waits:** M02-02, M03-15, M09-01, M09-04, M14-02, M17-01, EPIC/M09, EPIC/M14.
 - **Covers:** `EPIC/M09:69`, `M09-01:79`, `M17-01:57`, `M02-02:59`, `EPIC/M14:39`, `M14-02:57`, `M09-04:83`, `M03-15:60`
 
@@ -162,6 +162,18 @@ Twenty entries: four merge into existing D2-D5 (no new id), sixteen new (D7-D22)
 - **Recommended:** (a). Reason: production builds never carry demo write access, and nothing in `e2e/` needs to change.
 - **Waits:** M02-06, M02-09, M12-02, EPIC/M02.
 - **Covers:** `EPIC/M02:75`, `M02-06:61`, `M02-09:56`, `M12-02:60`
+
+### D25: build-vs-buy library choices and envelope-encryption key model
+- **Question:** Which maintained free/OSS libraries replace hand-built plumbing across the plan, and how is the key-model conflict between `M02-02` (key per secret) and `M17-01` (key per org) settled?
+- **Decided (owner approved 2026-12-25):**
+  1. **Durable workflows, queue and scheduler (`M01-02`, `M01-04`, `M15-05`):** **DBOS Python** (MIT) over Procrastinate, running on the same Postgres instance so D4 still holds. Covers durable steps (`M01-02`), background tasks and crash recovery (`M01-04`), and schedules (`M15-05`). Cinipal keeps its own evidence ledger and the never-redispatch-an-unknown-write rule (D18) on top. If `M01-02` is already built locally from the earlier hand-rolled spec, moving onto DBOS must happen before `M01-04` starts.
+  2. **MCP protocol plumbing (`M02-05`, `M02-12`, `M02-14`, `M09-08`, `M11-11`):** Standardize on the **official Python MCP SDK (`mcp`)** everywhere (matching `M11-09`) with one shared outbound client (`tools/mcp_client.py`). Keep write classification, secret injection, and evidence recording in Cinipal.
+  3. **PII detection (`M06-02`):** **Microsoft Presidio** (`presidio-analyzer` / `presidio-anonymizer`) with custom recognizers. Keep deterministic header/secret stripping, field allow-list, and fail-closed writes in Cinipal.
+  4. **Vendor SDKs, mocks and query guardrails (`M09`, `M09-15`, `M02-07`):** Official SDKs (`boto3`, `kubernetes`, `datadog-api-client`, `elasticsearch`, `PyGithub`) instead of custom HTTP/auth/pagination; **Prism** or **WireMock** from pinned OpenAPI specs instead of custom FastAPI vendor mocks in `M09-15`; typed query shapes or upstream parsers instead of hand-parsed PromQL/LogQL in `M02-07`.
+  5. **OIDC / OAuth2 (`M04-01`):** **Authlib** for OIDC/OAuth2 protocol mechanics (PKCE, state/nonce, code exchange, refresh) in `M04-01`. Leave `M04-04`'s already-landed hand-rolled MCP OAuth entry on `main` as-is. Keep Postgres sessions, revocation, Slack linking, and the two roles in Cinipal.
+  6. **Eval runner (`M13-03`, `M13-04`):** **Promptfoo** with a custom provider for the repeat-run and model-comparison matrix. Keep Cinipal's causal-chain scorer, offline code-hash gate, and the Codex benchmark guard (D23/D24).
+  7. **Envelope encryption and key model (`M02-02`, `M17-01`):** Maintained envelope-encryption primitives (`cryptography` AES-256-GCM + RFC 3394 `aes_key_wrap`, or `tink` `KmsEnvelopeAead`) using `CINIPAL_KEK_FILE` (per D19, KMS adapter behind the same interface). Settled on **one versioned DEK per org** (`org_keys`), shared by `M02-02` and `M17-01` via one crypto module, with `(org_id, purpose/table, record_id)` AAD and a fresh nonce per record. KEK rotation re-wraps `org_keys` in O(1); per-connection revocation zeroes `secrets.ciphertext` without affecting other connections.
+- **Covers:** `M01-02`, `M01-04`, `M15-05`, `M02-02`, `M17-01`, `M02-05`, `M02-07`, `M02-12`, `M02-14`, `M04-01`, `M06-02`, `M09-04`, `M09-05`, `M09-07`, `M09-08`, `M09-09`, `M09-11`, `M09-15`, `M11-11`, `M13-03`, `M13-04`.
 
 ## Ticket-local questions
 

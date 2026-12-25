@@ -21,18 +21,21 @@ Store every integration credential in an encrypted Postgres table with envelope 
 
 ## Scope
 
-- Postgres table `secrets`: `id`, `org_id`, `connection_id` (FK, from M02-03; nullable until then), `purpose` (`read` | `write` | `mcp_auth`), `version` (int), `ciphertext` (bytea), `wrapped_dek` (bytea), `key_id` (text), `status` (`active` | `previous` | `revoked`), `created_at`, `revoked_at`. `unique (connection_id, purpose, version)`.
-- Envelope encryption: a random data key per secret (AES-256-GCM), wrapped by a key-encryption key. The key-encryption key comes from a KMS when `CINIPAL_KMS_KEY_ID` is set, otherwise from a local key file `CINIPAL_KEK_FILE` (mode 0600, created on first start, path in `.env.example`).
+- Postgres tables:
+  - `org_keys`: `id`, `org_id`, `version` (int), `wrapped_dek` (bytea), `kek_id` (text), `status` (`active` | `previous` | `retired`), `created_at`. `unique (org_id, version)`.
+  - `secrets`: `id`, `org_id`, `connection_id` (FK, from M02-03; nullable until then), `purpose` (`read` | `write` | `mcp_auth`), `version` (int), `ciphertext` (bytea), `key_id` (FK to `org_keys.id`), `status` (`active` | `previous` | `revoked`), `created_at`, `revoked_at`. `unique (connection_id, purpose, version)`.
+- Envelope encryption (D19 / D25 — shared with M17-01): **one versioned DEK per org** in `org_keys`, wrapped by the KEK using maintained envelope-encryption primitives (`cryptography` AES-256-GCM + RFC 3394 `aes_key_wrap`/`aes_key_unwrap`, or `tink` `KmsEnvelopeAead`) rather than hand-rolled key wrapping. Each secret row is encrypted with the active org DEK using AES-256-GCM, a fresh random nonce per encryption, and `(org_id, "secret", secret_id)` as AAD. The KEK comes from a KMS when `CINIPAL_KMS_KEY_ID` is set, otherwise from the local key file `CINIPAL_KEK_FILE` (mode 0600, created on first start, path in `.env.example`, per D19). KEK rotation re-wraps `org_keys.wrapped_dek` in O(1) without re-encrypting secret rows.
+- Shared crypto module `common/crypto.py` (used here by `secrets_store/` and reused by M17-01 for general encrypted columns so there is only one envelope-encryption implementation).
 - Module `secrets_store/` with `put(org, connection, purpose, value) -> version`, `get_for_use(secret_id, caller) -> bytes`, `activate(version)`, `rollback(connection, purpose)`, `revoke_all(connection)`.
 - `get_for_use` is only callable by an allowed caller list: the tool server for `read`, the action executor for `write` (enforced in M02-04).
-- Revocation: `revoke_all(connection)` sets every secret to `revoked`, zeroes `ciphertext` and `wrapped_dek`, and marks the connection `credentials_revoked`. There is no un-revoke: a new credential needs a new `version`.
+- Revocation: `revoke_all(connection)` sets every secret of that connection to `revoked`, zeroes `ciphertext`, and marks the connection `credentials_revoked` (leaving `org_keys` and other connections' secrets untouched). There is no un-revoke: a new credential needs a new `version`.
 - API route `POST /connections/{id}/credentials/revoke` (admin only; the UI button is M04).
 - Never log or return a plaintext value. Error text goes through `redact()` (`connector/app/messages.py`) or an equivalent in `secrets_store/`.
 
 ## Acceptance criteria
 
-- [ ] A stored value is not readable from the DB by a plain `SELECT` (only `ciphertext` and `wrapped_dek` are stored).
-- [ ] `put` then `get_for_use` returns the original bytes; a wrong `key_id` or a flipped byte raises (GCM tag check).
+- [ ] A stored value is not readable from the DB by a plain `SELECT` (only `ciphertext` and `key_id` are stored on `secrets`; `wrapped_dek` is stored on `org_keys`).
+- [ ] `put` then `get_for_use` returns the original bytes; a wrong `key_id`, wrong `org_id`/AAD, or a flipped byte raises (GCM tag check).
 - [ ] With `CINIPAL_KMS_KEY_ID` unset, the local key file is used; with it set, the KMS client is called (test with a fake KMS).
 - [ ] `revoke_all` makes every later `get_for_use` fail, and no `status = active` row remains for the connection.
 - [ ] A revoked secret cannot be re-activated: `activate` on a revoked version raises.
@@ -59,4 +62,5 @@ Store every integration credential in an encrypted Postgres table with envelope 
 - REQ-DEP-083 is partly done here: the KMS option covers "external secret manager". A Kubernetes Secret source is part of the Helm work in M17. The Slack and Claude tokens stay in `.env` for now (they are the bot's own tokens, not connection credentials); Waits on decision D19 ([DECISIONS.md](../../DECISIONS.md)): should they move into `secrets` too?
 - Revocation of the Slack app tokens and the Claude subscription token is still done in the Slack and Anthropic consoles. This ticket covers connection credentials only.
 - M02-04 uses this store for injection. Do not add a second store.
+- Key model settled with M17-01 (D19 / D25): one versioned DEK per org (`org_keys`) via maintained envelope-encryption primitives in `common/crypto.py`, using `CINIPAL_KEK_FILE` / `CINIPAL_KMS_KEY_ID`. M17-01 reuses this exact module and key table for general encrypted columns.
 - Cross-epic: M06 redaction and M17 encryption at rest build on this.

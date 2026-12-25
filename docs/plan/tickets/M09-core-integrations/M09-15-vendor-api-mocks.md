@@ -22,10 +22,8 @@ version exists.
 
 ## Scope
 
-- New `mocks/` service group (`mocks/compose.yml`, profile `mocks`, ports on 127.0.0.1): one small FastAPI app
-  per vendor, generated from the vendor's official OpenAPI file where one is published (GitHub REST, PagerDuty
-  REST v2, Datadog v1/v2, Sentry, Opsgenie, incident.io v2; Linear is GraphQL: use its published schema). Store
-  the spec files under `mocks/specs/<vendor>/` with their source URL and date.
+- New `mocks/` service group (`mocks/compose.yml`, profile `mocks`, ports on 127.0.0.1) using **Prism** (OpenAPI mock server) or **WireMock** driven by each vendor's pinned OpenAPI spec (D25 — instead of building a fleet of custom stateful FastAPI vendor mocks; use WireMock stateful scenarios where write-then-read state is needed, and a schema-driven mock for Linear's GraphQL schema). Store
+  the spec files (GitHub REST, PagerDuty REST v2, Datadog v1/v2, Sentry, Opsgenie, incident.io v2, Linear GraphQL) under `mocks/specs/<vendor>/` with their source URL and date.
 - Each mock: validates auth headers the way the vendor does (401/403 bodies as documented), validates request
   bodies against the spec, returns responses that validate against the spec's response schemas, supports the
   documented pagination and rate-limit headers (429 with `Retry-After`), and serves scenario data that matches

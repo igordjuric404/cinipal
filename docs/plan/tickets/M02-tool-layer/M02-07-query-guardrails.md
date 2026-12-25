@@ -22,7 +22,7 @@ Enforce, in the tool server, that telemetry queries are read only, bounded in du
 ## Scope
 
 - Query checks in `tools/guards.py`, applied by the tool server for every telemetry connector: read-only (no write verbs; for Loki only `query_range`, `query`, `labels`, `label values`; for Prometheus only `query`, `query_range`, `series`, `labels`, `label values`), a maximum time range (env `TOOLS_MAX_RANGE`, default 24h) and a per-call timeout (20 s, as today).
-- Index cap: a call may select at most `TOOLS_MAX_INDICES` (default 5) distinct streams or indices. Count from the parsed query (Loki stream selectors `{...}` separated by `or` or `,`; Prometheus series selectors).
+- Index cap (D25): a call may select at most `TOOLS_MAX_INDICES` (default 5) distinct streams or indices. Do not hand-parse PromQL or LogQL: enforce the cap and read-only constraints via **typed query shapes** (structured tool arguments listing streams/selectors/indices, range, and filters) or upstream parser bindings.
 - Redaction refusal (REQ-GOV-276): the tool server runs the redaction on the result before forwarding. If the redaction raises, the result cannot be parsed for scanning, or the redaction rule set is missing, the server refuses the response (`status: refused, reason: redaction_unavailable`) and returns no data. It never forwards the unredacted text.
 - Refusals write an evidence row with `result_sha256 = null` and `refused = true` (table from M02-05; add the column in this ticket's migration).
 

@@ -31,9 +31,9 @@ item in the master epic because every other M04 ticket needs a signed-in browser
   shells here: sidebar with Investigations, Actions, Integrations, Settings; the routes come in later tickets.
 - Compose service `web` in `control/compose.yml`, included from the root `docker-compose.yml`. It binds
   `127.0.0.1:3100` (new port; check it against the port list in CLAUDE.md).
-- OIDC authorization-code flow with PKCE (S256): `GET /auth/oidc/login` creates a row in `oidc_login_state`
+- OIDC authorization-code flow with PKCE (S256), using **Authlib** (D25 — do not hand-build PKCE, `state`/`nonce`, code exchange, ID token verification, or refresh mechanics): `GET /auth/oidc/login` creates a row in `oidc_login_state`
   (`state`, `nonce`, `code_verifier`, `return_to`, `expires_at`, `org_id`); `GET /auth/oidc/callback` checks `state`,
-  exchanges the code, verifies the ID token (`iss`, `aud`, `nonce`, `exp`), and creates a web session.
+  exchanges the code via Authlib, verifies the ID token (`iss`, `aud`, `nonce`, `exp`), and creates a web session. Keep Postgres sessions, revocation, Slack linking (M04-06), and the two roles (M04-02) in Cinipal. (Leave M04-04's already-landed hand-rolled MCP OAuth entry on `main` as-is.)
 - Postgres tables: `oidc_login_state` (one row per login, deleted on use, expires after 10 min) and
   `web_sessions` (`id`, `org_id`, `user_id`, `token_hash`, `created_at`, `last_seen_at`, `expires_at`, `revoked_at`).
   The session token is random, stored only as a SHA-256 hash.

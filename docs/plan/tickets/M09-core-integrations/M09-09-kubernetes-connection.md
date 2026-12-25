@@ -21,7 +21,7 @@ cluster CA, with read-only RBAC as the authoritative limit and a namespace inclu
 
 ## Scope
 
-- Connector plugin `kubernetes` (M02 interface). `connection` block: `cluster` (name, one per connection), `api_server` (URL), `ca_secret_ref`
+- Connector plugin `kubernetes` (M02 interface), built on the official **`kubernetes`** Python client (`kubernetes.client`, D25 — do not hand-roll API server HTTP, auth, or pagination). `connection` block: `cluster` (name, one per connection), `api_server` (URL), `ca_secret_ref`
   (CA bundle in the M09-01 credential store), `service_account` (namespace and name), `namespace_include_list` (may be empty), `environment`.
 - One cluster per connection (REQ-INT-104): a tool call with a different cluster is refused.
 - TLS (REQ-DEP-081): the API server certificate is verified against the CA from the credential store. No insecure-skip-verify option.
