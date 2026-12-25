@@ -34,7 +34,25 @@ Run continuously (default: 3 parallel worktree workers, push to `origin/main` af
 python3 scripts/local_orchestrator.py run --workers 3 --push-cadence epic
 ```
 
-## 3. Model Routing & Escalation Policy
+## 3. Scoping the Run to Certain Epics
+
+Exclude whole epics from scheduling, or restrict the run to a few epics — e.g. to keep the local run off the frontend epic `M04` while a cloud session works on it:
+
+```bash
+python3 scripts/local_orchestrator.py run --workers 3 --exclude-epic M04
+python3 scripts/local_orchestrator.py run --workers 3 --exclude-epic M04,M07
+python3 scripts/local_orchestrator.py run --workers 3 --only-epic M01 --only-epic M02
+python3 scripts/local_orchestrator.py status --exclude-epic M04   # preview the filtered scope
+```
+
+- Excluded/out-of-scope tickets are never dispatched; they show up as `SKIP`/`HOLD` lines in `run --dry-run` and `status`.
+- **Changing the scope does not interrupt running work.** Workers already in flight always finish; the filter only gates which *new* tickets get picked. To change the scope of an already running orchestrator without restarting it, write `.local-orchestrator/epic-filter.json` — it is re-read before every scheduling pass and overrides the CLI flags:
+  ```json
+  {"exclude_epics": ["M04"], "only_epics": null}
+  ```
+  Write `{}` to clear all filtering, or delete the file to go back to the CLI flags.
+
+## 4. Model Routing & Escalation Policy
 
 | Ticket class | Tickets | Local model | Escalation |
 |---|---|---|---|
@@ -54,7 +72,7 @@ python3 scripts/local_orchestrator.py run --workers 3 --push-cadence epic
   python3 scripts/local_orchestrator.py reset-ticket M01-04
   ```
 
-## 4. How Parallelism, Docker Safety & D6 Commits Work
+## 5. How Parallelism, Docker Safety & D6 Commits Work
 
 - **Scheduling:** Always reads `scripts/plan.py` `ready()`, sorted by `(priority, id)`. Enforces **at most 1 active worker per epic** and **no overlapping shared core directories** (`connector/app/`, `api/`, `db/`, `gateway/`, `control/`, `docs/plan/`).
 - **Worktrees:** Each worker runs headless in `.worktrees/<ticket-id>` on branch `work/<ticket-id>` with:
@@ -64,7 +82,7 @@ python3 scripts/local_orchestrator.py run --workers 3 --push-cadence epic
 - **Diff guardrails:** Before integrating, the orchestrator rejects any diff touching `.env`/credentials, `docs/plan/TRACKER.md`, paths outside the repo, or locked files (`e2e/`, `agent/fixtures/`, `deploy/sim/`) unless the ticket explicitly authorizes a lock update.
 - **Serialized integrator (`.local-orchestrator/integrate.lock`):** One ticket integrates at a time — rebase onto `main`, set `status: done`, append `TRACKER.md` Activity log, run `python3 -I scripts/plan.py --write`, run serialized `plan.py`, `e2e/LOCK.sha256`, `make lint`, and `make test` (avoiding Docker `cinipal-unit:latest` tag/container collisions), squash-commit one D6 commit (`<ticket-id>: <title>`) onto `main`, remove the worktree, and push on epic completion (`--push-cadence epic|ticket|never`).
 
-## 5. Automated Local Review Pass (SWE-2.1 Max)
+## 6. Automated Local Review Pass (SWE-2.1 Max)
 
 After tickets land on `main`, the orchestrator automatically runs a local `devin -p` code review pass on free **SWE-2.1 Max** (`--review-model swe-2-1-max`):
 
@@ -82,7 +100,7 @@ After tickets land on `main`, the orchestrator automatically runs a local `devin
   python3 scripts/local_orchestrator.py run --workers 3 --no-review
   ```
 
-## 6. Crash Recovery & Handover Reports
+## 7. Crash Recovery & Handover Reports
 
 - **Crash-safe state:** `.local-orchestrator/state.json` (git-ignored) is written atomically (`fsync` + `os.replace`). On restart after a crash or `Ctrl-C`, dead `running` workers are reconciled automatically without losing attempt counts.
 - **Logs & ATIF exports:** Stored per run under `.local-orchestrator/runs/<UTC>/` (prompt, stdout/stderr log, ATIF `--export` JSON, check logs, escalation bundles, and `REPORT-<date>.md`).
