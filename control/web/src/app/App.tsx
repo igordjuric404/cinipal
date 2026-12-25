@@ -5,8 +5,15 @@ import { ApiError } from "../api/client";
 import { SESSION_KEY } from "../auth/session";
 import { SignInPage } from "../auth/SignInPage";
 import { CrashPage, NotFoundPage } from "../ui/states";
-import { pages } from "./pages";
+import { type PageModule, pages } from "./pages";
+import { placeholderPages } from "./Placeholders";
 import { RequirePermission, RequireSession } from "./Shell";
+
+export function getAllPages(): PageModule[] {
+  const existingPaths = new Set(pages.map((p) => p.path));
+  const placeholders = placeholderPages.filter((p) => !existingPaths.has(p.path));
+  return [...pages, ...placeholders];
+}
 
 export function createQueryClient(): QueryClient {
   // Any 401 means the session ended: the shell then sends the person to the sign-in page.
@@ -28,6 +35,10 @@ export function createQueryClient(): QueryClient {
 }
 
 export function createRoutes(extraRoutes: RouteObject[] = []): RouteObject[] {
+  const allPages = getAllPages();
+  const homePage = allPages.find((page) => page.path === "");
+  const nonIndexPages = allPages.filter((page) => page.path !== "");
+
   return [
     { path: "/sign-in", element: <SignInPage />, errorElement: <CrashPage /> },
     ...extraRoutes,
@@ -36,8 +47,12 @@ export function createRoutes(extraRoutes: RouteObject[] = []): RouteObject[] {
       element: <RequireSession />,
       errorElement: <CrashPage />,
       children: [
-        { index: true, element: <Navigate to="/investigations" replace /> },
-        ...pages.map((page) => ({
+        {
+          index: true,
+          element: homePage ? <RequirePermission page={homePage} /> : <Navigate to="/investigations" replace />,
+          errorElement: <CrashPage />,
+        },
+        ...nonIndexPages.map((page) => ({
           path: page.path,
           element: <RequirePermission page={page} />,
           errorElement: <CrashPage />,

@@ -1,12 +1,16 @@
-import { screen, waitFor } from "@testing-library/react";
+import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { ACCOUNTS } from "../../mocks/accounts";
 import { db } from "../../mocks/db";
 import { renderApp } from "../../test/render";
 import { server } from "../../test/setup";
 
-describe("Chat and Deep Investigation (M04-12)", () => {
+describe("Chat and Deep Investigation (M04-12 + Wave 1A)", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+  });
+
   it("opens chat from Investigations, escalates once on Deep Investigation, and links both ways", async () => {
     const { router, user } = renderApp("/investigations", "member");
 
@@ -17,7 +21,8 @@ describe("Chat and Deep Investigation (M04-12)", () => {
     await user.type(chatInput, "orders-sync latency spiked after deploy");
     await user.click(screen.getByRole("button", { name: "Send" }));
 
-    expect(await screen.findByText("orders-sync latency spiked after deploy")).toBeVisible();
+    const conversation = screen.getByRole("region", { name: "Chat conversation" });
+    expect(await within(conversation).findByText("orders-sync latency spiked after deploy")).toBeVisible();
     await waitFor(() => expect(router.state.location.pathname).toMatch(/^\/chat\/chat-/));
 
     const beforeCount = db.investigations.length;
@@ -48,7 +53,8 @@ describe("Chat and Deep Investigation (M04-12)", () => {
     const chatInput = await screen.findByLabelText("Chat message");
     await user.type(chatInput, "Seeing 500s on payment-webhook");
     await user.click(screen.getByRole("button", { name: "Send" }));
-    expect(await screen.findByText("Seeing 500s on payment-webhook")).toBeVisible();
+    const conversation = screen.getByRole("region", { name: "Chat conversation" });
+    expect(await within(conversation).findByText("Seeing 500s on payment-webhook")).toBeVisible();
 
     const beforeCount = db.investigations.length;
     await user.type(chatInput, "/rca");
@@ -66,6 +72,60 @@ describe("Chat and Deep Investigation (M04-12)", () => {
 
     expect(await screen.findByText("This chat is already escalated to an investigation.")).toBeVisible();
     expect(db.investigations).toHaveLength(beforeCount + 1);
+  });
+
+  it("renders rich responses with Markdown tables, sparklines, citations, auto-naming, inline rename, owner toggle, and persists across reload", async () => {
+    const { router, user } = renderApp("/chat", "member");
+
+    const chatInput = await screen.findByLabelText("Chat message");
+    await user.type(chatInput, "/metrics Check @orders-sync queue backlog");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+
+    // Rich response includes a table, sparklines, citations, and action buttons
+    expect(await screen.findByRole("table")).toBeVisible();
+    expect(screen.getByLabelText("Inline metric sparklines")).toBeVisible();
+    expect(screen.getAllByRole("link", { name: /\[1\]/ }).length).toBeGreaterThan(0);
+
+    // Auto-named title from first message
+    expect(screen.getByRole("heading", { name: /Check orders-sync queue backlog/i })).toBeVisible();
+
+    // Create task and Save to knowledge actions work
+    await user.click(screen.getByRole("button", { name: "Create task" }));
+    expect(screen.getByRole("button", { name: "Task created ✓" })).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "Save to knowledge" }));
+    expect(screen.getByRole("button", { name: "Saved to knowledge ✓" })).toBeDisabled();
+
+    // Inline rename + owner toggle
+    await user.click(screen.getByRole("button", { name: "Rename" }));
+    const titleInput = screen.getByLabelText("Chat title");
+    await user.clear(titleInput);
+    await user.type(titleInput, "Queue backlog triage{Enter}");
+    expect(await screen.findByRole("heading", { name: "Queue backlog triage" })).toBeVisible();
+
+    await user.click(screen.getByRole("button", { name: "Organization" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Organization" })).toHaveAttribute("aria-pressed", "true"));
+
+    // Simulate reload: thread & messages persist from MSW store
+    const chatUrl = router.state.location.pathname;
+    cleanup();
+    renderApp(chatUrl, "member");
+    expect(await screen.findByRole("heading", { name: "Queue backlog triage" })).toBeVisible();
+    expect(await screen.findByRole("table")).toBeVisible();
+  });
+
+  it("shows / skills and @ mention autocomplete menus and inserts selected tokens", async () => {
+    const { user } = renderApp("/chat", "member");
+
+    const chatInput = (await screen.findByLabelText("Chat message")) as HTMLInputElement;
+    await user.type(chatInput, "/me");
+    const skillsMenu = await screen.findByRole("listbox", { name: "Skills menu" });
+    await user.click(within(skillsMenu).getByRole("option", { name: /\/metrics/ }));
+    expect(chatInput.value).toBe("/metrics ");
+
+    await user.type(chatInput, "@orders");
+    const mentionsMenu = await screen.findByRole("listbox", { name: "Mentions menu" });
+    await user.click(within(mentionsMenu).getByRole("option", { name: /@orders-sync/ }));
+    expect(chatInput.value).toBe("/metrics @orders-sync ");
   });
 
   it("disables chat and Deep Investigation when the user lacks investigations.run", async () => {

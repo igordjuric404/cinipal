@@ -8,6 +8,11 @@ import { server } from "../test/setup";
 
 const nav = async () => within(await screen.findByRole("navigation", { name: "Main" }));
 
+async function openProfileMenu(user: ReturnType<typeof renderApp>["user"]) {
+  const trigger = await screen.findByRole("button", { name: /Admin|Member/i });
+  await user.click(trigger);
+}
+
 describe("sign-in", () => {
   it("sends a visitor to sign in and offers the provider with the way back", async () => {
     const { router } = renderApp("/settings?tab=keys");
@@ -43,12 +48,26 @@ describe("sign-in", () => {
 });
 
 describe("shell", () => {
-  it("opens Investigations and shows an admin every page", async () => {
+  it("opens Home at / and shows an admin every grouped nav item plus New investigation CTA", async () => {
     const { router } = renderApp("/", "admin");
     const links = (await nav()).getAllByRole("link").map((link) => link.textContent);
-    expect(links).toEqual(["Investigations", "Actions", "Knowledge", "Integrations", "Settings"]);
-    expect(router.state.location.pathname).toBe("/investigations");
-    await waitFor(() => expect(document.title).toBe("Investigations · Cinipal"));
+    expect(links).toEqual([
+      "Home",
+      "Chat",
+      "Investigations",
+      "On-call",
+      "Workers",
+      "Issues",
+      "Tasks",
+      "Knowledge",
+      "Actions",
+      "Integrations",
+      "Analytics",
+      "Settings",
+    ]);
+    expect(screen.getByRole("link", { name: /New investigation/ })).toHaveAttribute("href", "/investigations");
+    expect(router.state.location.pathname).toBe("/");
+    await waitFor(() => expect(document.title).toBe("Home · Cinipal"));
   });
 
   it("hides Actions from a member and blocks its URL", async () => {
@@ -57,11 +76,21 @@ describe("shell", () => {
     expect((await nav()).queryByRole("link", { name: "Actions" })).not.toBeInTheDocument();
   });
 
-  it("signs out, forgets cached data and goes to the sign-in page", async () => {
+  it("renders placeholder routes for On-call, Workers, Issues, Tasks, and Analytics", async () => {
+    const { user } = renderApp("/", "admin");
+    const navigation = await nav();
+    await user.click(navigation.getByRole("link", { name: "On-call" }));
+    expect(await screen.findByRole("heading", { name: "On-call" })).toBeVisible();
+    await user.click(navigation.getByRole("link", { name: "Tasks" }));
+    expect(await screen.findByRole("heading", { name: "Tasks" })).toBeVisible();
+  });
+
+  it("signs out from the bottom profile menu, forgets cached data and goes to the sign-in page", async () => {
     const { client, user } = renderApp("/", "admin");
     await screen.findByRole("navigation", { name: "Main" });
     client.setQueryData(["private"], "x");
-    await user.click(screen.getByRole("button", { name: "Sign out" }));
+    await openProfileMenu(user);
+    await user.click(screen.getByRole("menuitem", { name: "Sign out" }));
     expect(await screen.findByRole("heading", { name: "Sign in" })).toBeVisible();
     expect(client.getQueryData(["private"])).toBeUndefined();
   });
@@ -69,7 +98,8 @@ describe("shell", () => {
   it("keeps the person signed in when sign-out fails", async () => {
     server.use(http.post("/auth/logout", () => HttpResponse.json({}, { status: 500 })));
     const { user } = renderApp("/", "admin");
-    await user.click(await screen.findByRole("button", { name: "Sign out" }));
+    await openProfileMenu(user);
+    await user.click(screen.getByRole("menuitem", { name: "Sign out" }));
     expect(await screen.findByText("Sign-out failed. Try again.")).toBeVisible();
     expect(await nav()).toBeTruthy();
   });
@@ -96,5 +126,23 @@ describe("shell", () => {
     server.resetHandlers();
     await user.click(retry);
     expect(await screen.findByRole("heading", { name: "Sign in" })).toBeVisible();
+  });
+
+  it("supports the Slack account link code flow in Settings Account management", async () => {
+    window.localStorage.clear();
+    const { user } = renderApp("/settings/account", "admin");
+    expect(await screen.findByRole("heading", { name: "Account management" })).toBeVisible();
+    expect(screen.getByText("Not linked")).toBeVisible();
+
+    await user.click(screen.getByRole("button", { name: "Generate link code" }));
+    const codeEl = await screen.findByTestId("slack-link-code");
+    expect(codeEl.textContent).toMatch(/^\/cinipal link CINIPAL-[A-Z0-9]{4}-[A-Z0-9]{4}$/);
+
+    await user.click(screen.getByRole("button", { name: "Verify & complete link" }));
+    expect(await screen.findByText("Linked")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Unlink Slack" })).toBeVisible();
+
+    await user.click(screen.getByRole("button", { name: "Unlink Slack" }));
+    expect(await screen.findByText("Not linked")).toBeVisible();
   });
 });
