@@ -56,7 +56,7 @@ def create_app(settings: Settings, store: AuthStore, org_id: str, *, oidc: OidcC
                clock: Clock = utc_now, rate_limiter: RateLimiter | None = None,
                events_rate_limiter: RateLimiter | None = None,
                routers: Sequence[APIRouter] = (), limit_store=None, audit_store=None,
-               secret_store=None) -> FastAPI:
+               secret_store=None, connection_store=None, connection_service=None) -> FastAPI:
     oidc = oidc or OidcClient(settings)
     sessions = SessionService(settings, store, oidc, clock)
     rate_limiter = rate_limiter or MemoryRateLimiter()
@@ -83,6 +83,8 @@ def create_app(settings: Settings, store: AuthStore, org_id: str, *, oidc: OidcC
     app.state.limit_store = limit_store if limit_store is not None else getattr(store, "db", None)
     app.state.audit_store = audit_store if audit_store is not None else getattr(store, "db", None)
     app.state.secret_store = secret_store
+    app.state.connection_store = connection_store
+    app.state.connection_service = connection_service
     register_error_handlers(app)
 
     @app.middleware("http")
@@ -133,6 +135,7 @@ def create_app(settings: Settings, store: AuthStore, org_id: str, *, oidc: OidcC
 
     app.include_router(auth.router)
     app.include_router(connections.router)
+    app.include_router(connections.router, prefix="/api/v1")
     app.include_router(keys.router)
     app.include_router(users.router)
     app.include_router(limits_api.router)
