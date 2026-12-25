@@ -39,6 +39,7 @@ append-only row to `audit_events` (`app/audit.py`): identity fields and referenc
 |---|---|
 | `app/main.py` | Start, domain guard, Bolt handlers, HTTP API. |
 | `app/flow.py` | The incident flow and the click handling. |
+| `app/access.py` | Session owner follow-up gate (`can_follow_up`, `require_follow_up`) and admin trigger gate (`require_role`, `require_trigger_admin`). |
 | `app/agent.py` | `docker run` for one turn, stdout reader, time limit. |
 | `app/messages.py` | Pure text and block builders. No Slack calls. Easy to test. |
 | `app/outbound.py` | HTTP client for integration calls (`orders-sync`). Each call writes one `integration_call` row to `audit_events`. |
@@ -47,7 +48,7 @@ append-only row to `audit_events` (`app/audit.py`): identity fields and referenc
 | `app/runbook.py` | Feature B: the runbook draft turn, its buttons, the edit modal, saved drafts. |
 | `app/judge.py` | Demo only: the pinned judge button in `#incidents` and its guards. |
 
-Settings besides `.env`: `LOKI_URL`, `PROM_URL`, `GRAFANA_URL` are passed to the agent. If `.env` does not set them, the connector uses `http://lgtm:3100`, `http://lgtm:9090`, `http://lgtm:3000` (the lgtm container in this stack). Also `ORDERS_SYNC_URL` (default `http://orders-sync:8080`), `AGENT_IMAGE`, `AGENT_NETWORK`, `AGENT_TURN_TIMEOUT`.
+Settings besides `.env`: `LOKI_URL`, `PROM_URL`, `GRAFANA_URL` are passed to the agent. If `.env` does not set them, the connector uses `http://lgtm:3100`, `http://lgtm:9090`, `http://lgtm:3000` (the lgtm container in this stack). Also `ORDERS_SYNC_URL` (default `http://orders-sync:8080`), `AGENT_IMAGE`, `AGENT_NETWORK`, `AGENT_TURN_TIMEOUT`, and `CINIPAL_ADMIN_SLACK_IDS` (comma-separated Slack user IDs treated as admins by `app/access.py` as an interim fallback until M04 roles are wired everywhere).
 
 ## Run
 
