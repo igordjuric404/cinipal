@@ -1,0 +1,101 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CinipalPostmortem",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "skill_id",
+    "title",
+    "summary",
+    "impact",
+    "timeline",
+    "root_cause_chain",
+    "detection",
+    "what_went_well",
+    "follow_up",
+    "suggested_alerts",
+    "suggested_tests"
+  ],
+  "properties": {
+    "skill_id": {
+      "type": "string",
+      "const": "postmortem"
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1
+    },
+    "summary": {
+      "type": "string",
+      "minLength": 1
+    },
+    "impact": {
+      "type": "string",
+      "minLength": 1
+    },
+    "timeline": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["time", "event", "evidence_ref"],
+        "properties": {
+          "time": { "type": "string", "minLength": 1 },
+          "event": { "type": "string", "minLength": 1 },
+          "evidence_ref": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "root_cause_chain": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["step", "evidence_ref"],
+        "properties": {
+          "step": { "type": "string", "minLength": 1 },
+          "evidence_ref": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "detection": {
+      "type": "string",
+      "minLength": 1
+    },
+    "what_went_well": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "follow_up": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "suggested_alerts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "expression", "why", "evidence_ref"],
+        "properties": {
+          "name": { "type": "string", "minLength": 1 },
+          "expression": { "type": "string", "minLength": 1 },
+          "why": { "type": "string", "minLength": 1 },
+          "evidence_ref": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "suggested_tests": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["description", "evidence_ref"],
+        "properties": {
+          "description": { "type": "string", "minLength": 1 },
+          "evidence_ref": { "type": "string", "minLength": 1 }
+        }
+      }
+    }
+  }
+}
