@@ -822,6 +822,18 @@ class SecretStore:
             purpose=restored.purpose,
         )
 
+    def active_secret(
+        self,
+        connection: str,
+        purpose: str,
+        *,
+        org: str | None = None,
+    ) -> SecretRecord | None:
+        """Return the currently active secret record for (connection, purpose), or None."""
+        purpose = _validate_purpose(purpose)
+        rows = self.repo.list_for_connection(connection, org_id=org, purpose=purpose)
+        return next((r for r in rows if r.status == "active"), None)
+
     def revoke_all(self, connection: str, *, org: str | None = None) -> int:
         """Revoke and zero every secret for a connection and mark it credentials_revoked."""
         count = self.repo.revoke_all(connection, org_id=org)

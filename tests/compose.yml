@@ -20,6 +20,7 @@ services:
       - ../analytics:/repo/analytics:ro
       - ../api:/repo/api:ro
       - ../common:/repo/common:ro
+      - ../connectors:/repo/connectors:ro
       - ../connector:/repo/connector:ro
       - ../control:/repo/control:ro
       - ../tools:/repo/tools:ro

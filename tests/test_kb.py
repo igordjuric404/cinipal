@@ -32,6 +32,9 @@ def test_front_matter_missing_or_unclosed_is_empty(text):
     ("", None),
     (None, None),
     ("!!!", None),
+    ("a--b", "a-b"),  # cleaned, where a skill name is refused (app/skills.py)
+    ("-A_b-", "a-b"),
+    ("a" * 64, "a" * 48),
 ])
 def test_clean_id(value, expected):
     assert kb.clean_id(value) == expected
