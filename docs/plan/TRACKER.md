@@ -47,12 +47,12 @@ then run `make plan`. Tickets that wait on an open decision are not listed as re
 
 ## Board
 
-**167 live tickets in 18 epics** (10 dropped). Requirements done: 24 of 632. todo: 157 · in-progress: 0 · review: 0 · blocked: 0 · needs-attention: 0 · done: 10 · dropped: 10
+**167 live tickets in 18 epics** (10 dropped). Requirements done: 28 of 632. todo: 156 · in-progress: 0 · review: 0 · blocked: 0 · needs-attention: 0 · done: 11 · dropped: 10
 
 | Epic | Title | Phase | Status | Tickets | todo | in progress | review | blocked | attention | done |
 |---|---|---|---|---|---|---|---|---|---|---|
 | [M01](tickets/M01-state-store/EPIC.md) | State store and durable runs | 1 | todo | 6 | 5 | 0 | 0 | 0 | 0 | 1 |
-| [M02](tickets/M02-tool-layer/EPIC.md) | Tool layer and connector framework | 1 | todo | 15 | 11 | 0 | 0 | 0 | 0 | 3 |
+| [M02](tickets/M02-tool-layer/EPIC.md) | Tool layer and connector framework | 1 | todo | 15 | 10 | 0 | 0 | 0 | 0 | 4 |
 | [M03](tickets/M03-policy-engine/EPIC.md) | Policy engine and approval lifecycle | 1 | todo | 15 | 15 | 0 | 0 | 0 | 0 | 0 |
 | [M04](tickets/M04-web-app/EPIC.md) | Web app shell, sign-in, roles | 1 | todo | 15 | 14 | 0 | 0 | 0 | 0 | 0 |
 | [M05](tickets/M05-alert-ingestion/EPIC.md) | Alert ingestion and triggers | 1 | todo | 5 | 5 | 0 | 0 | 0 | 0 | 0 |
@@ -80,22 +80,27 @@ See "Needs your attention" above and [DECISIONS.md](DECISIONS.md).
 
 - none
 
-### Ready to start (14: todo, every dependency done)
+### Ready to start (19: todo, every dependency done)
 
 - [M01-02](tickets/M01-state-store/M01-02-durable-workflow-steps.md) P0 Durable investigation workflow and step records
-- [M02-03](tickets/M02-tool-layer/M02-03-connection-model-verify.md) P0 Connection model, save-verify-rollback and health status
+- [M02-04](tickets/M02-tool-layer/M02-04-credential-injection.md) P0 Credential injection and write-credential isolation
 - [M03-01](tickets/M03-policy-engine/M03-01-tool-registry.md) P0 Tool registry and read/write classification
 - [M04-01](tickets/M04-web-app/M04-01-web-shell-browser-sign-in.md) P0 Web app shell and browser sign-in (OIDC PKCE, secure cookies, CSRF)
 - [M06-01](tickets/M06-audit-redaction/M06-01-audit-event-model.md) P0 Audit event model and append-only store
+- [M09-01](tickets/M09-core-integrations/M09-01-connection-registry.md) P0 Connection registry, secrets and environment scoping
 - [M13-08](tickets/M13-evals-models/M13-08-codex-verify-backend.md) P0 Agent backend layer and Codex backend for verification only (enforced)
 - [M07-01](tickets/M07-investigation-core/M07-01-hypothesis-ledger.md) P1 Hypothesis ledger: candidates, status, ruled-out evidence
+- [M09-15](tickets/M09-core-integrations/M09-15-vendor-api-mocks.md) P1 Vendor API mocks built from official API specs
 - [M10-06](tickets/M10-knowledge/M10-06-skill-store-format-validation.md) P1 Skill store, SKILL.md format and validation
 - [M10-13](tickets/M10-knowledge/M10-13-feedback-capture-thumbs.md) P1 Thumbs feedback capture on investigations
+- [M10-15](tickets/M10-knowledge/M10-15-setup-checklist-connection-health.md) P1 Setup checklist gate and per-integration connection health
+- [M11-05](tickets/M11-surfaces/M11-05-slack-app-connection.md) P1 Slack app: fixed scopes, channels:join default and connected-state health
 - [M12-03](tickets/M12-metering-analytics/M12-03-usage-ledger-cost.md) P1 Usage ledger and per-turn token and cost capture
 - [M15-02](tickets/M15-workers-tasks/M15-02-owner-and-admin-checks.md) P1 Session owner and admin checks
 - [M15-03](tickets/M15-workers-tasks/M15-03-posting-controls.md) P1 Incident posting controls - proactive switch, pinned summary, mentions always answered
 - [M17-04](tickets/M17-gateway-hardening/M17-04-container-hardening.md) P1 Container hardening - non-root, no escalation, dropped capabilities
 - [M17-11](tickets/M17-gateway-hardening/M17-11-prompt-injection-defenses.md) P1 Prompt-injection defenses
+- [M18-01](tickets/M18-more-surfaces/M18-01-elasticsearch-connection-keys.md) P1 Elasticsearch Cloud connection keys (read-only, user key)
 
 ### M01 State store and durable runs
 
@@ -114,7 +119,7 @@ See "Needs your attention" above and [DECISIONS.md](DECISIONS.md).
 |---|---|---|---|---|---|---|
 | [M02-01](tickets/M02-tool-layer/M02-01-tool-registry-permissions.md) | Tool registry and permission model | P0 | M | done | M01-01 | 4 |
 | [M02-02](tickets/M02-tool-layer/M02-02-secret-store.md) | Encrypted secret store | P0 | M | done | M01-01 | 3 |
-| [M02-03](tickets/M02-tool-layer/M02-03-connection-model-verify.md) | Connection model, save-verify-rollback and health status | P0 | M | todo | M02-01, M02-02, M01-01 | 4 |
+| [M02-03](tickets/M02-tool-layer/M02-03-connection-model-verify.md) | Connection model, save-verify-rollback and health status | P0 | M | done | M02-01, M02-02, M01-01 | 4 |
 | [M02-04](tickets/M02-tool-layer/M02-04-credential-injection.md) | Credential injection and write-credential isolation | P0 | M | todo | M02-02, M02-03 | 3 |
 | [M02-05](tickets/M02-tool-layer/M02-05-tool-server-boundary.md) | Tool server boundary and evidence ledger | P0 | M | todo | M01-01, M02-01, M02-04, M06-02, M17-07 | 1 |
 | [M02-06](tickets/M02-tool-layer/M02-06-execution-gate.md) | Execution gate - permission re-check at approval and before run | P0 | M | todo | M02-01, M02-03, M02-05, M03-03, M03-05 | 4 |
@@ -395,3 +400,4 @@ Newest last. One line per change: date, who, what. Never delete lines.
 | 2026-12-25 | local-orchestrator | M10-12 done (Link investigations to Issues) |
 | 2026-12-25 | local-orchestrator | M10-02 done (Alert-linked runbooks and relevance retrieval) |
 | 2026-12-25 | local-orchestrator | M17-01 done (AES-256 encryption at rest) |
+| 2026-12-25 | local-orchestrator | M02-03 done (Connection model, save-verify-rollback and health status) |

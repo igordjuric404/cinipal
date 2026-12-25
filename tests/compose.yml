@@ -21,6 +21,7 @@ services:
       - ../api:/repo/api:ro
       - ../common:/repo/common:ro
       - ../secrets_store:/repo/secrets_store:ro
+      - ../connectors:/repo/connectors:ro
       - ../connector:/repo/connector:ro
       - ../control:/repo/control:ro
       - ../tools:/repo/tools:ro

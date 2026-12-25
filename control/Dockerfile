@@ -29,6 +29,8 @@ COPY analytics ./analytics
 COPY api ./api
 COPY common ./common
 COPY secrets_store ./secrets_store
+COPY connectors ./connectors
+COPY tools ./tools
 COPY gateway ./gateway
 COPY control/*.py ./control/
 COPY control/api ./control/api

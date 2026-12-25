@@ -13,6 +13,7 @@ from slack_bolt.adapter.socket_mode import SocketModeHandler
 from slack_bolt.request import BoltRequest
 from slack_sdk import WebClient
 
+from connectors.demo import ensure_demo_connections_for_store
 from tools.registry import registry_for_store, seed_demo_tools
 
 from . import audit, kb, metering
@@ -60,6 +61,7 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
         print(f"audit import failed: {redact(e)}", flush=True)
     events = EventLog(event_log_path, store=store, org_id=org_id)
     tool_registry = registry_for_store(store)
+    ensure_demo_connections_for_store(store, org_id)
     seed_demo_tools(tool_registry, org_id)
     flow = Flow(
         app.client, auth["user_id"], auth.get("bot_id", ""), events,

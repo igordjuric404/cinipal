@@ -43,7 +43,8 @@ async def _refresh_loop(sessions: SessionService) -> None:
 
 def create_app(settings: Settings, store: AuthStore, org_id: str, *, oidc: OidcClient | None = None,
                clock: Clock = utc_now, rate_limiter: RateLimiter | None = None,
-               routers: Sequence[APIRouter] = (), limit_store=None, secret_store=None) -> FastAPI:
+               routers: Sequence[APIRouter] = (), limit_store=None, secret_store=None,
+               connection_store=None, connection_service=None) -> FastAPI:
     oidc = oidc or OidcClient(settings)
     sessions = SessionService(settings, store, oidc, clock)
     rate_limiter = rate_limiter or MemoryRateLimiter()
@@ -63,6 +64,8 @@ def create_app(settings: Settings, store: AuthStore, org_id: str, *, oidc: OidcC
     app.state.rate_limiter = rate_limiter
     app.state.limit_store = limit_store if limit_store is not None else getattr(store, "db", None)
     app.state.secret_store = secret_store
+    app.state.connection_store = connection_store
+    app.state.connection_service = connection_service
     register_error_handlers(app)
 
     @app.middleware("http")

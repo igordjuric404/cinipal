@@ -10,6 +10,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY connector/app ./app
 COPY tools ./tools
 COPY common ./common
+COPY connectors ./connectors
 COPY db/migrations /opt/cinipal/migrations
 ENV PYTHONUNBUFFERED=1
 EXPOSE 8070
