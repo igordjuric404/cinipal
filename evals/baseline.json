@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "selected_model": "cursor/composer-1",
+  "cases": {
+    "stale-prices": {
+      "runbook": "stale-prices",
+      "pass_rate": 1.0,
+      "mean_cost_usd": 0.04,
+      "p50_latency_s": 18.0,
+      "p90_latency_s": 24.0
+    },
+    "db-pool": {
+      "runbook": "db-pool",
+      "pass_rate": 1.0,
+      "mean_cost_usd": 0.05,
+      "p50_latency_s": 20.0,
+      "p90_latency_s": 28.0
+    }
+  }
+}

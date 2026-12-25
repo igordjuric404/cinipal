@@ -133,12 +133,21 @@ demo-ready:
 	$(MAKE) reset
 	$(DC) run --rm -v "$(CURDIR)/scripts:/checks:ro" e2e /checks/end_state.py
 
+.PHONY: eval-gate eval-baseline
+eval-gate:
+	python3 scripts/check_backend_guard.py eval-gate
+	python3 evals/gate.py --offline $(if $(BASE),--base $(BASE),)
+
+eval-baseline:
+	python3 evals/gate.py --write-baseline --results evals/results/recorded.json --baseline evals/baseline.json
+
 # The full check before a deploy or a demo. Uses Slack and Claude (real agent runs cost money).
 # Stops at the first failure. e2e-ask runs once, so its 7-minute spacing rule holds.
 gate:
 	python3 scripts/check_backend_guard.py gate
 	$(MAKE) lint
 	$(MAKE) test
+	$(MAKE) eval-gate
 	$(MAKE) e2e-demo
 	$(MAKE) e2e-strict
 	$(MAKE) e2e-ask
