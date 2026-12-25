@@ -23,7 +23,7 @@ Let a user create, list, edit and delete the Worker's own schedules from Slack, 
 ## Scope
 
 - Table `schedules` (M01): `id`, `org_id`, `worker_id` (from M15-04), `channel_id`, `created_by`, `kind` (once or recurring), `run_at`, `every` (integer), `unit` (hour or day), `timezone` (IANA name), `instructions` (text), `status` (active, paused, deleted), `next_run_at`, `last_run_at`.
-- Scheduler: a loop in a new module `connector/app/scheduler.py` that claims due rows with `SELECT ... FOR UPDATE SKIP LOCKED`, advances `next_run_at` in the same transaction, and enqueues a `schedule` turn on the channel queue. Restart-safe: an unfinished claim is re-run once, with the turn's idempotency key.
+- Scheduler (D4 / D25): use **DBOS Python** scheduled workflows / durable timers on Postgres (`connector/app/scheduler.py`) instead of building a second hand-rolled `SELECT ... FOR UPDATE SKIP LOCKED` scheduler loop. DBOS triggers the tick/workflow durably across restarts; the workflow reads due `schedules` rows, advances `next_run_at` in the same transaction, and enqueues the `schedule` turn with an idempotency key so a fired schedule runs once and only once.
 - New agent turn `schedule`: `agent/prompt-schedule.md` and `agent/schema-schedule.json`. Output is either `{action: create|list|edit|delete, ...}` or `{ask: "<question>"}` when the time or timezone is ambiguous. The connector writes rows only after the turn returns; the agent never writes.
 - Slack entry: `@Cinipal` in the channel with the schedule request. A new `schedule` turn is run; list, edit and delete use the same turn plus Block Kit buttons for confirm.
 - Ownership: the creator or an admin may edit or delete. Other members get a refusal.
@@ -43,7 +43,7 @@ Let a user create, list, edit and delete the Worker's own schedules from Slack, 
 ## Tests
 
 - New unit tests `tests/test_schedules.py`: next-run computation (hour and day, DST), schema validation of `schedule` output, ambiguity handling with a fake turn result, ownership checks. No network.
-- Scheduler claim logic tested against a real Postgres in a new integration script `scripts/schedule_check.py` (unlocked), run through the compose mount pattern in `CLAUDE.md`, because SKIP LOCKED needs Postgres.
+- Scheduler durability tested against a real Postgres in a new integration script `scripts/schedule_check.py` (unlocked), run through the compose mount pattern in `CLAUDE.md`, verifying DBOS scheduled execution and single-fire idempotency across restarts.
 - `make test` and `make lint` green. `e2e/` is locked and is not edited.
 
 ## Requirements covered

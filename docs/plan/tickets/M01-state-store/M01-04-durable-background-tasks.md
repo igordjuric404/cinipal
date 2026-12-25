@@ -22,9 +22,9 @@ Model a background task as a durable row with its sandbox volume and session ref
 
 ## Scope
 
-- Table `tasks(id, org_id, investigation_id, kind, state, sandbox_volume, agent_session_id, memory_ref, wake_at, created_at, updated_at)`. `state` is `queued | running | standby | done | failed`. `kind` is `verify`, `runbook`, `judge_timer` for now.
+- Table `tasks(id, org_id, investigation_id, workflow_id, kind, state, sandbox_volume, agent_session_id, memory_ref, wake_at, created_at, updated_at)`. `state` is `queued | running | standby | done | failed`. `kind` is `verify`, `runbook`, `judge_timer` for now.
 - `sandboxes` (from M01-01) is the record that maps a task to its volume. The task keeps the session id; memory is the investigation's `ledger_entries` rows, so no extra memory store.
-- On start, `connector/app/tasks.py` finds every task in `standby` or `running` and resumes it: `standby` tasks wait for their trigger (approval click, timer); `running` tasks with a dead worker lease are re-queued through the job table (M01-02).
+- Durable execution, standby waits, timers, and crash recovery use **DBOS Python** (MIT, D4 / D25) on Postgres instead of a hand-rolled lease/reclaim loop: `standby` tasks park on DBOS durable events/timers (`DBOS.recv` / `DBOS.sleep` or scheduled wake) waiting for their trigger (approval click, timer); `running` tasks whose worker died are recovered by DBOS workflow recovery on startup. Cinipal's never-redispatch-an-unknown-write rule (D18) applies on top: read-only steps resume automatically, while any step that may have written is marked `failed` for reconciliation and never re-dispatched.
 - Move the judge timers and runbook drafts from files to `tasks` and `proposals`. Apply the redaction and cut-over rules from M01-06 before importing them once at start; the JSON files stop being the source of truth.
 - Resume path: a verify turn for a task in `standby` runs `claude --resume <agent_session_id>` on `sandbox_volume`, as today, and the task moves to `done` on success.
 
@@ -32,7 +32,7 @@ Model a background task as a durable row with its sandbox volume and session ref
 
 - [ ] A task in `standby` survives `docker compose restart connector` and appears in the restored list with the same `sandbox_volume` and `agent_session_id`.
 - [ ] After a restart, an Approve click for the parked fix runs the verify turn on the same volume, and the turn reports the same session id (`agent_resumed.session_id` equals the one before the restart).
-- [ ] A task whose worker died while `running` is re-queued once its lease expires, and it is not run twice (unit test with two workers).
+- [ ] A task whose worker died while `running` is recovered by DBOS on restart and is not run twice (integration/unit test with two workers); an uncertain write step is marked `failed` rather than redispatched.
 - [ ] A judge timer that was due while the connector was down fires after the restart (`wake_at` in the past).
 - [ ] The runbook draft survives a restart and its sha check still works (existing rule in `runbook.py`).
 - [ ] The sandbox volume is not deleted when a task ends; deletion stays a separate, explicit action.
@@ -51,5 +51,6 @@ Model a background task as a durable row with its sandbox volume and session ref
 
 ## Notes
 
-- Cross-epic: M10 (memories and knowledge are stored as Postgres rows; the task's memory reference points there), M15 (persistent workers and scheduled tasks build on this table), M16 (multi-step plans).
+- **Precondition (D4 / D25):** `M01-02` must be on **DBOS Python** before `M01-04` starts. If `M01-02` was already built locally from the earlier hand-rolled spec, migrate `M01-02` onto DBOS first so `M01-04` builds directly on DBOS recovery and durable waits.
+- Cross-epic: M10 (memories and knowledge are stored as Postgres rows; the task's memory reference points there), M15 (persistent workers and scheduled tasks build on DBOS and this table), M16 (multi-step plans).
 - Question: Should a `running` task whose worker died be retried from its last step, or marked `failed` and shown to the owner? This ticket assumes retry from the last `done` step. **Default (applies unless the owner objects):** resume from the last `done` step only when the next step is read-only; a step that may have written is marked `failed` and shown to the owner.

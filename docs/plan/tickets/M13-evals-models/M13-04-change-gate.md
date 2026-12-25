@@ -26,8 +26,8 @@ Make every change to an agent prompt, schema, model setting, critical-path code 
 - `evals/baseline.json`: the last accepted run per case. Written only by `make eval-baseline`, and meant to be committed in a reviewed change, never by a run.
 - `evals/critical.yaml`: lists the critical-path files (`agent/prompt-*.md`, `agent/schema-*.json`, `agent/bin/cinipal-agent`, `connector/app/flow.py`, model settings) and the turns they affect.
 - `evals/gate.py`: diffs the change against the baseline commit, selects the eval cases that cover the changed files (a `kb/runbooks/<id>.md` change selects cases whose `runbook` front matter names it), compares run results with thresholds, and exits 1 on any regression.
-- Model comparison (REQ-ENG-181): a `evals/models.yaml` list of candidate models for a critical turn. The gate fails when a listed model has a better score or lower cost at equal quality and was not evaluated in the same run.
-- Wiring: `make eval-gate` added to `gate`; a CI job `offline-gate` runs `evals/gate.py --offline` against the recorded results committed under `evals/results/` (no model call).
+- Model comparison (REQ-ENG-181, D25): run the candidate-model matrix from `evals/models.yaml` through **Promptfoo** with Cinipal's custom provider (from M13-03). The gate fails when a listed model has a better score or lower cost at equal quality and was not evaluated in the same run. Enforce the Codex benchmark guard (D23/D24: never run evals/benchmarks on Codex).
+- Wiring: `make eval-gate` added to `gate`; a CI job `offline-gate` runs Cinipal's offline code-hash gate (`evals/gate.py --offline`) against the recorded results committed under `evals/results/` (no model call).
 
 ## Acceptance criteria
 - [ ] `usage` appears on the `cinipal_result` line in replay mode (fixture-free test with a fake `claude` output).

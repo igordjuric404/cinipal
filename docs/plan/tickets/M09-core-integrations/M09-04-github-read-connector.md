@@ -23,7 +23,7 @@ enforced in the connector even though M09 registers no writes.
 
 ## Scope
 
-- Connector plugin `github` (M02 interface: `config_schema`, `health()`, `tools()`, `webhook_parsers()`).
+- Connector plugin `github` (M02 interface: `config_schema`, `health()`, `tools()`, `webhook_parsers()`), built on the official **`PyGithub`** SDK (D25 — do not hand-roll GitHub HTTP, auth, or pagination; configure custom `base_url` for mocks).
 - Auth, two options:
   - GitHub App (preferred): installation token. At connect time, check that the App's permissions are Read-only on
     contents and pull requests and that no other write permission is granted; refuse otherwise (REQ-DEP-220).

@@ -22,7 +22,7 @@ returns metric values only when the application key can read timeseries.
 
 ## Scope
 
-- Connector plugin `datadog` (M02 interface). `connection` block: `site` (domain), `api_key` and `app_key` as `secret_ref`
+- Connector plugin `datadog` (M02 interface), built on the official **`datadog-api-client`** SDK (D25 — do not hand-roll Datadog HTTP, auth, or pagination). `connection` block: `site` (domain), `api_key` and `app_key` as `secret_ref`
   values in the M09-01 credential store, `environment`.
 - Site rule: accepts a domain such as `datadoghq.com` or `datadoghq.eu`; rejects anything with a scheme, a slash, a port or a
   path (REQ-KNW-179).

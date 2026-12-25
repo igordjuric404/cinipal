@@ -20,8 +20,8 @@ Time out every MCP tool call at 30000 ms by default and never above 300000 ms. S
 
 ## Scope
 
-- Timeout: per-tool and per-connection `timeout_ms` (default 30000, validated 1 to 300000; anything above is rejected on save, not clamped silently). Enforced in `tools/mcp_client.py` `tools/call`.
-- Auth methods as a `auth` object in the MCP connection config: `none`; `token` (Bearer, value in the secret store, placeholder `$.load.<NAME>`, M02-04); `custom_header` (name and a secret placeholder); `oidc_client_credentials` (token URL, client id, client secret in the store, token cached in memory until expiry); `oauth` (authorization code with PKCE and dynamic client registration, token and refresh stored in `secrets` with purpose `mcp_auth`; the browser step runs in the UI, so this part is only the server side of the callback).
+- Timeout: per-tool and per-connection `timeout_ms` (default 30000, validated 1 to 300000; anything above is rejected on save, not clamped silently). Enforced in the official-SDK-based `tools/mcp_client.py` (M02-12, D25) on `tools/call`.
+- Auth methods as a `auth` object in the MCP connection config (wired through the official Python MCP SDK's `httpx` auth hooks and **Authlib** for OAuth2/OIDC client mechanics, D25 — no hand-rolled OAuth/PKCE plumbing): `none`; `token` (Bearer, value in the secret store, placeholder `$.load.<NAME>`, M02-04); `custom_header` (name and a secret placeholder); `oidc_client_credentials` (token URL, client id, client secret in the store, token cached in memory until expiry); `oauth` (authorization code with PKCE and dynamic client registration, token and refresh stored in `secrets` with purpose `mcp_auth`; the browser step runs in the UI, so this part is only the server side of the callback).
 - OAuth is for public servers and is started from the UI only (spec wording of REQ-MCP-026). The API refuses to start an OAuth flow from a non-UI caller.
 - The tool server injects the auth header per request, and the agent never sees it.
 

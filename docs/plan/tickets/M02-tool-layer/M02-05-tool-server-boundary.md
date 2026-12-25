@@ -22,7 +22,7 @@ Put one MCP tool server between the agent and every connector. The agent contain
 
 ## Scope
 
-- New service `tools/` (container `cinipal-tools`, port internal only, in `connector/compose.yml` or a new compose file) exposing an MCP server over Streamable HTTP with tools `read` (typed: `connection`, `tool`, `arguments`) and `list_tools`. It is the only path to connector reads.
+- New service `tools/` (container `cinipal-tools`, port internal only, in `connector/compose.yml` or a new compose file) exposing an MCP server over Streamable HTTP built on the **official Python MCP SDK (`mcp`)** (D25, matching M11-09 — do not hand-build MCP framing or Streamable HTTP transport) with tools `read` (typed: `connection`, `tool`, `arguments`) and `list_tools`. It is the only path to connector reads.
 - Each call is handled in this order: (1) look up the tool and its permission (M02-01), refuse `blocked`; (2) validate arguments against the tool's JSON schema; (3) apply limits (M02-07, timeouts from M02-14); (4) inject read secrets (M02-04); (5) call the connector; (6) redact the result (see M02-07); (7) write the evidence row; (8) return the result to the agent.
 - Use the M01 investigation ID, resolved from the thread or alert mapping, for ownership, evidence, cancellation and resume. Bind the per-turn token to the org and investigation and reject a mismatched ID rather than falling back to the Slack channel.
 - Evidence table `evidence`: `id`, `org_id`, `investigation_id`, `connection_id`, `tool`, `query_text`, `range_start`, `range_end`, `result_sha256`, redacted result, `row_count`, `created_at`. Store the redacted result before returning it; M07-03 matches excerpts against it. Apply M17-07's allowlist before outbound HTTP.

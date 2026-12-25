@@ -20,7 +20,7 @@ Connect Cinipal to external MCP servers as a tool source: list tools on connect 
 ## Scope
 - Table `mcp_servers` (org_id, id, url, auth_type `token|oauth|oidc|custom|none`, tool_call_timeout_ms, health `healthy|unhealthy`, last_tools_list_at, last_error, credential_ref). Credentials are references to the M02 encrypted store, never inline.
 - Config validation: `auth_type` defaults to `token`. Unknown values are rejected. `tool_call_timeout_ms` defaults to 30000 and is rejected above 300000.
-- Connect flow (extends the M02-14 client): `tools/list` on connect and every `MCP_TOOLS_REFRESH_S` seconds (default 900). An empty list or a transport error sets `unhealthy` and stores the error. A later successful list sets `healthy`.
+- Connect flow (reuses the single shared official Python MCP SDK outbound client in `tools/mcp_client.py` from M02-12 / M02-14, D25 — do not build a second MCP transport or initialization stack): `tools/list` on connect and every `MCP_TOOLS_REFRESH_S` seconds (default 900). An empty list or a transport error sets `unhealthy` and stores the error. A later successful list sets `healthy`.
 - Per-call timeout: a `tools/call` longer than `tool_call_timeout_ms` is cancelled and returns a timeout error result.
 - Auth: `token` sends `Authorization: Bearer <token>`. `oauth` uses the authorization-code flow for public servers and client credentials where configured. `oidc` uses client credentials against the configured token endpoint. `custom` sets one header (name and value from the credential). `none` sends nothing. OAuth and OIDC fetch a fresh token when the old one is within 60 s of expiry.
 - HTTPS only: authorization and token endpoints must be `https://`, checked at save time (INT-172).

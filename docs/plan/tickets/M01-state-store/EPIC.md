@@ -50,7 +50,7 @@ Total: 11 requirements (P0: 5, P1: 6 counting VIS-045, VIS-048, VIS-050, VIS-051
 
 ## Risks and open questions
 
-- Waits on decision D4 ([DECISIONS.md](../../DECISIONS.md)): Postgres job queue (blueprint decision 4, option 1) or Temporal? This epic assumes the Postgres queue. Owner to confirm before M01-02 starts.
+- Decision D4 / D25 ([DECISIONS.md](../../DECISIONS.md)): Postgres-backed durable execution uses **DBOS Python** (MIT) on the existing Postgres instance (covering M01-02 durable steps, M01-04 background tasks and crash recovery, and M15-05 schedules). Cinipal keeps its own evidence ledger and the never-redispatch-an-unknown-write rule on top.
 - D21: M01-06 imports legacy events once with redaction, verifies counts, and moves the raw file out of the app's data directory.
 - The locked e2e suite reads the connector's `GET /events` (`e2e/lib/services.py`, `e2e/lib/transcript.py`). The DB-backed read must return the same JSON fields. `e2e/` is locked and must not be edited.
 - Changing the turn runner affects `agent/` containers; `make build` is needed after edits to prompts or schemas.
