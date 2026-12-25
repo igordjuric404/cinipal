@@ -67,6 +67,8 @@ Nothing else is installed on the host. All Python runs in containers.
    | `CURSOR_API_KEY` | from step 4 |
    | `CINIPAL_KEK_FILE` | path to a 32-byte key file outside the repo, mode 600 (`openssl rand -base64 32`) |
 
+   To use AWS KMS instead of the local key-encryption-key file for integration credentials, leave the file
+   setting in place for the web session tokens and set `CINIPAL_KMS_KEY_ID` to the KMS key or alias ARN.
    The other keys have working defaults (commented out in `.env.example`).
 6. **Check the setup:** `make preflight`. It checks the tokens, scopes, Socket Mode and the Claude token.
 7. **Start:** `make up`. The stand-in creates `#incidents` if it does not exist.

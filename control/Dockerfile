@@ -27,6 +27,8 @@ COPY connector/app/store ./app/store
 COPY db/migrations /opt/cinipal/migrations
 COPY analytics ./analytics
 COPY api ./api
+COPY common ./common
+COPY secrets_store ./secrets_store
 COPY gateway ./gateway
 COPY control/*.py ./control/
 COPY control/api ./control/api
