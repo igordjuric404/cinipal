@@ -5,6 +5,7 @@ notifications; `blocks` is what people see.
 """
 
 import base64
+import json
 import os
 import re
 
@@ -548,6 +549,64 @@ def budget_refused_message(
     )
     safe = _slack_escape(redact(text))
     return _cut(safe, 300), [_section("cinipal_budget_refused", _cut(safe, 1500))]
+
+
+def review_message(assessment: dict) -> tuple[str, list]:
+    """Short Slack block for the post-incident self-assessment (M13-05, REQ-KNW-135)."""
+    rc = _esc(assessment.get("root_cause_right", "unknown"))
+    reason = _esc(redact(str(assessment.get("root_cause_reason", ""))))
+    conf = assessment.get("confidence", 0.0)
+    try:
+        conf_str = f"{float(conf):.2f}"
+    except (TypeError, ValueError):
+        conf_str = "0.00"
+    missing = [redact(str(x)) for x in (assessment.get("missing_data") or []) if str(x).strip()]
+    faster = [redact(str(x)) for x in (assessment.get("faster_path") or []) if str(x).strip()]
+    lines = [
+        f":memo: *Post-incident self-assessment* (confidence `{conf_str}`)",
+        f"*Root cause right:* `{rc}`" + (f" — {reason}" if reason else ""),
+    ]
+    if missing:
+        lines.append("*Missing data:* " + "; ".join(_esc(m) for m in missing[:3]))
+    if faster:
+        lines.append("*Faster path:* " + "; ".join(_esc(f) for f in faster[:3]))
+    body = _cut("\n".join(lines), 1500)
+    text = _cut(f"Self-assessment: root_cause_right={rc}, confidence={conf_str}", 300)
+    return text, [_section("cinipal_self_assessment", body)]
+
+
+def repeat_message(
+    runbook_path: str,
+    *,
+    permalink: str | None = None,
+    channel: str = "",
+    alert_rule: str = "",
+) -> tuple[str, list]:
+    """Slack notice linking to earlier work with an 'Investigate anyway' button (M13-05, REQ-KNW-138)."""
+    safe_rb = _esc(runbook_path)
+    if permalink:
+        line = f"Repeats earlier work: <{_esc(permalink)}> (`{safe_rb}`)"
+        plain = f"Repeats earlier work: {permalink} ({runbook_path})"
+    else:
+        line = f"Repeats earlier work: `{safe_rb}`"
+        plain = f"Repeats earlier work: {runbook_path}"
+    btn_value = json.dumps({"channel": channel, "alert_rule": alert_rule, "runbook_path": runbook_path})
+    blocks = [
+        _section("cinipal_repeat_notice", line),
+        {
+            "type": "actions",
+            "block_id": "cinipal_repeat_actions",
+            "elements": [
+                {
+                    "type": "button",
+                    "action_id": "investigate_anyway",
+                    "text": {"type": "plain_text", "text": "Investigate anyway"},
+                    "value": btn_value,
+                }
+            ],
+        },
+    ]
+    return _cut(plain, 300), blocks
 
 
 def progress_from_line(obj: dict) -> str | None:
