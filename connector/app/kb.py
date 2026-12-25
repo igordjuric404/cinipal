@@ -251,7 +251,7 @@ def runbook_exists(runbook_id: str | None, kb_dir: str | None = None, store=None
     if not runbook_id:
         return False
     if store is not None:
-        return knowledge.get_document(store, org_id, runbook_rel(runbook_id)) is not None
+        return knowledge.get_published_document(store, org_id, runbook_rel(runbook_id)) is not None
     return os.path.isfile(os.path.join(root(kb_dir), runbook_rel(runbook_id)))
 
 
@@ -262,7 +262,7 @@ def runbook_sha(runbook_id: str | None, kb_dir: str | None = None, store=None,
         return NEW
     rel = runbook_rel(runbook_id)
     if store is not None:
-        doc = knowledge.get_document(store, org_id, rel)
+        doc = knowledge.get_published_document(store, org_id, rel)
         return (doc or {}).get("sha256") or NEW
     with open(os.path.join(root(kb_dir), rel), "rb") as f:
         return hashlib.sha256(f.read()).hexdigest()
@@ -393,6 +393,7 @@ def _write_document(
     kind: str,
     title: str,
     source: str,
+    status: str = "published",
     created_by: str | None = None,
 ) -> dict:
     """Append the document version in Postgres, then project those bytes to the KB volume."""
@@ -404,6 +405,7 @@ def _write_document(
         kind=kind,
         title=title,
         source=source,
+        status=status,
         created_by=created_by,
     )
     stored = result["version"]["body"]

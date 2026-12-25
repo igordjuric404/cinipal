@@ -22,8 +22,7 @@ from slack_sdk.errors import SlackApiError
 
 from . import kb
 from .messages import progress_from_line, redact
-from .store import DEFAULT_ORG_ID, MemoryStore
-from .store import knowledge
+from .store import DEFAULT_ORG_ID, MemoryStore, ProposalStaleError, knowledge, knowledge_proposals
 
 RUNBOOK_TIMEOUT = 240     # seconds; the agent script stops claude after 200 s
 MAX_DRAFT = 2900          # Slack section text limit is 3000 characters (after escaping)
@@ -207,6 +206,45 @@ class DraftStore:
             source="runbook-draft",
             status="publishing" if state in ("open", "saving") else "active",
             created_by=d.get("created_by"),
+        )
+        self._sync_proposal(d)
+
+    def _sync_proposal(self, d: dict) -> dict | None:
+        """Ensure a matching row exists in `knowledge_proposals` for this runbook draft."""
+        draft_id = str(d.get("id") or "")
+        if not draft_id:
+            return None
+        existing = knowledge_proposals.get_proposal(self.store, self.org_id, draft_id)
+        if existing is None:
+            rid = kb.clean_id(d.get("runbook_id")) or "runbook"
+            base = d.get("base_sha")
+            base_sha = None if base in (None, "", kb.NEW) else base
+            return knowledge_proposals.create_proposal(
+                self.store,
+                self.org_id,
+                kind="runbook_draft",
+                source="investigation",
+                target_path=kb.runbook_rel(rid),
+                title=d.get("what_changed") or f"Runbook draft {rid}",
+                body=d.get("text") or "",
+                diff=d.get("diff"),
+                base_sha256=base_sha,
+                investigation_id=d.get("investigation_id"),
+                slack_channel_id=d.get("channel"),
+                slack_ts=d.get("message_ts"),
+                metadata={
+                    "runbook_id": rid,
+                    "draft_kind": d.get("kind") or "new",
+                    "expect_new": base in (None, "", kb.NEW) and d.get("kind") == "new",
+                },
+                legacy_draft_id=draft_id,
+            )
+        return knowledge_proposals.update_proposal_metadata(
+            self.store,
+            self.org_id,
+            draft_id,
+            slack_channel_id=d.get("channel"),
+            slack_ts=d.get("message_ts"),
         )
 
     def _import_legacy(self) -> int:
@@ -392,10 +430,22 @@ class Runbooks:
             kind, base = "new", kb.NEW
         result, rec, approved = facts["result"], facts["recovery"], facts["approved"]
         rc = result.get("root_cause") or {}
+        diff_text = None
+        if kind == "update":
+            rel = kb.runbook_rel(final_id)
+            old_body = knowledge.get_published_document_body(flow.store, flow.org_id, rel)
+            if old_body is None:
+                full = os.path.join(kb.root(), rel)
+                if os.path.isfile(full):
+                    with open(full, encoding="utf-8", errors="replace") as f:
+                        old_body = f.read()
+            diff_text = knowledge_proposals.compute_unified_diff(old_body, text, path=rel)
+        inv_id = flow.investigations.get((cid, "")) if hasattr(flow, "investigations") else None
         d = {
             "id": "rb-" + uuid.uuid4().hex[:12],
             "channel": cid, "channel_name": name, "message_ts": state["ts"], "state": "open",
-            "runbook_id": final_id, "kind": kind, "base_sha": base,
+            "investigation_id": inv_id,
+            "runbook_id": final_id, "kind": kind, "base_sha": base, "diff": diff_text,
             "what_changed": redact(str(out.get("what_changed") or "")).strip()[:600],
             "text": text, "cut": cut, "created_at": now_iso(), "session_id": res.get("session_id"),
             "incident": {
@@ -526,11 +576,38 @@ class Runbooks:
         header = (f"<!-- approved_by: {name} ({user_id}) | approved_at: {at} | incident: {incident} "
                   f"| edited: {'yes' if edited else 'no'} -->")
         body = text.replace("\r\n", "\n")
+        saved_holder: dict = {}
+        prop = self.store._sync_proposal(d)
+        if prop and prop["state"] == "proposed":
+            new_diff = d.get("diff")
+            if edited and d.get("kind") == "update":
+                old_body = knowledge.get_published_document_body(flow.store, flow.org_id, kb.runbook_rel(d["runbook_id"]))
+                new_diff = knowledge_proposals.compute_unified_diff(old_body, body, path=kb.runbook_rel(d["runbook_id"]))
+            prop = knowledge_proposals.approve_proposal(
+                flow.store, flow.org_id, prop["id"], decided_by=user_id, body=body, diff=new_diff
+            )
+
+        def _write_runbook(_publishing: dict) -> dict:
+            try:
+                saved_holder["saved"] = kb.save_runbook(
+                    d["runbook_id"], header, body, now, base=d.get("base_sha"),
+                    store=flow.store, org_id=flow.org_id, created_by=user_id,
+                )
+            except kb.RunbookChanged as exc:
+                raise ProposalStaleError(str(exc)) from exc
+            doc = knowledge.get_published_document(flow.store, flow.org_id, kb.runbook_rel(d["runbook_id"]))
+            return {"document_id": doc["id"] if doc else None}
+
         try:
-            # base: the file must still be the one the draft was based on (or still not exist).
-            saved = kb.save_runbook(d["runbook_id"], header, body, now, base=d.get("base_sha"),
-                                    store=flow.store, org_id=flow.org_id, created_by=user_id)
-        except kb.RunbookChanged:
+            if prop and prop["state"] == "approved":
+                published = knowledge_proposals.publish_proposal(
+                    flow.store, flow.org_id, prop["id"], write_fn=_write_runbook
+                )
+            else:
+                _write_runbook({})
+                published = None
+            saved = saved_holder["saved"]
+        except (kb.RunbookChanged, ProposalStaleError):
             return self.stale(d, user_id, edited, source)
         except Exception as e:
             self.store.update(d["id"], state="open")
@@ -551,7 +628,9 @@ class Runbooks:
         except Exception as e:
             note_error = redact(e)[:300]
         self.store.update(d["id"], state="saved", saved_by=user_id, saved_at=at, edited=edited,
-                          path=saved["path"], history=saved["history"], note=note)
+                          path=saved["path"], history=saved["history"], note=note,
+                          proposal_id=(published or {}).get("id"),
+                          published_at=(published or {}).get("published_at"))
         flow.events.add(cid, "runbook_saved", {
             "draft_id": d["id"], "user_id": user_id, "source": source, "edited": edited, "path": saved["path"],
             "history": saved["history"], "note": note, "note_error": note_error, "approved_at": at})
@@ -570,6 +649,9 @@ class Runbooks:
         """The runbook file changed after the draft was written: nothing is saved, the draft
         is closed (no buttons), and the channel is told to ask for a new draft."""
         flow, cid = self.flow, d["channel"]
+        prop = knowledge_proposals.get_proposal(flow.store, flow.org_id, d["id"])
+        if prop and prop["state"] in ("proposed", "approved", "publishing"):
+            knowledge_proposals.mark_stale(flow.store, flow.org_id, prop["id"], decided_by=user_id)
         self.store.update(d["id"], state="stale", decided_by=user_id, decided_at=now_iso())
         flow.events.add(cid, "runbook_stale", {
             "draft_id": d["id"], "user_id": user_id, "source": source, "edited": edited,
@@ -597,6 +679,9 @@ class Runbooks:
 
     def discard(self, d: dict, user_id: str, source: str) -> None:
         flow, cid = self.flow, d["channel"]
+        prop = knowledge_proposals.get_proposal(flow.store, flow.org_id, d["id"])
+        if prop and prop["state"] == "proposed":
+            knowledge_proposals.reject_proposal(flow.store, flow.org_id, prop["id"], decided_by=user_id)
         self.store.update(d["id"], decided_by=user_id, decided_at=now_iso())
         flow.events.add(cid, "runbook_discarded", {"draft_id": d["id"], "user_id": user_id, "source": source})
         if d.get("message_ts"):

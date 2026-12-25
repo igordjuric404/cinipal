@@ -54,6 +54,7 @@ class MemoryDatabase:
         self.investigation_leases: dict[str, dict] = {}
         self.knowledge_documents: dict[tuple[str, str], dict] = {}
         self.knowledge_versions: list[dict] = []
+        self.knowledge_proposals: dict[str, dict] = {}
         self.skills: dict[tuple[str, str], dict] = {}
         self.skill_files: dict[tuple[str, str], dict] = {}
         self._event_seq = 0

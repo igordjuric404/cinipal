@@ -130,3 +130,15 @@ def test_metering_covers_every_agent_prompt_turn_and_all_billable_actions():
     assert prompt_turns <= set(metering.TURN_TO_BILLABLE_ACTION)
     assert set(metering.TURN_TO_BILLABLE_ACTION.values()) == set(metering.BILLABLE_ACTIONS)
     assert set(metering.BILLABLE_ACTIONS) == {"chat", "task", "investigation", "incident", "triage"}
+
+
+def test_knowledge_proposal_schemas_match_store_constants():
+    from app.store import CHAT_PROPOSAL_KINDS
+
+    ask_schema = json.loads((ROOT / "agent/schema-ask.json").read_text())
+    proposal_kinds = ask_schema["properties"]["proposal"]["properties"]["kind"]["enum"]
+    assert tuple(proposal_kinds) == CHAT_PROPOSAL_KINDS
+
+    inv_schema = json.loads((ROOT / "agent/schema-investigate.json").read_text())
+    mem_props = inv_schema["properties"]["memory_candidates"]["items"]["properties"]
+    assert {"title", "body", "evidence_refs"} <= set(mem_props)

@@ -30,6 +30,7 @@ from .agent import TIMEOUT, run_turn
 from .eventlog import EventLog
 from .feedback import FeedbackHandler
 from .issues import Issues
+from .knowledge_proposals import KnowledgeProposals
 from .outbound import OutboundClient
 from .runbook import Runbooks
 from .store import DEFAULT_ORG_ID, InvalidSessionTransitionError
@@ -158,6 +159,7 @@ class Flow:
         self.cap_notifier = caps.CapNotifier(self.store, post_fn=self.post)
         self.restore()
         self.runbooks = Runbooks(self)  # feature B: the runbook draft after "Recovered"
+        self.knowledge_proposals = KnowledgeProposals(self)  # M10-03: doc/guidance/memory proposals
         self.feedback = FeedbackHandler(self)  # M10-13: thumbs feedback on reports and answers
         self.issues = Issues(self)
 
@@ -1087,6 +1089,10 @@ class Flow:
                 },
                 investigation_id=inv_id,
             )
+            if body.get("memory_candidates"):
+                self.knowledge_proposals.propose_memories_from_investigation(
+                    cid, inv_id, body["memory_candidates"]
+                )
             return {
                 "ok": True,
                 "body": body,
@@ -2044,6 +2050,10 @@ class Flow:
             "ts": ts, "reply_ts": reply_ts, "session_id": res.get("session_id"),
             "seconds": round(time.time() - t0, 1), "result": body,
         })
+        if body.get("proposal"):
+            self.knowledge_proposals.propose_from_chat(
+                cid, ts, investigation_id, body["proposal"], asked_by=user
+            )
 
     # ---------- preflight (spec 6, preflight step 3 and 4) ----------
 

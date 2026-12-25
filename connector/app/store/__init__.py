@@ -10,6 +10,7 @@ from . import (
     investigations,
     issues,
     knowledge,
+    knowledge_proposals,
     ledger,
     legacy_import,
     limits,
@@ -27,13 +28,26 @@ from .hypotheses import (
     HYPOTHESIS_STATUSES,
     HypothesisValidationError,
 )
+from .knowledge_proposals import (
+    ALLOWED_PROPOSAL_TRANSITIONS,
+    CHAT_PROPOSAL_KINDS,
+    PROPOSAL_KINDS,
+    PROPOSAL_SOURCES,
+    PROPOSAL_STATES,
+    InvalidProposalTransitionError,
+    ProposalApprovalRequiredError,
+    ProposalError,
+    ProposalStaleError,
+)
 from .memory import MemoryDatabase, MemoryStore
 from .sessions import ALLOWED_TRANSITIONS, SESSION_STATUSES, InvalidSessionTransitionError
 from .workflows import DISPATCH_STATUSES, STEP_STATUSES, StaleWorkerError
 
 __all__ = [
+    "ALLOWED_PROPOSAL_TRANSITIONS",
     "ALLOWED_TRANSITIONS",
     "CANDIDATE_COMPONENTS",
+    "CHAT_PROPOSAL_KINDS",
     "DEFAULT_ORG_ID",
     "DEFAULT_ORG_NAME",
     "DISPATCH_STATUSES",
@@ -43,10 +57,17 @@ __all__ = [
     "HYPOTHESIS_EVIDENCE_ROLES",
     "HYPOTHESIS_STATUSES",
     "HypothesisValidationError",
+    "InvalidProposalTransitionError",
     "InvalidSessionTransitionError",
     "MemoryDatabase",
     "MemoryStore",
+    "PROPOSAL_KINDS",
+    "PROPOSAL_SOURCES",
+    "PROPOSAL_STATES",
     "PostgresStore",
+    "ProposalApprovalRequiredError",
+    "ProposalError",
+    "ProposalStaleError",
     "SESSION_STATUSES",
     "STEP_STATUSES",
     "StaleWorkerError",
@@ -62,6 +83,7 @@ __all__ = [
     "investigations",
     "issues",
     "knowledge",
+    "knowledge_proposals",
     "ledger",
     "legacy_import",
     "limits",
