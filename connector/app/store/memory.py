@@ -33,6 +33,8 @@ class MemoryDatabase:
         self.investigation_units: dict[str, dict] = {}
         self.limits: dict[tuple[str, str, str, str, str], dict] = {}
         self.usage_counters: dict[tuple[str, str, str, str, str, object], dict] = {}
+        self.org_settings: dict[str, dict] = {}
+        self.investigation_budget_counters: dict[tuple[str, str, str, object], dict] = {}
         self.cap_notifications: dict[tuple[str, str, str, str, str, object, int], dict] = {}
         self.audit_events: dict[str, dict] = {}
         self.action_history: list[dict] = []

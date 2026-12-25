@@ -18,7 +18,7 @@ from typing import Callable
 
 from slack_sdk import WebClient
 
-from . import caps, kb, limits, metering
+from . import budget, caps, kb, limits, metering
 from . import messages as M
 from .actor import ActorResult
 from .agent import TIMEOUT, container_name, run_turn
@@ -65,6 +65,7 @@ class Flow:
         actor_client=None,
         limit_store=None,
         paging_adapter=None,
+        clock: Callable[[], datetime] | None = None,
     ):
         self.client = client
         self.bot_user_id = bot_user_id
@@ -73,6 +74,7 @@ class Flow:
         self.store = store if store is not None else events.store
         self.limit_store = limit_store if limit_store is not None else self.store
         self.paging_adapter = paging_adapter
+        self.clock = clock
         self.org_id = org_id
         self.outbound = OutboundClient(self.store, org_id)
         self.actor_client = actor_client
@@ -100,6 +102,11 @@ class Flow:
         self.cap_notifier = caps.CapNotifier(self.store, post_fn=self.post)
         self.restore()
         self.runbooks = Runbooks(self)  # feature B: the runbook draft after "Recovered"
+
+    def _check_budget(self, turn: str) -> budget.BudgetCheckResult:
+        cls = budget.class_for_turn(turn)
+        now = self.clock() if self.clock is not None else datetime.now(timezone.utc)
+        return budget.check_and_take(self.store, self.org_id, cls, now=now)
 
     def _proposal_entry(self, row: dict) -> dict:
         fix = {
@@ -620,6 +627,42 @@ class Flow:
                 )
             except Exception as e:
                 print(f"could not log limit_check_unavailable: {M.redact(e)}", flush=True)
+        budget_res = self._check_budget("investigate")
+        if budget_res.refused:
+            self.events.add(
+                cid,
+                "investigation_refused",
+                {
+                    "reason": "budget_exceeded",
+                    "budget_class": budget_res.budget_class,
+                    "window": budget_res.window,
+                    "limit": budget_res.limit,
+                    "count": budget_res.count,
+                    "resets_at": budget_res.to_dict()["resets_at"],
+                    "turn": "investigate",
+                    "trigger_class": trigger_class,
+                    "trigger_source": trigger_source,
+                    "starter_id": starter_id,
+                },
+                investigation_id=inv_id,
+            )
+            try:
+                self.join(cid)
+            except Exception as e:
+                print(f"join before budget refusal notice failed: {M.redact(e)}", flush=True)
+            try:
+                self.post(
+                    cid,
+                    M.budget_refused_message(
+                        budget_class=budget_res.budget_class,
+                        window=budget_res.window or "hour",
+                        limit=budget_res.limit or 0,
+                        resets_at_iso=budget_res.to_dict()["resets_at"],
+                    ),
+                )
+            except Exception as e:
+                print(f"could not post budget refusal message: {M.redact(e)}", flush=True)
+            return
         if not decision.reserved or self.limit_store is not self.store:
             try:
                 metering.record_investigation_unit(
@@ -1301,6 +1344,43 @@ class Flow:
                     )
                 except Exception as e:
                     print(f"could not log limit_check_unavailable: {M.redact(e)}", flush=True)
+            budget_res = self._check_budget("ask")
+            if budget_res.refused:
+                self.events.add(
+                    cid,
+                    "investigation_refused",
+                    {
+                        "reason": "budget_exceeded",
+                        "budget_class": budget_res.budget_class,
+                        "window": budget_res.window,
+                        "limit": budget_res.limit,
+                        "count": budget_res.count,
+                        "resets_at": budget_res.to_dict()["resets_at"],
+                        "turn": "ask",
+                        "ts": ts,
+                        "thread_ts": thread_ts,
+                        "user": user,
+                        "source": source,
+                        "trigger_class": trigger_class,
+                        "trigger_source": trigger_source,
+                        "starter_id": starter_id,
+                    },
+                    investigation_id=thread_inv_id,
+                )
+                try:
+                    self.reply(
+                        cid,
+                        thread_ts,
+                        M.budget_refused_message(
+                            budget_class=budget_res.budget_class,
+                            window=budget_res.window or "hour",
+                            limit=budget_res.limit or 0,
+                            resets_at_iso=budget_res.to_dict()["resets_at"],
+                        ),
+                    )
+                except Exception as e:
+                    print(f"could not post budget refusal reply: {M.redact(e)}", flush=True)
+                return
             if not decision.reserved or self.limit_store is not self.store:
                 try:
                     metering.record_investigation_unit(
