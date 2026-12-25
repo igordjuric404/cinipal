@@ -15,6 +15,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from urllib.parse import unquote, urlsplit
 
+from tools.inject import ResolvedHeaders
+
 from . import audit, audit_redact
 from . import messages as M
 from .store import audit as store_audit
@@ -67,11 +69,20 @@ def safe_error(error: Exception, url: str) -> str:
     return audit_redact.redact_text(text)[:MAX_ERROR_CHARS]
 
 
-def _read_result(resp, limit: int) -> bytes:
+def _read_result(resp, limit: int, injection: ResolvedHeaders | None = None) -> bytes:
     try:
-        return resp.read(limit)
+        if injection is None:
+            return resp.read(limit)
+        # A value can be cut where the read stops: read past the limit, then drop that tail.
+        size = limit + injection.longest_value
+        data = resp.read(size)
+        clean = injection.scrub_bytes(data)
+        if len(data) == size:
+            clean = clean[:len(clean) - injection.longest_value]
+        return clean[:limit]
     except Exception as e:
-        print(f"response body not read: {M.redact(e)}", flush=True)
+        text = injection.scrub(str(e)) if injection else e
+        print(f"response body not read: {M.redact(text)}", flush=True)
         return b""
 
 
@@ -95,33 +106,41 @@ class OutboundClient:
         investigation_id: str | None = None,
         read_body: bool = False,
         result_limit: int | None = None,
+        injection: ResolvedHeaders | None = None,
     ) -> OutboundResponse:
         """Send one request. Any HTTP status is returned; a transport error is raised.
 
         `result_limit` is for writes: it returns up to that many bytes of the body, also for an
-        error status, and a failed read gives an empty body, because the call already ran."""
+        error status, and a failed read gives an empty body, because the call already ran.
+
+        `injection` adds its headers, with secret values, on the wire only. The values are removed
+        from the response body and from a transport error before anything else sees them."""
         started = time.monotonic()
         status = error = None
         try:
-            req = urllib.request.Request(url, data=body, headers=headers or {}, method=method)
+            sent_headers = injection.apply(headers or {}) if injection else headers or {}
+            req = urllib.request.Request(url, data=body, headers=sent_headers, method=method)
             try:
                 with self._transport(req, timeout=timeout) as resp:
                     status = resp.status
                     if result_limit is not None:
-                        return OutboundResponse(status, _read_result(resp, result_limit))
-                    return OutboundResponse(status, resp.read() if read_body else b"")
+                        return OutboundResponse(status, _read_result(resp, result_limit, injection))
+                    result = resp.read() if read_body else b""
+                    return OutboundResponse(status, injection.scrub_bytes(result) if injection else result)
             except urllib.error.HTTPError as e:
                 status = e.code
-                result = b"" if result_limit is None else _read_result(e, result_limit)
+                result = b"" if result_limit is None else _read_result(e, result_limit, injection)
                 e.close()
                 return OutboundResponse(status, result)
         except Exception as e:
-            error = e
-            raise
+            error = injection.scrub_error(e) if injection else e
+            if error is e:
+                raise
         finally:
             duration_ms = round((time.monotonic() - started) * 1000)
             self._record(method, url, body or b"", status, error, duration_ms,
                          integration_key, action_id, incident_id, investigation_id)
+        raise error  # outside the except block, so the original error is not its __context__
 
     def _record(
         self, method, url, body, status, error, duration_ms,
