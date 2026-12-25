@@ -111,11 +111,18 @@ def is_https_request(request: Request) -> bool:
 
 
 def is_public_api_path(path: str) -> bool:
-    return path == "/api" or path.startswith("/api/") or path == "/mcp" or path.startswith("/mcp/")
+    return (
+        path == "/api"
+        or path.startswith("/api/")
+        or path == "/admin"
+        or path.startswith("/admin/")
+        or path == "/mcp"
+        or path.startswith("/mcp/")
+    )
 
 
 def is_rest_api_path(path: str) -> bool:
-    return path == "/api" or path.startswith("/api/")
+    return path == "/api" or path.startswith("/api/") or path == "/admin" or path.startswith("/admin/")
 
 
 def is_mcp_path(path: str) -> bool:

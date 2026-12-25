@@ -15,6 +15,7 @@ class MemoryDatabase:
                 "id": DEFAULT_ORG_ID,
                 "org_id": DEFAULT_ORG_ID,
                 "name": DEFAULT_ORG_NAME,
+                "timezone": "UTC",
                 "created_at": now_utc(),
             }
         }
@@ -27,6 +28,8 @@ class MemoryDatabase:
         self.sandboxes: dict[tuple[str, str], dict] = {}
         self.usage_events: dict[str, dict] = {}
         self.investigation_units: dict[str, dict] = {}
+        self.limits: dict[tuple[str, str, str, str, str], dict] = {}
+        self.usage_counters: dict[tuple[str, str, str, str, str, object], dict] = {}
         self._event_seq = 0
         self._ledger_seq = 0
 
