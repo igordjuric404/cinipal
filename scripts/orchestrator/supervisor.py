@@ -4,10 +4,16 @@ from __future__ import annotations
 import concurrent.futures
 import datetime as dt
 import logging
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .config import OrchestratorConfig, apply_epic_filter_file
+from .config import (
+    CHECKPOINT_AFTER_COMPLETION,
+    CHECKPOINT_BEFORE_DISPATCH,
+    OrchestratorConfig,
+    apply_epic_filter_file,
+)
 from .integrator import (
     IntegrationLock,
     generate_handover_report,
@@ -32,6 +38,8 @@ class RunSummary:
     reviews: list[ReviewResult] = field(default_factory=list)
     report_path: Path | None = None
     stopped_reason: str = ""
+    checkpoint: str = ""
+    checkpoint_ticket: str = ""
 
 
 class Orchestrator:
@@ -53,89 +61,121 @@ class Orchestrator:
         ticket_class: str,
         run_dir: Path,
     ) -> tuple[str, bool, str]:
-        """Run one worker attempt and pass its output to the serialized integrator."""
+        """Run one worker attempt (with auto-retry on transient network errors) and pass to integrator."""
         tid = ticket["id"]
-        prev = self.state.get_ticket(tid)
-        prev_error = prev.get("last_error", "")
-        prev_diff = prev.get("last_diff_summary", "")
+        transient_retries = 0
 
-        # Serialize worktree creation briefly to avoid git worktree metadata races
-        with IntegrationLock(self.config.integrate_lock_file):
-            worktree_path, branch = prepare_worktree(
-                self.config.repo_root,
-                self.config.worktree_dir,
-                tid,
-                self.config.main_branch,
-            )
-            attempt = self.state.start_attempt(
-                tid,
-                model=model,
-                ticket_class=ticket_class,
-                worktree_path=worktree_path,
-                branch=branch,
-            )
+        while True:
+            prev = self.state.get_ticket(tid)
+            prev_error = prev.get("last_error", "")
+            prev_diff = prev.get("last_diff_summary", "")
 
-        LOG.info("Starting %s (%s, model=%s, attempt=%d/%d)", tid, ticket_class, model, attempt, self.config.max_attempts)
-        wres = run_worker_attempt(
-            config=self.config,
-            state=self.state,
-            ticket=ticket,
-            epic=epic,
-            model=model,
-            ticket_class=ticket_class,
-            attempt=attempt,
-            worktree_path=worktree_path,
-            branch=branch,
-            run_dir=run_dir,
-            previous_error=prev_error,
-            previous_diff_summary=prev_diff,
-        )
+            # Serialize worktree creation briefly to avoid git worktree metadata races
+            with IntegrationLock(self.config.integrate_lock_file):
+                worktree_path, branch = prepare_worktree(
+                    self.config.repo_root,
+                    self.config.worktree_dir,
+                    tid,
+                    self.config.main_branch,
+                )
+                attempt = self.state.start_attempt(
+                    tid,
+                    model=model,
+                    ticket_class=ticket_class,
+                    worktree_path=worktree_path,
+                    branch=branch,
+                )
 
-        if not wres.ok:
-            return self._handle_failure(
+            LOG.info("Starting %s (%s, model=%s, attempt=%d/%d)", tid, ticket_class, model, attempt, self.config.max_attempts)
+            self.state.record_event("start", tid, f"model={model} attempt={attempt}/{self.config.max_attempts}")
+            wres = run_worker_attempt(
+                config=self.config,
+                state=self.state,
                 ticket=ticket,
+                epic=epic,
                 model=model,
                 ticket_class=ticket_class,
                 attempt=attempt,
                 worktree_path=worktree_path,
                 branch=branch,
-                error=wres.error,
-                diff_summary_text=wres.diff_summary,
                 run_dir=run_dir,
+                previous_error=prev_error,
+                previous_diff_summary=prev_diff,
             )
 
-        ires = integrate_ticket(
-            config=self.config,
-            state=self.state,
-            ticket=ticket,
-            attempt=attempt,
-            worktree_path=worktree_path,
-            branch=branch,
-            run_dir=run_dir,
-        )
-        if not ires.ok:
-            return self._handle_failure(
+            if not wres.ok:
+                if wres.transient_error and transient_retries < self.config.max_transient_retries:
+                    transient_retries += 1
+                    backoff = self.config.transient_backoff_s * transient_retries
+                    LOG.warning(
+                        "Ticket %s hit transient error (%d/%d); backing off %ds and retrying without burning attempt: %s",
+                        tid,
+                        transient_retries,
+                        self.config.max_transient_retries,
+                        backoff,
+                        wres.error.splitlines()[0][:200],
+                    )
+                    self.state.record_event(
+                        "transient_retry",
+                        tid,
+                        f"retry {transient_retries}/{self.config.max_transient_retries} in {backoff}s: {wres.error.splitlines()[0][:180]}",
+                    )
+                    with IntegrationLock(self.config.integrate_lock_file):
+                        remove_worktree(self.config.repo_root, worktree_path, branch, delete_branch=True)
+                    self.state.rollback_transient_attempt(tid, error=wres.error)
+                    if backoff > 0:
+                        time.sleep(backoff)
+                    continue
+
+                if wres.stalled:
+                    self.state.record_event("stalled", tid, wres.error.splitlines()[0][:200])
+                return self._handle_failure(
+                    ticket=ticket,
+                    model=model,
+                    ticket_class=ticket_class,
+                    attempt=attempt,
+                    worktree_path=worktree_path,
+                    branch=branch,
+                    error=wres.error,
+                    diff_summary_text=wres.diff_summary,
+                    run_dir=run_dir,
+                )
+
+            self.state.update_worker_heartbeat(tid, phase="integrating", last_line="Rebasing & running verification checks", idle_s=0)
+            self.state.record_event("integrating", tid, f"attempt={attempt}")
+            ires = integrate_ticket(
+                config=self.config,
+                state=self.state,
                 ticket=ticket,
-                model=model,
-                ticket_class=ticket_class,
                 attempt=attempt,
                 worktree_path=worktree_path,
                 branch=branch,
-                error=ires.error,
-                diff_summary_text=ires.diff_summary,
                 run_dir=run_dir,
             )
+            if not ires.ok:
+                return self._handle_failure(
+                    ticket=ticket,
+                    model=model,
+                    ticket_class=ticket_class,
+                    attempt=attempt,
+                    worktree_path=worktree_path,
+                    branch=branch,
+                    error=ires.error,
+                    diff_summary_text=ires.diff_summary,
+                    run_dir=run_dir,
+                )
 
-        self.state.mark_completed(tid, commit_sha=ires.commit_sha, model=model)
-        self.state.record_unreviewed_ticket(
-            tid,
-            commit_sha=ires.commit_sha,
-            size=str(ticket.get("size", "")),
-            ticket_class=ticket_class,
-            title=ticket.get("title", ""),
-        )
-        LOG.info("Integrated %s -> %s (pushed=%s)", tid, ires.commit_sha[:8], ires.pushed)
-        return tid, True, ires.commit_sha
+            self.state.mark_completed(tid, commit_sha=ires.commit_sha, model=model)
+            self.state.record_unreviewed_ticket(
+                tid,
+                commit_sha=ires.commit_sha,
+                size=str(ticket.get("size", "")),
+                ticket_class=ticket_class,
+                title=ticket.get("title", ""),
+            )
+            self.state.record_event("completed", tid, f"commit={ires.commit_sha[:8]} pushed={ires.pushed}")
+            LOG.info("Integrated %s -> %s (pushed=%s)", tid, ires.commit_sha[:8], ires.pushed)
+            return tid, True, ires.commit_sha
 
     def _handle_failure(
         self,
@@ -180,6 +220,12 @@ class Orchestrator:
             max_attempts=self.config.max_attempts,
             escalation_bundle=bundle,
         )
+        first_line = (error or "").strip().splitlines()[0][:200] if error else "unknown error"
+        self.state.record_event(
+            "needs_attention" if new_status == "needs-attention" else "attempt_failed",
+            tid,
+            f"attempt={attempt}/{self.config.max_attempts}: {first_line}",
+        )
         return tid, False, new_status
 
     def run(self, *, max_tickets: int | None = None, once: bool = False) -> RunSummary:
@@ -188,12 +234,18 @@ class Orchestrator:
         run_dir = self.config.runs_dir / run_id
         run_dir.mkdir(parents=True, exist_ok=True)
         self.state.record_run(run_id)
+        self.state.record_event("run_start", "orchestrator", f"run_id={run_id} workers={self.config.max_workers}")
 
         summary = RunSummary(run_id=run_id)
         summary.recovered_on_startup = self.state.reconcile_on_startup(self.config.max_attempts)
+        if summary.recovered_on_startup:
+            self.state.record_event("recovered", "orchestrator", f"recovered={','.join(summary.recovered_on_startup)}")
 
         dispatched_total = 0
         active: dict[concurrent.futures.Future, str] = {}
+        last_skipped: dict[str, str] = {}
+        last_logged_skip_sig = ""
+        checkpoint_stop: tuple[str, str] | None = None
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=self.config.max_workers) as pool:
             while True:
@@ -201,19 +253,38 @@ class Orchestrator:
                 if plan_errors:
                     summary.stopped_reason = f"Plan validation errors: {'; '.join(plan_errors)}"
                     LOG.error(summary.stopped_reason)
+                    self.state.record_event("error", "orchestrator", summary.stopped_reason)
                     break
 
                 apply_epic_filter_file(self.config)
 
-                can_dispatch_more = max_tickets is None or dispatched_total < max_tickets
+                if checkpoint_stop is None:
+                    for ready_ticket in ready_list:
+                        checkpoint_name = CHECKPOINT_BEFORE_DISPATCH.get(ready_ticket["id"])
+                        if checkpoint_name and checkpoint_name not in self.config.allowed_checkpoints:
+                            checkpoint_stop = (checkpoint_name, ready_ticket["id"])
+                            LOG.warning(
+                                "Checkpoint %s reached before dispatching %s; no new tickets will be scheduled",
+                                checkpoint_name,
+                                ready_ticket["id"],
+                            )
+                            self.state.record_event(
+                                "checkpoint",
+                                ready_ticket["id"],
+                                f"{checkpoint_name}: scheduling paused before dispatch",
+                            )
+                            break
+
+                can_dispatch_more = checkpoint_stop is None and (max_tickets is None or dispatched_total < max_tickets)
                 if can_dispatch_more and len(active) < self.config.max_workers:
-                    batch, _ = select_batch(
+                    batch, skipped = select_batch(
                         tickets=tickets,
                         ready_tickets=ready_list,
                         state=self.state,
                         active_ticket_ids=set(active.values()),
                         config=self.config,
                     )
+                    last_skipped = skipped
                     if max_tickets is not None:
                         remaining = max_tickets - dispatched_total
                         batch = batch[:remaining]
@@ -230,14 +301,75 @@ class Orchestrator:
                         active[fut] = ticket["id"]
                         dispatched_total += 1
 
+                    # If worker slots are still idle, explain why so Igor isn't left guessing
+                    if active and len(active) < self.config.max_workers and skipped:
+                        skip_summary = ", ".join(f"{k}({v})" for k, v in list(sorted(skipped.items()))[:4])
+                        if skip_summary != last_logged_skip_sig:
+                            LOG.info(
+                                "Slots %d/%d active (%s); remaining ready tickets held: %s",
+                                len(active),
+                                self.config.max_workers,
+                                ", ".join(active.values()),
+                                skip_summary,
+                            )
+                            last_logged_skip_sig = skip_summary
+
+                self.state.write_live_status(
+                    run_id=run_id,
+                    active_ticket_ids=list(active.values()),
+                    skipped=last_skipped,
+                    completed=summary.completed,
+                    failed_needs_attention=summary.failed_needs_attention,
+                    max_workers=self.config.max_workers,
+                )
+
                 if not active:
-                    summary.stopped_reason = "no schedulable tickets remaining"
+                    if checkpoint_stop is not None:
+                        summary.checkpoint, summary.checkpoint_ticket = checkpoint_stop
+                        summary.stopped_reason = (
+                            f"checkpoint {checkpoint_stop[0]} reached at {checkpoint_stop[1]}; scheduling paused"
+                        )
+                        self.state.record_event(
+                            "run_paused",
+                            checkpoint_stop[1],
+                            f"checkpoint={checkpoint_stop[0]} reason={summary.stopped_reason}",
+                        )
+                    else:
+                        summary.stopped_reason = "no schedulable tickets remaining"
                     break
 
-                done_futs, _ = concurrent.futures.wait(
-                    active.keys(),
-                    return_when=concurrent.futures.FIRST_COMPLETED,
-                )
+                # Wait with periodic heartbeat instead of blocking silently forever
+                done_futs: set[concurrent.futures.Future] = set()
+                while not done_futs:
+                    done_futs, _ = concurrent.futures.wait(
+                        active.keys(),
+                        timeout=max(1, self.config.heartbeat_interval_s),
+                        return_when=concurrent.futures.FIRST_COMPLETED,
+                    )
+                    self.state.write_live_status(
+                        run_id=run_id,
+                        active_ticket_ids=list(active.values()),
+                        skipped=last_skipped,
+                        completed=summary.completed,
+                        failed_needs_attention=summary.failed_needs_attention,
+                        max_workers=self.config.max_workers,
+                    )
+                    if not done_futs:
+                        parts = []
+                        for tid in active.values():
+                            rec = self.state.get_ticket(tid)
+                            idle_s = int(rec.get("idle_s", 0))
+                            phase = rec.get("phase", "working")
+                            flag = " STALL?" if idle_s >= 120 else ""
+                            parts.append(f"{tid}[{phase} idle={idle_s}s{flag}]")
+                        LOG.info(
+                            "Heartbeat (%d/%d active, %d done, %d needs-attn): %s",
+                            len(active),
+                            self.config.max_workers,
+                            len(summary.completed),
+                            len(summary.failed_needs_attention),
+                            ", ".join(parts),
+                        )
                 for fut in done_futs:
                     tid = active.pop(fut)
                     try:

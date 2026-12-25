@@ -10,10 +10,13 @@ Standard library only. See docs/local-orchestrator.md for usage instructions.
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import json
 import logging
+import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 # Allow running directly as `python3 scripts/local_orchestrator.py`
@@ -46,17 +49,26 @@ def _parse_epic_list(values: list[str] | None) -> tuple[str, ...]:
 
 def _build_config(args: argparse.Namespace) -> OrchestratorConfig:
     only = _parse_epic_list(getattr(args, "only_epic", None))
+    fast = bool(getattr(args, "fast", False))
+    standard_model = getattr(args, "standard_model", "swe-2-1-medium")
+    large_model = "swe-2-1-medium" if fast else getattr(args, "large_model", "swe-2-1-high")
+    risky_model = "swe-2-1-high" if fast else getattr(args, "risky_model", "swe-2-1-max")
+    timeout_s = min(1800, getattr(args, "timeout", 3600)) if fast else getattr(args, "timeout", 3600)
+    idle_timeout_s = min(240, getattr(args, "idle_timeout", 300)) if fast else getattr(args, "idle_timeout", 300)
     return OrchestratorConfig(
         exclude_epics=_parse_epic_list(getattr(args, "exclude_epic", None)),
         only_epics=only or None,
         repo_root=Path(args.repo).resolve(),
         max_workers=getattr(args, "workers", 3),
         devin_bin=getattr(args, "devin_bin", "devin"),
-        standard_model=getattr(args, "standard_model", "swe-2-1-medium"),
-        large_model=getattr(args, "large_model", "swe-2-1-high"),
-        risky_model=getattr(args, "risky_model", "swe-2-1-max"),
+        standard_model=standard_model,
+        large_model=large_model,
+        risky_model=risky_model,
         max_attempts=getattr(args, "max_attempts", 2),
-        attempt_timeout_s=getattr(args, "timeout", 3600),
+        attempt_timeout_s=timeout_s,
+        idle_timeout_s=idle_timeout_s,
+        max_transient_retries=getattr(args, "transient_retries", 2),
+        heartbeat_interval_s=getattr(args, "heartbeat", 30),
         review_enabled=not getattr(args, "no_review", False),
         review_model=getattr(args, "review_model", "swe-2-1-max"),
         review_batch_size=getattr(args, "review_every", 3),
@@ -114,39 +126,91 @@ def cmd_run(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_status(args: argparse.Namespace) -> int:
-    config = _build_config(args)
-    state = StateStore(config.state_file, weekly_cloud_acu_cap=config.weekly_cloud_acu_cap)
+def _fmt_elapsed(iso_ts: str) -> str:
+    if not iso_ts:
+        return "—"
+    try:
+        started = dt.datetime.fromisoformat(iso_ts)
+        delta = max(0, int((dt.datetime.now(dt.timezone.utc) - started).total_seconds()))
+    except ValueError:
+        return "—"
+    mins, secs = divmod(delta, 60)
+    hrs, mins = divmod(mins, 60)
+    if hrs:
+        return f"{hrs}h{mins:02d}m"
+    return f"{mins}m{secs:02d}s"
+
+
+def _pid_alive(pid: int | None) -> bool:
+    if not pid or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _render_status(config: OrchestratorConfig, state: StateStore) -> str:
+    lines: list[str] = []
     _, tickets, ready_list, errors = compute_ready_tickets(config.repo_root)
+
+    running_recs = [
+        (tid, rec) for tid, rec in sorted(state.data["tickets"].items()) if rec.get("status") in ("running", "retrying-transient")
+    ]
+    active_ids = {tid for tid, rec in running_recs if _pid_alive(rec.get("pid")) or rec.get("status") == "retrying-transient"}
 
     batch, skipped = select_batch(
         tickets=tickets,
         ready_tickets=ready_list,
         state=state,
-        active_ticket_ids=set(),
+        active_ticket_ids=active_ids,
         config=config,
     )
 
-    print(f"Repository: {config.repo_root}")
-    print(f"State file: {config.state_file}")
+    lines.append(f"Repository: {config.repo_root}")
+    lines.append(f"State file: {config.state_file} (updated {state.data.get('updated_at', '—')})")
     if errors:
-        print(f"Plan errors: {len(errors)}")
-    print(f"Ready tickets: {len(ready_list)} (next batch: {len(batch)})")
+        lines.append(f"Plan errors: {len(errors)}")
+
+    lines.append(f"\nActive workers ({len(running_recs)}/{config.max_workers}):")
+    if running_recs:
+        for tid, rec in running_recs:
+            pid = rec.get("pid")
+            alive = _pid_alive(pid)
+            status_tag = "ALIVE" if alive else ("RETRYING" if rec.get("status") == "retrying-transient" else "DEAD-PID!")
+            idle_s = int(rec.get("idle_s", 0))
+            stall_tag = " [STALL WARNING]" if alive and idle_s >= 120 else ""
+            elapsed = _fmt_elapsed(rec.get("started_at", ""))
+            phase = rec.get("phase", "working")
+            last_line = rec.get("last_log_line", "")
+            lines.append(
+                f"  RUN   {tid} [{rec.get('model', '?')} attempt={rec.get('attempts', 0)}/{config.max_attempts}] "
+                f"phase={phase} pid={pid or '—'}({status_tag}) elapsed={elapsed} idle={idle_s}s{stall_tag}"
+            )
+            if last_line:
+                lines.append(f"        last: {last_line[:120]}")
+    else:
+        lines.append("  (none currently running)")
+
+    lines.append(f"\nReady tickets: {len(ready_list)} (next batch: {len(batch)})")
     for t, model, tclass in batch:
-        print(f"  NEXT  {t['id']} [{t['priority']}] ({tclass} -> {model}) {t['title']}")
+        lines.append(f"  NEXT  {t['id']} [{t['priority']}] ({tclass} -> {model}) {t['title']}")
     for tid, reason in sorted(skipped.items()):
-        print(f"  HOLD  {tid}: {reason}")
+        lines.append(f"  HOLD  {tid}: {reason}")
 
     acu = state.data["cloud_acu"]
     pending_rev = state.pending_review_tickets()
     rev_hist = state.data.get("review", {}).get("history", [])
-    print(
+    lines.append(
         f"\nLocal Review Queue (batch threshold: {config.review_batch_size}, model: {config.review_model}): "
         f"{len(pending_rev)} pending ({', '.join(p['ticket_id'] for p in pending_rev) or 'none'}), "
         f"{len(rev_hist)} completed"
     )
-    print(
-        f"\nWeekly Cloud ACU Budget ({acu['week_key']}): "
+    lines.append(
+        f"Weekly Cloud ACU Budget ({acu['week_key']}): "
         f"{acu['used_acus']} / {acu['cap_acus']} ACU "
         f"(escalations {'allowed' if state.can_escalate_to_cloud() else 'PAUSED - cap reached'})"
     )
@@ -155,10 +219,45 @@ def cmd_status(args: argparse.Namespace) -> int:
         (tid, rec) for tid, rec in sorted(state.data["tickets"].items()) if rec.get("status") == "needs-attention"
     ]
     if needs_attn:
-        print("\nNeeds attention (exhausted local attempts):")
+        lines.append("\nNeeds attention (exhausted local attempts):")
         for tid, rec in needs_attn:
-            print(f"  {tid}: model={rec.get('model')} attempts={rec.get('attempts')} bundle={rec.get('escalation_bundle', '—')}")
+            err_line = (rec.get("last_error") or "").strip().splitlines()[0][:110] if rec.get("last_error") else "—"
+            lines.append(
+                f"  BLOCK {tid}: model={rec.get('model')} attempts={rec.get('attempts')} err={err_line}"
+            )
+            lines.append(f"        bundle={rec.get('escalation_bundle', '—')}")
+
+    events = state.read_recent_events(limit=8)
+    if events:
+        lines.append("\nRecent events:")
+        for ev in events:
+            ts = str(ev.get("at", ""))[-9:-1]
+            lines.append(f"  [{ts}] {ev.get('kind', ''):16s} {ev.get('ticket_id', ''):8s} {ev.get('message', '')[:100]}")
+
+    return "\n".join(lines)
+
+
+def cmd_status(args: argparse.Namespace) -> int:
+    config = _build_config(args)
+    state = StateStore(config.state_file, weekly_cloud_acu_cap=config.weekly_cloud_acu_cap)
+    print(_render_status(config, state))
     return 0
+
+
+def cmd_watch(args: argparse.Namespace) -> int:
+    config = _build_config(args)
+    interval = max(1, int(getattr(args, "interval", 3)))
+    try:
+        while True:
+            state = StateStore(config.state_file, weekly_cloud_acu_cap=config.weekly_cloud_acu_cap)
+            if sys.stdout.isatty():
+                print("\033[2J\033[H", end="")
+            print(f"=== Cinipal Local Orchestrator Live Dashboard (refresh {interval}s, Ctrl-C to exit) ===")
+            print(_render_status(config, state))
+            sys.stdout.flush()
+            time.sleep(interval)
+    except KeyboardInterrupt:
+        return 0
 
 
 def cmd_review(args: argparse.Namespace) -> int:
@@ -260,6 +359,24 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_run.add_argument("--max-attempts", type=int, default=2, help="Hard retry cap per ticket (default: 2)")
     p_run.add_argument("--timeout", type=int, default=3600, help="Wall-clock timeout per attempt in seconds (default: 3600)")
+    p_run.add_argument(
+        "--idle-timeout",
+        type=int,
+        default=300,
+        help="Kill stalled worker if log has no output for N seconds (default: 300; 0 disables)",
+    )
+    p_run.add_argument(
+        "--transient-retries",
+        type=int,
+        default=2,
+        help="Auto-retries on transient connection/rate-limit errors without burning attempts (default: 2)",
+    )
+    p_run.add_argument("--heartbeat", type=int, default=30, help="Live heartbeat log & status refresh interval in seconds (default: 30)")
+    p_run.add_argument(
+        "--fast",
+        action="store_true",
+        help="Speed profile: swe-2-1-medium for standard/large, swe-2-1-high for risky-core, 1800s timeout, 240s idle timeout",
+    )
     p_run.add_argument("--review-model", default="swe-2-1-max", help="SWE-2.1 model slug for automated local review passes")
     p_run.add_argument(
         "--review-every",
@@ -306,6 +423,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_status.add_argument("--exclude-epic", action="append", default=None, metavar="EPIC")
     p_status.add_argument("--only-epic", action="append", default=None, metavar="EPIC")
     p_status.set_defaults(func=cmd_status)
+
+    p_watch = sub.add_parser("watch", help="Live-refreshing terminal dashboard of active workers, stalls, blockers, and events")
+    p_watch.add_argument("--interval", type=int, default=3, help="Refresh interval in seconds (default: 3)")
+    p_watch.add_argument("--workers", type=int, default=3)
+    p_watch.add_argument("--standard-model", default="swe-2-1-medium")
+    p_watch.add_argument("--large-model", default="swe-2-1-high")
+    p_watch.add_argument("--risky-model", default="swe-2-1-max")
+    p_watch.add_argument("--review-model", default="swe-2-1-max")
+    p_watch.add_argument("--review-every", type=int, default=3)
+    p_watch.add_argument("--exclude-epic", action="append", default=None, metavar="EPIC")
+    p_watch.add_argument("--only-epic", action="append", default=None, metavar="EPIC")
+    p_watch.set_defaults(func=cmd_watch)
 
     p_rev = sub.add_parser("review", help="Run a local SWE-2.1 Max review pass on all pending unreviewed tickets")
     p_rev.add_argument("--review-model", default="swe-2-1-max", help="SWE-2.1 model slug for review pass")
