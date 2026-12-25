@@ -40,13 +40,18 @@ class HealthResult:
 
 @dataclass(frozen=True)
 class ToolDef:
-    """Declaration of one plugin tool. This is metadata only, not an invocation handle."""
+    """Declaration of one plugin tool. This is metadata only, not an invocation handle.
+
+    ``headers`` holds outbound header templates. A credential appears only as ``$.load.<NAME>``;
+    tools/inject.py puts the value in when the request is sent.
+    """
 
     name: str
     kind: str = "read"
     input_schema: Mapping[str, Any] = field(default_factory=dict)
     description: str = ""
     metadata: Mapping[str, Any] = field(default_factory=dict)
+    headers: Mapping[str, str] = field(default_factory=dict)
 
 
 class ConnectorPlugin(ABC):

@@ -387,18 +387,23 @@ def test_permission_changed_between_approve_and_run_blocks_execute_with_zero_htt
     res = flow._run_propose_fix_step("C_CHG2", inv_id, body, "1700.1", {"ok": True}, {})
     prop_id = res["proposal_id"]
 
-    # Intercept execute during on_click so we can change policy right between approve and run.
+    # Intercept _send_fix during on_click so we can change policy right between approve and run.
     deferred: list[tuple] = []
-    real_execute = flow.execute
-    flow.execute = lambda cid, p, pid, uid: deferred.append((cid, p, pid, uid))
+    real_send_fix = flow._send_fix
+
+    def defer_send_fix(cid, p, pid, uid, workflow_id=None):
+        deferred.append((cid, p, pid, uid, workflow_id))
+        return {"proceed_verify": False}
+
+    flow._send_fix = defer_send_fix
     flow.on_click({"actions": [{"value": prop_id}], "user": {"id": "U_MEMBER"}}, approve=True)
     assert len(deferred) == 1
     assert proposals.get_proposal(store, ORG_A, prop_id)["state"] == "approved"
 
-    # Now flip policy to blocked before execute runs.
+    # Now flip policy to blocked before _send_fix runs.
     pol_store.set_policy(ORG_A, "rebuild_price_cache", "blocked", set_by="admin-1", reason="emergency stop")
-    cid, p, pid, uid = deferred[0]
-    real_execute(cid, p, pid, uid)
+    cid, p, pid, uid, wf_id = deferred[0]
+    real_send_fix(cid, p, pid, uid, wf_id)
 
     # Zero HTTP calls to /admin/fix, action_blocked event recorded.
     assert tx.requests == []
@@ -489,12 +494,17 @@ def test_execute_runs_stored_plan_exactly_even_if_in_memory_plan_is_mutated():
     res = flow._run_propose_fix_step("C_EXACT", inv_id, body, "1700.1", {"ok": True}, {})
     prop_id = res["proposal_id"]
 
-    # Approve normally via on_click, intercepting execute to tamper with in-memory p["plan"].
+    # Approve normally via on_click, intercepting _send_fix to tamper with in-memory p["plan"].
     captured: list[tuple] = []
-    real_execute = flow.execute
-    flow.execute = lambda cid, p, pid, uid: captured.append((cid, p, pid, uid))
+    real_send_fix = flow._send_fix
+
+    def capture_send_fix(cid, p, pid, uid, workflow_id=None):
+        captured.append((cid, p, pid, uid, workflow_id))
+        return {"proceed_verify": False}
+
+    flow._send_fix = capture_send_fix
     flow.on_click({"actions": [{"value": prop_id}], "user": {"id": "U_MEMBER"}}, approve=True)
-    cid, p, pid, uid = captured[0]
+    cid, p, pid, uid, wf_id = captured[0]
 
     # Mutate in-memory plan to try to redirect path, params, and service.
     p["plan"] = {
@@ -506,7 +516,7 @@ def test_execute_runs_stored_plan_exactly_even_if_in_memory_plan_is_mutated():
         "params": {"flag": "tampered_flag"},
     }
 
-    real_execute(cid, p, pid, uid)
+    real_send_fix(cid, p, pid, uid, wf_id)
 
     assert len(tx.requests) == 1
     req = tx.requests[0]

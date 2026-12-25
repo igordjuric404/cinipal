@@ -16,15 +16,16 @@
 - At every end, Flow.on_judge_end stops the fix buttons of that channel.
 - Every press gets a thread reply under the start message.
 
-Guards, saved in /data/judge-state.json (atomic writes), so a restart keeps them:
+Guards, saved in Postgres (table judge_guards), so a restart keeps them. The running incident is
+a `judge_timer` task (tasks.py) whose `wake_at` is the hang reset:
 - one incident at a time;
 - a cooldown that starts when the incident ends (JUDGE_COOLDOWN_S, default 180);
 - a daily cap on started incidents, per UTC day (JUDGE_DAILY_CAP, default 30);
 - the hang reset: JUDGE_HANG_S (default 600) after the press with no end, the connector
   calls POST /admin/reset, posts "Reset after ..." in the incident channel, and the
   button is back (the cooldown starts then).
-A state file that is not valid is moved aside to `<path>.corrupt`, and the guards start
-with a cooldown (never open).
+Guards that are not valid are not used: the button starts with a cooldown (never open). The old
+/data/judge-state.json is imported once; one that is not valid is moved aside to `<path>.corrupt`.
 """
 
 import copy
@@ -39,9 +40,11 @@ from functools import partial
 
 from slack_sdk.errors import SlackApiError
 
+from . import legacy_import
 from . import messages as M
 from .flow import ORDERS_SYNC_URL, PREFIX
 from .outbound import OutboundClient
+from .store import tasks as store_tasks
 
 HUB_NAME = "incidents"
 STATE_PATH = "/data/judge-state.json"
@@ -112,7 +115,7 @@ def state_problem(data) -> str | None:
 
 
 class StateFile:
-    """The guards on disk. One JSON object, written to a temp file and renamed (atomic)."""
+    """The guards file of older versions, read when the import refused it."""
 
     def __init__(self, path: str):
         self.path = path
@@ -151,14 +154,45 @@ class StateFile:
         print(f"judge: {self.path} is not usable: {self.problem}; starting with a cooldown", flush=True)
         return state
 
-    def save(self, state: dict) -> None:
-        os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
-        tmp = self.path + ".tmp"
-        with open(tmp, "w") as f:
-            json.dump(state, f, indent=1, sort_keys=True)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, self.path)
+
+class GuardStore:
+    """The guards and the running incident in Postgres."""
+
+    def __init__(self, store, org_id: str, legacy_path: str, hang_s: float):
+        self.store, self.org_id, self.legacy_path, self.hang_s = store, org_id, legacy_path, hang_s
+        self.problem: str | None = None  # set by load() when the saved guards were not valid
+
+    def _persist_legacy(self, _store, _org_id: str, prepared) -> tuple[int, int]:
+        state = {**empty_state(), **prepared.items[0]}
+        problem = state_problem(state)
+        if problem:
+            raise ValueError(problem)
+        self.save(state)
+        return 1, int(store_tasks.load_judge_state(self.store, self.org_id) is not None)
+
+    def load(self, now: float) -> dict:
+        self.problem = None
+        try:
+            legacy_import.cutover_legacy_judge_state(
+                self.store, self.org_id, self.legacy_path, persist_and_verify_fn=self._persist_legacy)
+        except Exception as e:  # noqa: BLE001 - not valid, or not readable: guards with a cooldown
+            print(f"judge: could not import {self.legacy_path}: {M.redact(e)}", flush=True)
+            old = StateFile(self.legacy_path)
+            state = old.load(now)
+            self.problem = old.problem or f"import failed ({type(e).__name__})"
+            state["last_ended_at"] = now
+            return state
+        saved = store_tasks.load_judge_state(self.store, self.org_id)
+        if saved is None:
+            return empty_state()
+        self.problem = state_problem(saved)
+        if self.problem:
+            print(f"judge: the saved guards are not usable: {self.problem}; starting with a cooldown", flush=True)
+            return {**empty_state(), "last_ended_at": now}
+        return {**empty_state(), **{k: v for k, v in saved.items() if k in empty_state()}}
+
+    def save(self, state: dict) -> list[str]:
+        return store_tasks.save_judge_state(self.store, self.org_id, state, hang_s=self.hang_s)
 
 
 def started_today(state: dict, now: float) -> int:
@@ -322,7 +356,7 @@ def http_fault_count(outbound: OutboundClient, url: str, timeout: float = 10) ->
 class JudgeButton:
     def __init__(self, client, bot_user_id: str, bot_id: str, events, settings: dict | None = None,
                  state_path: str = STATE_PATH, orders_sync_url: str = ORDERS_SYNC_URL, post=None,
-                 clock=time.time, on_end=None, fault_count=None):
+                 clock=time.time, on_end=None, fault_count=None, tasks=None):
         self.client = client
         # Called as on_end(channel id, reset) at every end of a linked incident
         # (Flow.on_judge_end: the fix buttons of that channel stop).
@@ -338,7 +372,8 @@ class JudgeButton:
         self.clock = clock
         self.lock = threading.Lock()         # the state and its file
         self.render_lock = threading.Lock()  # one chat.update of the start message at a time
-        self.store = StateFile(state_path)
+        self.tasks = tasks  # tasks.TaskManager: fires the hang reset. None: the watchdog does.
+        self.store = GuardStore(events.store, events.org_id, state_path, self.settings["hang_s"])
         self.state = self.store.load(now=clock())
         self.hub: str | None = None
         self.start_ts: str | None = None
@@ -351,7 +386,7 @@ class JudgeButton:
             try:
                 with self.lock:
                     self._save()  # a clean file with the cooldown, so a restart keeps it
-            except OSError as e:
+            except Exception as e:  # noqa: BLE001
                 print(f"judge: could not save the guards: {type(e).__name__}", flush=True)
         running = "running" if self.state.get("running") else "idle"
         print(f"judge: {self.settings}; state {running}, {self.state.get('started_today')} started on "
@@ -361,7 +396,9 @@ class JudgeButton:
 
     def _save(self) -> None:
         """Call with self.lock held."""
-        self.store.save(self.state)
+        for task_id in self.store.save(self.state):
+            if self.tasks:
+                self.tasks.wake(task_id)  # its timer workflow ends
 
     def _log(self, type_: str, data: dict) -> None:
         self.events.add(self.hub or "judge", type_, data)
@@ -579,13 +616,18 @@ class JudgeButton:
                 self.state["running"] = run
                 try:
                     self._save()
-                except OSError as e:
+                except Exception as e:  # noqa: BLE001
                     print(f"judge: could not save the guards: {type(e).__name__}", flush=True)
                     self.state, verdict, run = before, "nosave", None
         self._log("judge_press", {"user_id": user_id, "source": source, "verdict": verdict, "seconds_left": left})
         if run is None:
             self.reply(channel, thread_ts, refusal_reply(verdict, user_id, left, busy_channel, self.settings))
             return
+        if self.tasks:
+            try:
+                self.tasks.park_id(store_tasks.judge_task_id(self.events.org_id, run["id"]))
+            except Exception as e:  # noqa: BLE001 - the next start parks it
+                print(f"judge: could not start the hang timer: {M.redact(e)}", flush=True)
         status = self.post(f"{self.orders_sync_url}/admin/fault/random", {})
         if not 200 <= status < 300:
             if status == 0:  # no answer: a fault may have started anyway
@@ -716,6 +758,18 @@ class JudgeButton:
         self._log("judge_reset_failed", {"incident": run["id"], "why": why, "http_status": status})
         return False
 
+    def on_timer(self, rid: str) -> bool:
+        """The hang timer of incident `rid` is due, maybe while the connector was down.
+        False: it still runs (the reset failed, or the watchdog is ending it), so ask again."""
+        with self.lock:
+            run = copy.deepcopy(self.state.get("running"))
+        if not run or run["id"] != rid:
+            return True
+        if not run.get("abort"):
+            self.hang_reset(run)
+        with self.lock:
+            return (self.state.get("running") or {}).get("id") != rid
+
     def hang_reset(self, run: dict) -> None:
         """No end within JUDGE_HANG_S of the press: clear the fault, say so, bring the button back."""
         if not self.reset_demo(run, "hang"):
@@ -792,7 +846,7 @@ class JudgeButton:
                 self.polled["reset"] = now
                 self.abort(run)
             return
-        if now - float(run["started_at"]) >= self.settings["hang_s"]:
+        if not (self.tasks and self.tasks.durable) and now - float(run["started_at"]) >= self.settings["hang_s"]:
             if now - self.polled["reset"] >= RESET_RETRY_S:
                 self.polled["reset"] = now
                 self.hang_reset(run)

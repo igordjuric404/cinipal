@@ -53,9 +53,10 @@ JUDGE_STATE_ALLOWLIST = frozenset({
 JUDGE_INCIDENT_ALLOWLIST = frozenset({
     "id", "started_at", "ended_at", "channel", "channel_name",
     "starter", "starter_name", "reply_ts", "reason", "reset",
+    "by", "how", "linked_at", "abort",
 })
 _JUDGE_ID_KEYS = frozenset({
-    "hub_channel", "start_ts", "day", "id", "channel", "starter", "reply_ts",
+    "hub_channel", "start_ts", "day", "id", "channel", "starter", "reply_ts", "by",
 })
 
 
