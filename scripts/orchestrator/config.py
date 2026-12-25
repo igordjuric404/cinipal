@@ -1,0 +1,109 @@
+"""Configuration, model routing, and diff guardrails."""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+
+CREDENTIAL_FILE_RE = re.compile(
+    r"(^|/)(\.env(\..+)?|.*\.pem|.*\.key|.*\.p12|.*\.pfx|kek|id_rsa|id_ed25519)$",
+    re.IGNORECASE,
+)
+
+
+def is_credential_path(path: str) -> bool:
+    """Return True if a repo-relative path looks like a secret/env/credential file."""
+    norm = path.replace("\\", "/")
+    return norm != ".env.example" and bool(CREDENTIAL_FILE_RE.search(norm))
+
+RISKY_CORE_TICKETS: frozenset[str] = frozenset({
+    "M01-02",
+    "M01-03",
+    "M01-04",
+    "M01-06",
+})
+RISKY_CORE_EPICS: frozenset[str] = frozenset({"M03", "M06"})
+
+LOCKED_PREFIXES: tuple[str, ...] = ("e2e/", "agent/fixtures/", "deploy/sim/")
+SHARED_CORE_DIRS: tuple[str, ...] = (
+    "connector/app/",
+    "api/",
+    "db/",
+    "gateway/",
+    "control/",
+    "docs/plan/",
+)
+
+
+@dataclass
+class OrchestratorConfig:
+    repo_root: Path
+    max_workers: int = 3
+    devin_bin: str = "devin"
+    standard_model: str = "swe-2.1-medium"
+    large_model: str = "swe-2.1-high"
+    risky_model: str = "swe-2.1-max"
+    max_attempts: int = 2
+    attempt_timeout_s: int = 1500
+    weekly_cloud_acu_cap: float = 100.0
+    push_cadence: str = "epic"  # "epic" | "ticket" | "never"
+    remote_name: str = "origin"
+    main_branch: str = "main"
+    state_dir: Path | None = None
+    worktree_dir: Path | None = None
+    check_commands: list[list[str]] | None = None
+    run_plan_check: bool = True
+    run_lock_check: bool = True
+    extra_devin_args: list[str] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        self.repo_root = Path(self.repo_root).resolve()
+        if self.max_workers < 1:
+            raise ValueError("max_workers must be >= 1")
+        if self.max_attempts < 1:
+            raise ValueError("max_attempts must be >= 1")
+        if self.attempt_timeout_s <= 0:
+            raise ValueError("attempt_timeout_s must be > 0")
+        if self.push_cadence not in ("epic", "ticket", "never"):
+            raise ValueError(f"Invalid push_cadence {self.push_cadence!r}; expected 'epic', 'ticket', or 'never'")
+        if self.state_dir is None:
+            self.state_dir = self.repo_root / ".local-orchestrator"
+        else:
+            self.state_dir = Path(self.state_dir).resolve()
+        if self.worktree_dir is None:
+            self.worktree_dir = self.repo_root / ".worktrees"
+        else:
+            self.worktree_dir = Path(self.worktree_dir).resolve()
+
+    @property
+    def state_file(self) -> Path:
+        return self.state_dir / "state.json"
+
+    @property
+    def integrate_lock_file(self) -> Path:
+        return self.state_dir / "integrate.lock"
+
+    @property
+    def runs_dir(self) -> Path:
+        return self.state_dir / "runs"
+
+
+def is_risky_core_ticket(ticket: dict) -> bool:
+    """Return True for risky core tickets (M01 queue/crash recovery, M06 redaction, M03 write gate)."""
+    tid = ticket.get("id", "")
+    epic = ticket.get("epic", "")
+    return tid in RISKY_CORE_TICKETS or epic in RISKY_CORE_EPICS
+
+
+def select_model(ticket: dict, config: OrchestratorConfig) -> tuple[str, str]:
+    """Select the local Devin CLI model and ticket class per Igor's routing decision.
+
+    Risky core tickets run on free local SWE-2.1 Max first and escalate to cloud
+    only after two local failures.
+    """
+    if is_risky_core_ticket(ticket):
+        return config.risky_model, "risky-core"
+    size = str(ticket.get("size", "")).upper()
+    if size in ("L", "XL") and config.large_model:
+        return config.large_model, "standard-large"
+    return config.standard_model, "standard"

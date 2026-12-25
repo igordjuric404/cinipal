@@ -11,3 +11,5 @@ __pycache__/
 .deploy-sim/
 dist/
 .artifact-drafts/
+.local-orchestrator/
+.worktrees/
