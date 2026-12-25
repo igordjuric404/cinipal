@@ -110,7 +110,7 @@ See "Needs your attention" above and [DECISIONS.md](DECISIONS.md).
 | [M02-03](tickets/M02-tool-layer/M02-03-connection-model-verify.md) | Connection model, save-verify-rollback and health status | P0 | M | todo | M02-01, M02-02, M01-01 | 4 |
 | [M02-04](tickets/M02-tool-layer/M02-04-credential-injection.md) | Credential injection and write-credential isolation | P0 | M | todo | M02-02, M02-03 | 3 |
 | [M02-05](tickets/M02-tool-layer/M02-05-tool-server-boundary.md) | Tool server boundary and evidence ledger | P0 | M | todo | M01-01, M02-01, M02-04, M06-02, M17-07 | 1 |
-| [M02-06](tickets/M02-tool-layer/M02-06-execution-gate.md) | Execution gate - permission re-check at approval and before run | P0 | M | todo | M02-01, M02-03, M02-05, M03-03 | 4 |
+| [M02-06](tickets/M02-tool-layer/M02-06-execution-gate.md) | Execution gate - permission re-check at approval and before run | P0 | M | todo | M02-01, M02-03, M02-05, M03-03, M03-05 | 4 |
 | [M02-07](tickets/M02-tool-layer/M02-07-query-guardrails.md) | Query guardrails and redaction refusal | P1 | S | todo | M02-05 | 2 |
 | [M02-08](tickets/M02-tool-layer/M02-08-permission-resolution.md) | Permission resolution - task and org levels | P1 | M | todo | M02-01, M02-06 | 2 |
 | [M02-09](tickets/M02-tool-layer/M02-09-connection-access.md) | Connection scope text and approver check | P1 | M | todo | M02-03, M02-06 | 2 |
