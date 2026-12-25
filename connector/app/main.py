@@ -156,6 +156,22 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
     def on_feedback_submit(ack, body, view):
         flow.feedback.on_submit(ack, body, view)
 
+    # M10-12: a new issue is created, and a link removed, only by a person's click.
+    @app.action("issue_approve")
+    def on_issue_approve(ack, body):
+        ack()
+        flow.start(flow.issues.on_proposal_click, body, True)
+
+    @app.action("issue_dismiss")
+    def on_issue_dismiss(ack, body):
+        ack()
+        flow.start(flow.issues.on_proposal_click, body, False)
+
+    @app.action("issue_unlink")
+    def on_issue_unlink(ack, body):
+        ack()
+        flow.start(flow.issues.on_unlink_click, body)
+
     @app.command("/cinipal")
     def on_cinipal_command(ack, command, respond):
         ack()

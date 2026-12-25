@@ -497,6 +497,52 @@ def root_cause_message(
     return f"Root cause: {esc(rc.get('summary', 'n/a'))}", blocks
 
 
+ISSUE_BLOCK_ID = "cinipal_issue"
+
+
+def issue_link_block(issue: dict, investigation_id: str) -> dict:
+    block = _section(ISSUE_BLOCK_ID, f"*Issue*: {_esc(issue['title'])}")
+    block["accessory"] = {
+        "type": "button", "action_id": "issue_unlink", "text": {"type": "plain_text", "text": "Unlink"},
+        "value": f"{issue['id']}:{investigation_id}",
+    }
+    return block
+
+
+def issue_unlinked_block(user_id: str) -> dict:
+    return _section(ISSUE_BLOCK_ID, f"*Issue*: none (unlinked by <@{user_id}>)")
+
+
+def with_issue_block(msg: tuple[str, list], block: dict) -> tuple[str, list]:
+    """The root cause message with `block` as its only issue line, under the first section."""
+    text, blocks = msg
+    rest = [b for b in blocks if b.get("block_id") != ISSUE_BLOCK_ID]
+    return text, rest[:1] + [block] + rest[1:]
+
+
+def issue_proposal_message(proposal: dict, decision: str | None = None) -> tuple[str, list]:
+    """The proposal for a new issue. `decision` replaces the buttons."""
+    title = _esc(proposal["title"])
+    lines = [":pushpin: *New issue?*", title, f"*Component*: `{_esc(proposal['component'])}`"]
+    if decision is None:
+        lines.append("No known issue matches this root cause. Nothing is created before someone approves.")
+    blocks = [_section("cinipal_issue_proposal_text", "\n".join(lines))]
+    if decision is None:
+        blocks.append({
+            "type": "actions",
+            "block_id": "cinipal_issue_proposal",
+            "elements": [
+                {"type": "button", "action_id": "issue_approve", "style": "primary",
+                 "text": {"type": "plain_text", "text": "Create issue"}, "value": proposal["id"]},
+                {"type": "button", "action_id": "issue_dismiss",
+                 "text": {"type": "plain_text", "text": "Dismiss"}, "value": proposal["id"]},
+            ],
+        })
+    else:
+        blocks.append(_section("cinipal_issue_proposal", decision))
+    return f"New issue proposed: {title}", blocks
+
+
 def fix_proposal_message(
     fix: dict,
     proposal_id: str,

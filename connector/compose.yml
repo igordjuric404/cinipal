@@ -42,6 +42,8 @@ services:
       JUDGE_COOLDOWN_S: ${JUDGE_COOLDOWN_S:-180}
       JUDGE_HANG_S: ${JUDGE_HANG_S:-600}
       JUDGE_DAILY_CAP: ${JUDGE_DAILY_CAP:-30}
+      # M10-12: how similar two root causes must be (0 to 1) to link to the same issue.
+      ISSUE_MATCH_THRESHOLD: ${ISSUE_MATCH_THRESHOLD:-0.55}
       # M01-01: Postgres state store.
       DATABASE_URL: ${DATABASE_URL:-postgresql://${POSTGRES_USER:-cinipal}:${POSTGRES_PASSWORD:-cinipal}@postgres:5432/${POSTGRES_DB:-cinipal}}
     depends_on:

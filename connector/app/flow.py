@@ -27,6 +27,7 @@ from .actor import ActorResult
 from .agent import TIMEOUT, container_name, run_turn
 from .eventlog import EventLog
 from .feedback import FeedbackHandler
+from .issues import Issues
 from .outbound import OutboundClient
 from .runbook import Runbooks
 from .store import DEFAULT_ORG_ID, InvalidSessionTransitionError
@@ -151,6 +152,7 @@ class Flow:
         self.restore()
         self.runbooks = Runbooks(self)  # feature B: the runbook draft after "Recovered"
         self.feedback = FeedbackHandler(self)  # M10-13: thumbs feedback on reports and answers
+        self.issues = Issues(self)
 
     def _action_audit_context(
         self,
@@ -1022,11 +1024,10 @@ class Flow:
             ev_row = recorded["summary_evidence"]
             # Feature B: "Seen before" is counted by plain code from the KB notes of the cited runbook.
             seen = kb.seen_before((body.get("seen_before") or {}).get("source"))
-            rc_ts = self.post(
-                cid,
-                M.root_cause_message(body, seen, investigation_id=inv_id, session_id=sess["id"]),
-                proactive=True,
+            rc_message = M.root_cause_message(
+                body, seen, investigation_id=inv_id, session_id=sess["id"]
             )
+            rc_ts = self.post(cid, rc_message, proactive=True)
             self.events.add(
                 cid,
                 "root_cause_posted",
@@ -1104,6 +1105,8 @@ class Flow:
             self.update_summary(cid, status_ts, done_line)
         except Exception as e:
             self.fail(cid, "I could not post the result.", str(e))
+            return
+        self.issues.after_root_cause(cid, inv_id, body, rc_ts, rc_message)
 
     def agent_turn(
         self,
