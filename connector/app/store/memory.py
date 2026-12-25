@@ -56,6 +56,7 @@ class MemoryDatabase:
         self.judge_guards: dict[str, dict] = {}
         self.knowledge_documents: dict[tuple[str, str], dict] = {}
         self.knowledge_versions: list[dict] = []
+        self.knowledge_proposals: dict[str, dict] = {}
         self.knowledge_alert_links: dict[tuple[str, str], dict] = {}
         self.skills: dict[tuple[str, str], dict] = {}
         self.skill_files: dict[tuple[str, str], dict] = {}
