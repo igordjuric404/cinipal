@@ -12,8 +12,8 @@ from typing import Any
 from fastapi import APIRouter, Depends, Request
 
 from api.errors import ApiError, ErrorCode
-from connector.app import budget
-from connector.app.store import MemoryStore, PostgresStore
+from app import budget
+from app.store import MemoryStore, PostgresStore
 
 from ..authz import require
 from ..store import User
