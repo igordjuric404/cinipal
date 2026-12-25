@@ -149,9 +149,12 @@ describe("Wave 1B Investigations & Citations parity", () => {
     await user.click(screen.getByRole("button", { name: "Ask" }));
     expect(await screen.findByText(/Based on the .* collected evidence items/i)).toBeInTheDocument();
 
-    // Track as issue
+    // Track as issue (creates a real /issues/:id record and supports Unlink)
     await user.click(screen.getByRole("button", { name: "Track as issue" }));
-    expect(await screen.findByRole("link", { name: /SRE-\d+/ })).toBeInTheDocument();
+    const issueLink = await screen.findByRole("link", { name: /Tracked: ISS-\d+/ });
+    expect(issueLink).toHaveAttribute("href", expect.stringMatching(/^\/issues\//));
+    await user.click(screen.getByRole("button", { name: "Unlink" }));
+    expect(await screen.findByRole("button", { name: "Track as issue" })).toBeInTheDocument();
 
     // Postmortem draft modal
     await user.click(screen.getByRole("button", { name: "Postmortem draft" }));

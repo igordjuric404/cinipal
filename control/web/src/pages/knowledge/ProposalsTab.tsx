@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import type { Page } from "../../api/client";
+import { useFormatTime } from "../../app/time";
 import { can, useMe } from "../../auth/session";
 import { EmptyState, ErrorNotice, Loading } from "../../ui/states";
 import {
@@ -23,19 +24,9 @@ const STATUS_LABELS: Record<ProposalStatus, string> = {
   rejected: "Rejected",
 };
 
-function formatTimestamp(iso: string): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return iso;
-  return new Intl.DateTimeFormat(undefined, {
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  }).format(date);
-}
-
 export function ProposalsTab() {
   const me = useMe();
+  const formatTimestamp = useFormatTime();
   const canWrite = can(me, "knowledge.write");
   const client = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();

@@ -3,6 +3,7 @@ import { type ChangeEvent, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router";
 import type { Page } from "../../api/client";
 import type { KnowledgeFile } from "../../api/knowledge";
+import { useFormatTime } from "../../app/time";
 import { can, useMe } from "../../auth/session";
 import { EmptyState, ErrorNotice, Loading } from "../../ui/states";
 import {
@@ -27,16 +28,6 @@ const KIND_LABELS: Record<FileKind, string> = {
   incident: "Incident",
 };
 
-function formatDate(iso: string): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return iso;
-  return new Intl.DateTimeFormat(undefined, {
-    year: "numeric",
-    month: "short",
-    day: "numeric",
-  }).format(date);
-}
-
 function folderOf(path: string): string {
   const idx = path.lastIndexOf("/");
   return idx === -1 ? "root" : path.slice(0, idx);
@@ -60,6 +51,7 @@ function titleFromFilename(filename: string, content: string): string {
 }
 
 export function FilesTab() {
+  const formatDate = useFormatTime();
   const me = useMe();
   const canWrite = can(me, "knowledge.write");
   const client = useQueryClient();

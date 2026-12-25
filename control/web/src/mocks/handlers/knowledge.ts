@@ -783,8 +783,18 @@ export const handlers = [
   route("post", `${BASE}/files`, { permission: "knowledge.write", status: 201 }, async ({ me, body }) => {
     const input = await body<CreateKnowledgeFileInput>();
     const title = input.title?.trim();
-    const path = input.path?.trim();
-    if (!title || !path) throw invalid("Title and path are required.");
+    const rawPath = input.path?.trim();
+    if (!title || !rawPath) throw invalid("Title and path are required.");
+    const existingPaths = new Set(db.files.map((f) => f.path));
+    let path = rawPath;
+    if (existingPaths.has(path)) {
+      const dotIdx = rawPath.lastIndexOf(".");
+      const stem = dotIdx > 0 ? rawPath.slice(0, dotIdx) : rawPath;
+      const ext = dotIdx > 0 ? rawPath.slice(dotIdx) : "";
+      let suffix = 2;
+      while (existingPaths.has(`${stem}-${suffix}${ext}`)) suffix += 1;
+      path = `${stem}-${suffix}${ext}`;
+    }
     const kind = input.kind ?? "runbook";
     const id = nextId("kf");
     const row = {

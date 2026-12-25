@@ -142,6 +142,12 @@ function seedDemoThreads(map: Map<string, RichChatMeta>): void {
           "| `orders_queue_depth` | 4,860 msgs | 120 msgs | Critical |\n" +
           "| `orders_consumer_rate` | 0 msg/s | 42 msg/s | Stalled |\n" +
           "| `db_pool_wait_ms` (p95) | 18 ms | 15 ms | Normal |\n\n" +
+          "```mermaid\n" +
+          "graph LR\n" +
+          "  intake[Order Intake 42/min] -->|enqueue| queue[Orders Queue 4860]\n" +
+          "  queue -->|stalled| consumer[orders-sync Consumer]\n" +
+          "  consumer -->|writes| db[Postgres Orders DB]\n" +
+          "```\n\n" +
           "Run `/rca` or click **Deep Investigation** to isolate the stalled consumer pod.",
         created_at: ago(41),
         sparklines: [
@@ -292,6 +298,28 @@ function buildContextAwareReply(
   const attachmentIntro = attachment
     ? `Reviewed attached image **${attachment.name}** and cross-referenced the visible spike against live telemetry.\n\n`
     : "";
+
+  if (lower.includes("diagram") || lower.includes("architecture") || lower.includes("html") || lower.includes("report")) {
+    return {
+      text:
+        `${attachmentIntro}### Service topology & inline status report${modeTag}\n\n` +
+        "Here is the live request flow across `orders-sync` and its downstream dependencies [2]:\n\n" +
+        "```mermaid\n" +
+        "graph LR\n" +
+        "  gateway[Checkout API] -->|HTTP| webhook[payment-webhook]\n" +
+        "  webhook -->|event| sync[orders-sync]\n" +
+        "  sync -->|query| cache[Price Cache]\n" +
+        "```\n\n" +
+        "```html\n" +
+        "<div><h4>Production Health Snapshot</h4><p><strong>Orders Sync:</strong> 1 active lag alert &middot; <strong>Payment Webhook:</strong> 99.94% 2xx rate</p><ul><li>Cache warmup last succeeded 28m ago</li><li>DB pool p95 wait: 18 ms (within 50 ms budget)</li></ul></div>\n" +
+        "```\n\n" +
+        "Click any diagram node to inspect its connected edges, or toggle **Source** to copy the raw markup.",
+      citations: [
+        { id: "cit-1", label: "1", title: "Cache rebuild failure in the service log" },
+        { id: "cit-2", label: "2", title: "Price age by supplier" },
+      ],
+    };
+  }
 
   if (lower.includes("/deploy") || lower.includes("deploy") || lower.includes("release") || lower.includes("price")) {
     return {

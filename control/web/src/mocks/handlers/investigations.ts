@@ -30,6 +30,7 @@ import type {
 import { type Account, person } from "../accounts";
 import { db, type MockDb, nextId } from "../db";
 import { all, find, invalid, notFound, paged, route } from "../http";
+import { createIssueFromInvestigation, unlinkInvestigationFromIssue } from "./issues";
 
 const BASE = "/api/v1/investigations";
 const RUN = { permission: "investigations.run" } as const;
@@ -792,16 +793,32 @@ export const handlers = [
     const row = findVisible(me, params.id);
     const extras = ensureExtras(row);
     if (!extras.tracked_issue) {
-      const num = 410 + (Number.parseInt(row.id.replace(/\D/g, ""), 10) % 90);
+      const created = createIssueFromInvestigation({
+        investigationId: row.id,
+        title: row.title,
+        service: row.service ?? "orders-sync",
+        severity: extras.severity,
+        status: row.status,
+        owner: me.email,
+      });
       extras.tracked_issue = {
-        id: nextId("iss"),
-        key: `SRE-${num}`,
-        url: `https://github.com/igordjuric404/cinipal/issues/${num}`,
-        title: `[Incident] ${row.title}`,
-        created_at: new Date().toISOString(),
+        id: created.id,
+        key: created.key,
+        url: `/issues/${created.id}`,
+        title: created.title,
+        created_at: created.created_at,
       };
     }
     return extras.tracked_issue;
+  }),
+  route("post", `${BASE}/:id/issue/unlink`, RUN, ({ me, params }) => {
+    const row = findVisible(me, params.id);
+    const extras = ensureExtras(row);
+    if (extras.tracked_issue) {
+      unlinkInvestigationFromIssue(row.id, extras.tracked_issue.id);
+      extras.tracked_issue = null;
+    }
+    return { unlinked: true };
   }),
   route("post", `${BASE}/:id/postmortem`, RUN, ({ me, params }) => {
     const row = findVisible(me, params.id);

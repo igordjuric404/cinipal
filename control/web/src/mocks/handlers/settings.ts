@@ -1,9 +1,38 @@
-import type { Preferences, Retention, Usage } from "../../api/settings";
+import type { Preferences, Retention, SlackLinkCodeResponse, Usage } from "../../api/settings";
 import type { ChannelManagementSettings, ConnectorGatewaySummary } from "../../pages/settings/opsApi";
 import { db } from "../db";
 import { route } from "../http";
 
 const DEFAULTS: Preferences = { timezone: "UTC", hour24: true };
+const PREFS_STORAGE_KEY = "cinipal.mock.preferences.v1";
+
+function isTestMode(): boolean {
+  return import.meta.env.MODE === "test";
+}
+
+function loadPersistedPreferences(userId: string): Preferences | undefined {
+  if (isTestMode() || typeof window === "undefined") return undefined;
+  try {
+    const raw = window.localStorage.getItem(PREFS_STORAGE_KEY);
+    if (!raw) return undefined;
+    const parsed = JSON.parse(raw) as Record<string, Preferences>;
+    return parsed[userId];
+  } catch {
+    return undefined;
+  }
+}
+
+function savePersistedPreferences(userId: string, prefs: Preferences): void {
+  if (isTestMode() || typeof window === "undefined") return;
+  try {
+    const raw = window.localStorage.getItem(PREFS_STORAGE_KEY);
+    const parsed = raw ? (JSON.parse(raw) as Record<string, Preferences>) : {};
+    parsed[userId] = prefs;
+    window.localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(parsed));
+  } catch {
+    // Ignore storage errors in restricted environments.
+  }
+}
 
 const RETENTION: Retention = {
   statement:
@@ -70,8 +99,20 @@ const CONNECTOR_GATEWAY: ConnectorGatewaySummary = {
 };
 
 export const handlers = [
-  route("get", "/api/v1/me/preferences", {}, ({ me }) => db.preferences[me.id] ?? DEFAULTS),
-  route("put", "/api/v1/me/preferences", {}, async ({ me, body }) => (db.preferences[me.id] = await body<Preferences>())),
+  route("get", "/api/v1/me/preferences", {}, ({ me }) => {
+    const stored = db.preferences[me.id] ?? loadPersistedPreferences(me.id);
+    if (stored) {
+      db.preferences[me.id] = stored;
+      return stored;
+    }
+    return DEFAULTS;
+  }),
+  route("put", "/api/v1/me/preferences", {}, async ({ me, body }) => {
+    const next = await body<Preferences>();
+    db.preferences[me.id] = next;
+    savePersistedPreferences(me.id, next);
+    return next;
+  }),
   route("get", "/api/v1/usage/me", {}, ({ me }): Usage => ({
     source: "not_metered",
     rows: db.usage.filter((row) => row.user.id === me.id),
@@ -85,4 +126,15 @@ export const handlers = [
     return channelSettings;
   }),
   route("get", "/api/v1/settings/connectors/gateway", { permission: "connections.manage" }, () => CONNECTOR_GATEWAY),
+  route("post", "/api/v1/slack/link-code", { permission: "investigations.read_own" }, (): SlackLinkCodeResponse => {
+    const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    const segment = (len: number) =>
+      Array.from({ length: len }, () => alphabet[Math.floor(Math.random() * alphabet.length)]!).join("");
+    const code = `CINIPAL-${segment(4)}-${segment(4)}`;
+    return {
+      code,
+      expires_at: new Date(Date.now() + 10 * 60_000).toISOString(),
+      command: `/cinipal link ${code}`,
+    };
+  }),
 ];

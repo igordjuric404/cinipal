@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link } from "react-router";
 import type { Page } from "../../api/client";
+import { useFormatTime } from "../../app/time";
 import { can, useMe } from "../../auth/session";
 import { EmptyState, ErrorNotice, Loading } from "../../ui/states";
 import {
@@ -19,19 +20,9 @@ import { DiffView, MarkdownView } from "./markdown";
 export const GUIDANCE_QUERY_KEY = ["knowledge", "guidance"] as const;
 export const DASHBOARD_GUIDANCE_QUERY_KEY = ["knowledge", "dashboards"] as const;
 
-function formatTimestamp(iso: string): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return iso;
-  return new Intl.DateTimeFormat(undefined, {
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  }).format(date);
-}
-
 export function GuidanceTab() {
   const me = useMe();
+  const formatTimestamp = useFormatTime();
   const canWrite = can(me, "knowledge.write");
   const client = useQueryClient();
 

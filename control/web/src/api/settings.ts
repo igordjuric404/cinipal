@@ -25,8 +25,15 @@ export interface Retention {
   learned_knowledge_retention: "keep" | "expire_after_days";
 }
 
+export interface SlackLinkCodeResponse {
+  code: string;
+  expires_at: string;
+  command: string;
+}
+
 export const getPreferences = () => api.get<Preferences>("/api/v1/me/preferences");
 export const savePreferences = (body: Preferences) => api.put<Preferences>("/api/v1/me/preferences", body);
 export const getMyUsage = () => api.get<Usage>("/api/v1/usage/me");
 export const getOrgUsage = () => api.get<Usage>("/api/v1/usage");
 export const getRetention = () => api.get<Retention>("/api/v1/settings/retention");
+export const createSlackLinkCode = () => api.post<SlackLinkCodeResponse>("/api/v1/slack/link-code");

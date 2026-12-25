@@ -7,6 +7,7 @@ import {
   listPolicies,
   type ProposalStatus,
 } from "../../api/actions";
+import { useFormatTime } from "../../app/time";
 import { EmptyState, ErrorNotice, Loading } from "../../ui/states";
 import { getActivityAudit } from "./opsApi";
 import { POLICIES_QUERY_KEY } from "./PoliciesTab";
@@ -29,18 +30,8 @@ const DENIAL_LABELS: Record<NonNullable<ActionActivity["denial_reason"]>, string
   missing_action_rights: "Missing required action rights",
 };
 
-function formatTimestamp(iso: string): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return iso;
-  return new Intl.DateTimeFormat(undefined, {
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  }).format(date);
-}
-
 function ActivityAuditPanel({ activityId }: { activityId: string }) {
+  const formatTimestamp = useFormatTime();
   const auditQuery = useQuery({
     queryKey: ["actions", "activity", activityId, "audit"],
     queryFn: () => getActivityAudit(activityId),
@@ -98,6 +89,7 @@ function ActivityAuditPanel({ activityId }: { activityId: string }) {
 }
 
 export function ActivityTab() {
+  const formatTimestamp = useFormatTime();
   const [searchParams, setSearchParams] = useSearchParams();
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const actionFilter = searchParams.get("action") ?? "";

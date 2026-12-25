@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { createKey, type KeyKind, listKeys, revokeKey } from "../../api/keys";
 import { EmptyState, ErrorNotice, Loading } from "../../ui/states";
-import { useFormatTime } from "./time";
+import { useFormatTime } from "../../app/time";
 
 interface KeysSectionProps {
   kind: KeyKind;

@@ -6,13 +6,10 @@ import { SESSION_KEY } from "../auth/session";
 import { SignInPage } from "../auth/SignInPage";
 import { CrashPage, NotFoundPage } from "../ui/states";
 import { type PageModule, pages } from "./pages";
-import { placeholderPages } from "./Placeholders";
 import { RequirePermission, RequireSession } from "./Shell";
 
 export function getAllPages(): PageModule[] {
-  const existingPaths = new Set(pages.map((p) => p.path));
-  const placeholders = placeholderPages.filter((p) => !existingPaths.has(p.path));
-  return [...pages, ...placeholders];
+  return pages;
 }
 
 export function createQueryClient(): QueryClient {

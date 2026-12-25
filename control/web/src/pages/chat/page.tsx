@@ -17,6 +17,8 @@ import { useFormatTime } from "../../app/time";
 import { addSavedKnowledgeNote, addWorkspaceTask } from "../../app/workspaceStore";
 import { can, useMe } from "../../auth/session";
 import { EmptyState, ErrorNotice, Loading } from "../../ui/states";
+import { createKnowledgeFile } from "../knowledge/api";
+import { createTask } from "../tasks/api";
 import { ChatMarkdown } from "./ChatMarkdown";
 import {
   type ChatAttachment,
@@ -99,6 +101,28 @@ function readImageFile(file: File): Promise<ChatAttachment> {
   });
 }
 
+const CHAT_CREATED_TASKS_KEY = "cinipal.chat.createdTasks.v1";
+const CHAT_SAVED_KNOWLEDGE_KEY = "cinipal.chat.savedKnowledge.v1";
+
+function loadSessionRecord(key: string): Record<string, string> {
+  if (import.meta.env.MODE === "test" || typeof window === "undefined") return {};
+  try {
+    const raw = window.sessionStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as Record<string, string>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveSessionRecord(key: string, value: Record<string, string>): void {
+  if (import.meta.env.MODE === "test" || typeof window === "undefined") return;
+  try {
+    window.sessionStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // Ignore storage errors.
+  }
+}
+
 function ChatPage() {
   const { id: routeId } = useParams<{ id: string }>();
   const location = useLocation();
@@ -125,8 +149,14 @@ function ChatPage() {
   const [copiedLink, setCopiedLink] = useState(false);
 
   // Per-message action feedback
-  const [taskCreatedIds, setTaskCreatedIds] = useState<Record<string, boolean>>({});
-  const [knowledgeSavedIds, setKnowledgeSavedIds] = useState<Record<string, boolean>>({});
+  const [taskCreatedIds, setTaskCreatedIds] = useState<Record<string, string>>(() =>
+    loadSessionRecord(CHAT_CREATED_TASKS_KEY),
+  );
+  const [knowledgeSavedIds, setKnowledgeSavedIds] = useState<Record<string, string>>(() =>
+    loadSessionRecord(CHAT_SAVED_KNOWLEDGE_KEY),
+  );
+  const [creatingTaskIds, setCreatingTaskIds] = useState<Record<string, boolean>>({});
+  const [savingKnowledgeIds, setSavingKnowledgeIds] = useState<Record<string, boolean>>({});
 
   // Autocomplete state
   const [activeIndex, setActiveIndex] = useState(0);
@@ -747,25 +777,103 @@ function ChatPage() {
                       <button
                         type="button"
                         className="chat-msg-action-btn"
-                        disabled={Boolean(taskCreatedIds[msg.id])}
-                        onClick={() => {
-                          addWorkspaceTask(firstLineTitle(msg.text), chat?.id);
-                          setTaskCreatedIds((prev) => ({ ...prev, [msg.id]: true }));
+                        disabled={Boolean(taskCreatedIds[msg.id]) || Boolean(creatingTaskIds[msg.id])}
+                        onClick={async () => {
+                          const title = firstLineTitle(msg.text);
+                          setCreatingTaskIds((prev) => ({ ...prev, [msg.id]: true }));
+                          try {
+                            const created = await createTask({
+                              name: title,
+                              description: msg.text.slice(0, 280),
+                              service: "orders-sync",
+                              trigger_kind: "cron",
+                              trigger_expression: "0 9 * * *",
+                              destination_kind: "slack",
+                              destination_target: "#ops-digest",
+                            });
+                            addWorkspaceTask(title, chat?.id);
+                            void client.invalidateQueries({ queryKey: ["tasks"] });
+                            setTaskCreatedIds((prev) => {
+                              const next = { ...prev, [msg.id]: created.id };
+                              saveSessionRecord(CHAT_CREATED_TASKS_KEY, next);
+                              return next;
+                            });
+                          } catch {
+                            addWorkspaceTask(title, chat?.id);
+                            setTaskCreatedIds((prev) => {
+                              const next = { ...prev, [msg.id]: "local" };
+                              saveSessionRecord(CHAT_CREATED_TASKS_KEY, next);
+                              return next;
+                            });
+                          } finally {
+                            setCreatingTaskIds((prev) => ({ ...prev, [msg.id]: false }));
+                          }
                         }}
                       >
-                        {taskCreatedIds[msg.id] ? "Task created ✓" : "Create task"}
+                        {taskCreatedIds[msg.id]
+                          ? "Task created ✓"
+                          : creatingTaskIds[msg.id]
+                            ? "Creating task…"
+                            : "Create task"}
                       </button>
+                      {taskCreatedIds[msg.id] && (
+                        <Link
+                          to={taskCreatedIds[msg.id] === "local" ? "/tasks" : `/tasks/${taskCreatedIds[msg.id]}`}
+                          className="chat-msg-action-link"
+                        >
+                          Open task →
+                        </Link>
+                      )}
                       <button
                         type="button"
                         className="chat-msg-action-btn"
-                        disabled={Boolean(knowledgeSavedIds[msg.id])}
-                        onClick={() => {
-                          addSavedKnowledgeNote(firstLineTitle(msg.text), msg.text, chat?.id);
-                          setKnowledgeSavedIds((prev) => ({ ...prev, [msg.id]: true }));
+                        disabled={Boolean(knowledgeSavedIds[msg.id]) || Boolean(savingKnowledgeIds[msg.id])}
+                        onClick={async () => {
+                          const title = firstLineTitle(msg.text);
+                          const slug = title
+                            .toLowerCase()
+                            .replace(/[^a-z0-9]+/g, "-")
+                            .replace(/^-|-$/g, "")
+                            .slice(0, 40) || "chat-note";
+                          setSavingKnowledgeIds((prev) => ({ ...prev, [msg.id]: true }));
+                          try {
+                            const created = await createKnowledgeFile({
+                              title,
+                              path: `incidents/${slug}.md`,
+                              kind: "incident",
+                              content: `# ${title}\n\n${msg.text}\n`,
+                              linked_alert_rules: [],
+                            });
+                            addSavedKnowledgeNote(title, msg.text, chat?.id);
+                            void client.invalidateQueries({ queryKey: ["knowledge", "files"] });
+                            setKnowledgeSavedIds((prev) => {
+                              const next = { ...prev, [msg.id]: created.id };
+                              saveSessionRecord(CHAT_SAVED_KNOWLEDGE_KEY, next);
+                              return next;
+                            });
+                          } catch {
+                            addSavedKnowledgeNote(title, msg.text, chat?.id);
+                            setKnowledgeSavedIds((prev) => {
+                              const next = { ...prev, [msg.id]: "local" };
+                              saveSessionRecord(CHAT_SAVED_KNOWLEDGE_KEY, next);
+                              return next;
+                            });
+                          } finally {
+                            setSavingKnowledgeIds((prev) => ({ ...prev, [msg.id]: false }));
+                          }
                         }}
                       >
-                        {knowledgeSavedIds[msg.id] ? "Saved to knowledge ✓" : "Save to knowledge"}
+                        {knowledgeSavedIds[msg.id]
+                          ? "Saved to knowledge ✓"
+                          : savingKnowledgeIds[msg.id]
+                            ? "Saving…"
+                            : "Save to knowledge"}
                       </button>
+                      {knowledgeSavedIds[msg.id] && (
+                        <Link to="/knowledge" className="chat-msg-action-link">
+                          Open in Knowledge →
+                        </Link>
+                      )}
                     </div>
                   )}
                 </li>

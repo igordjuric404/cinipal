@@ -35,5 +35,8 @@ export const sendEscalationFeedback = (id: string, value: "helpful" | "noisy") =
 export const trackInvestigationIssue = (id: string) =>
   api.post<TrackedIssue>(`${BASE}/${id}/issue`);
 
+export const unlinkInvestigationIssue = (id: string) =>
+  api.post<{ unlinked: boolean }>(`${BASE}/${id}/issue/unlink`);
+
 export const generatePostmortemDraft = (id: string) =>
   api.post<PostmortemDraft>(`${BASE}/${id}/postmortem`);

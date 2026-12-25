@@ -172,6 +172,8 @@
 .knowledge-tree {
   display: grid;
   gap: 8px;
+  min-width: 0;
+  overflow: hidden;
   padding: 12px;
   border: 1px solid var(--line);
   border-radius: var(--radius);
@@ -195,6 +197,8 @@
   justify-content: space-between;
   gap: 6px;
   width: 100%;
+  min-width: 0;
+  overflow: hidden;
   padding: 6px 8px;
   border: 0;
   border-radius: var(--radius);
@@ -223,6 +227,7 @@
 .knowledge-tree-list {
   display: grid;
   gap: 4px;
+  min-width: 0;
 }
 
 .knowledge-tree-folder-row {
@@ -249,11 +254,13 @@
 .knowledge-tree-files {
   display: grid;
   gap: 2px;
+  min-width: 0;
   padding-left: 20px;
   margin-top: 2px;
 }
 
 .knowledge-tree-file-name {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
