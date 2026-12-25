@@ -68,6 +68,9 @@ EVENT_MAP: dict[str, tuple[str, str, str]] = {
     "preflight_posted": ("system", "preflight_posted", "system"),
     "preflight_clicked": ("system", "preflight_clicked", "user"),
     "channel_seen": ("system", "channel_seen", "system"),
+    "channel_setting": ("system", "channel_setting", "user"),
+    "post_skipped": ("system", "post_skipped", "system"),
+    "summary_posted": ("investigation", "summary_posted", "agent"),
     "bot_joined": ("system", "bot_joined", "system"),
     "error": ("system", "error", "system"),
     # Identity, role, and API events (M06-06)
@@ -84,6 +87,7 @@ PAYLOAD_KEYS = frozenset({
     "message_ts", "reply_ts", "ts", "thread_ts", "session_id", "container", "http_status",
     "allowed", "approve", "click_source", "ok", "turn", "retry", "runbook_id", "draft_id",
     "trigger_class", "trigger_source", "origin", "reset", "pending_proposals",
+    "proactive_posting", "pin_summary", "setting", "proactive",
 })
 
 _NO_CHANGE_TYPES = frozenset({"fix_denied", "fix_click_after_end", "fix_click_rejected", "proposal_after_end"})

@@ -103,6 +103,17 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
         ack()
         flow.start(flow.on_preflight_click, body)
 
+    # M15-03: per-channel posting controls on the incident summary message.
+    @app.action("setting_proactive")
+    def on_setting_proactive(ack, body):
+        ack()
+        flow.start(flow.on_setting_click, body, "proactive_posting")
+
+    @app.action("setting_pin")
+    def on_setting_pin(ack, body):
+        ack()
+        flow.start(flow.on_setting_click, body, "pin_summary")
+
     # Feature B: the runbook draft. Only these clicks write to the knowledge base.
     @app.action("runbook_approve")
     def on_runbook_approve(ack, body):

@@ -25,6 +25,7 @@ from .eventlog import EventLog
 from .outbound import OutboundClient
 from .runbook import Runbooks
 from .store import DEFAULT_ORG_ID, InvalidSessionTransitionError
+from .store import channel_settings as store_channel_settings
 from .store import events as store_events
 from .store import investigations as store_investigations
 from .store import ledger as store_ledger
@@ -85,6 +86,9 @@ class Flow:
         self.names: dict[str, str] = {}  # channel id -> channel name
         self.asked: set[tuple[str, str]] = set()  # (channel id, message ts) of mentions already handled
         self.asking: set[tuple[str, str]] = set()  # mentions being handled now (no reply posted yet)
+        self.channel_settings: dict[str, dict] = {}  # channel id -> {proactive_posting, pin_summary, ...}
+        self.summary_ts: dict[str, str] = {}  # channel id -> ts of the single agent summary message
+        self.summary_lines: dict[str, str] = {}  # channel id -> latest text shown in the summary message
         # Channels whose judge incident ended (judge.py) -> the text that replaces their fix buttons.
         self.ended_channels: dict[str, str] = {}
         # Set by main.py (judge.agent_failed): called with the channel id when the investigate
@@ -190,23 +194,217 @@ class Flow:
         for prop in store_proposals.list_proposals(self.store, self.org_id):
             self.proposals[prop["id"]] = self._proposal_entry(prop)
 
+        table_setting_channels: set[str] = set()
+        for row in store_channel_settings.list_channel_settings(self.store, self.org_id):
+            self.channel_settings[row["channel_id"]] = row
+            table_setting_channels.add(row["channel_id"])
+
         for ev in store_events.list_events(self.store, self.org_id):
             cid, data = ev.get("incident_id") or "", ev.get("data") or {}
             if ev.get("type") == "agent_started" and data.get("session_id") and cid not in self.sessions:
                 self.sessions[cid] = data["session_id"]
             elif ev.get("type") in ("ask_received", "ask_outside", "investigation_refused") and data.get("ts"):
                 self.asked.add((cid, data["ts"]))
+            elif ev.get("type") == "channel_setting" and cid and cid not in table_setting_channels:
+                cur = self.channel_settings.get(cid) or store_channel_settings.default_settings(self.org_id, cid)
+                proactive = data.get("proactive_posting", cur["proactive_posting"])
+                pin = data.get("pin_summary", cur["pin_summary"])
+                if data.get("setting") == "proactive_posting" and "value" in data:
+                    proactive = bool(data["value"])
+                elif data.get("setting") == "pin_summary" and "value" in data:
+                    pin = bool(data["value"])
+                self.channel_settings[cid] = {
+                    "org_id": self.org_id,
+                    "channel_id": cid,
+                    "proactive_posting": bool(proactive),
+                    "pin_summary": bool(pin),
+                    "updated_by": data.get("user_id") or cur.get("updated_by"),
+                    "updated_at": ev.get("ts") or cur.get("updated_at"),
+                }
+            elif ev.get("type") == "summary_posted" and cid and data.get("message_ts"):
+                self.summary_ts[cid] = data["message_ts"]
 
         print(
             f"restored from Postgres: {len(self.sessions)} sessions, "
-            f"{len(self.proposals)} proposals, {len(self.asked)} mentions",
+            f"{len(self.proposals)} proposals, {len(self.asked)} mentions, "
+            f"{len(self.channel_settings)} channel settings",
             flush=True,
         )
+
+    # ---------- channel posting controls (M15-03) ----------
+
+    def get_channel_settings(self, cid: str) -> dict:
+        with self.lock:
+            cached = self.channel_settings.get(cid)
+        if cached is not None:
+            return dict(cached)
+        row = store_channel_settings.get_channel_settings(self.store, self.org_id, cid)
+        if row is not None:
+            with self.lock:
+                self.channel_settings[cid] = row
+            return dict(row)
+        return store_channel_settings.default_settings(self.org_id, cid)
+
+    def is_proactive_posting(self, cid: str) -> bool:
+        return bool(self.get_channel_settings(cid)["proactive_posting"])
+
+    def is_pin_summary(self, cid: str) -> bool:
+        return bool(self.get_channel_settings(cid)["pin_summary"])
+
+    def set_channel_setting(
+        self, cid: str, setting: str, value: bool, *, user_id: str = ""
+    ) -> dict:
+        if setting not in ("proactive_posting", "pin_summary"):
+            raise ValueError(f"unknown channel setting: {setting}")
+        kwargs = {setting: bool(value), "updated_by": user_id or None}
+        updated = store_channel_settings.upsert_channel_settings(
+            self.store, self.org_id, cid, **kwargs
+        )
+        with self.lock:
+            self.channel_settings[cid] = updated
+        self.events.add(
+            cid,
+            "channel_setting",
+            {
+                "channel_id": cid,
+                "setting": setting,
+                "value": bool(value),
+                "proactive_posting": updated["proactive_posting"],
+                "pin_summary": updated["pin_summary"],
+                "user_id": user_id,
+            },
+            investigation_id=self.investigations.get((cid, "")),
+        )
+        return dict(updated)
+
+    def _summary_payload(self, cid: str, line: str) -> tuple[str, list]:
+        settings = self.get_channel_settings(cid)
+        return M.summary_message(
+            line,
+            proactive_posting=settings["proactive_posting"],
+            pin_summary=settings["pin_summary"],
+        )
+
+    def _is_pinned(self, cid: str, ts: str) -> bool:
+        """Check whether message `ts` is pinned in `cid` via pins.list (list-then-act pattern from judge.py)."""
+        try:
+            items = self.client.pins_list(channel=cid).get("items", [])
+        except Exception as e:
+            print(f"pins.list failed in {cid}: {M.redact(e)}", flush=True)
+            return False
+        for item in items:
+            msg = item.get("message") or {}
+            if msg.get("ts") == ts:
+                return True
+        return False
+
+    def _pin_summary(self, cid: str, ts: str) -> None:
+        if self._is_pinned(cid, ts):
+            return
+        try:
+            self.client.pins_add(channel=cid, timestamp=ts)
+        except Exception as e:
+            resp = getattr(e, "response", None)
+            err = resp.get("error") if isinstance(resp, dict) or hasattr(resp, "get") else None
+            if err != "already_pinned":
+                print(f"could not pin summary in {cid}: {M.redact(e)}", flush=True)
+
+    def _unpin_summary(self, cid: str, ts: str) -> None:
+        if not self._is_pinned(cid, ts):
+            return
+        try:
+            self.client.pins_remove(channel=cid, timestamp=ts)
+        except Exception as e:
+            resp = getattr(e, "response", None)
+            err = resp.get("error") if isinstance(resp, dict) or hasattr(resp, "get") else None
+            if err != "no_pin":
+                print(f"could not unpin summary in {cid}: {M.redact(e)}", flush=True)
+
+    def ensure_summary(
+        self, cid: str, line: str, *, investigation_id: str | None = None
+    ) -> str:
+        """Create the channel's one agent summary message, or update it in place if it already exists."""
+        with self.lock:
+            existing_ts = self.summary_ts.get(cid)
+            self.summary_lines[cid] = line
+        payload = self._summary_payload(cid, line)
+        if existing_ts:
+            self.update(cid, existing_ts, payload)
+            ts = existing_ts
+        else:
+            ts = self.post(cid, payload, proactive=False)
+            assert ts is not None
+            with self.lock:
+                self.summary_ts[cid] = ts
+            self.events.add(cid, "summary_posted", {"message_ts": ts}, investigation_id=investigation_id)
+        if self.is_pin_summary(cid):
+            self._pin_summary(cid, ts)
+        return ts
+
+    def update_summary(self, cid: str, ts: str, line: str, *, quiet: bool = False) -> None:
+        with self.lock:
+            self.summary_lines[cid] = line
+        payload = self._summary_payload(cid, line)
+        if quiet:
+            self.update_quiet(cid, ts, payload)
+        else:
+            self.update(cid, ts, payload)
+
+    def _extract_summary_line(self, body: dict, cid: str) -> str:
+        with self.lock:
+            saved = self.summary_lines.get(cid)
+        if saved:
+            return saved
+        for blk in (body.get("message") or {}).get("blocks") or []:
+            if blk.get("block_id") == "cinipal_status":
+                raw = str((blk.get("text") or {}).get("text") or "")
+                prefix = ":hourglass_flowing_sand: "
+                return raw[len(prefix):] if raw.startswith(prefix) else raw
+        return "Incident summary."
+
+    def on_setting_click(self, body: dict, setting: str) -> None:
+        """Handle clicks on the summary message's setting buttons (setting_proactive / setting_pin)."""
+        cid = (body.get("channel") or {}).get("id") or (body.get("container") or {}).get("channel_id", "")
+        ts = (body.get("container") or {}).get("message_ts") or (body.get("message") or {}).get("ts") or ""
+        user_id = (body.get("user") or {}).get("id", "")
+        if not cid or setting not in ("proactive_posting", "pin_summary"):
+            return
+        current = self.get_channel_settings(cid)
+        new_val = not bool(current[setting])
+        updated = self.set_channel_setting(cid, setting, new_val, user_id=user_id)
+        with self.lock:
+            target_ts = ts or self.summary_ts.get(cid) or ""
+            if target_ts:
+                self.summary_ts[cid] = target_ts
+        if target_ts:
+            line = self._extract_summary_line(body, cid)
+            self.update_quiet(
+                cid,
+                target_ts,
+                M.summary_message(
+                    line,
+                    proactive_posting=updated["proactive_posting"],
+                    pin_summary=updated["pin_summary"],
+                ),
+            )
+            if setting == "pin_summary":
+                if new_val:
+                    self._pin_summary(cid, target_ts)
+                else:
+                    self._unpin_summary(cid, target_ts)
 
     # ---------- helpers ----------
 
     # Every message goes through redact_all: agent text never carries a token to Slack.
-    def post(self, channel: str, msg: tuple[str, list]) -> str:
+    def post(self, channel: str, msg: tuple[str, list], proactive: bool = True) -> str | None:
+        if proactive and not self.is_proactive_posting(channel):
+            self.events.add(
+                channel,
+                "post_skipped",
+                {"reason": "proactive_posting_off", "proactive": True},
+                investigation_id=self.investigations.get((channel, "")),
+            )
+            return None
         text, blocks = M.redact_all(msg)
         return self.client.chat_postMessage(channel=channel, text=text, blocks=blocks)["ts"]
 
@@ -619,12 +817,12 @@ class Flow:
         )
         try:
             self.join(cid)
-            self.post(cid, M.ack_message())
+            self.post(cid, M.ack_message(), proactive=True)
             alert_text = self.wait_for_alert(cid) or f"(no alert message found in {ALERT_WAIT_SECONDS} s) channel {name}"
             store_ledger.append_ledger_entry(
                 self.store, self.org_id, inv_id, "message", {"role": "alert", "text": alert_text}
             )
-            status_ts = self.post(cid, M.status_message("Starting the investigation..."))
+            status_ts = self.ensure_summary(cid, "Starting the investigation...", investigation_id=inv_id)
         except Exception as e:
             self.fail(cid, "I could not start on this incident.", str(e))
             return
@@ -656,7 +854,7 @@ class Flow:
             )
             # Feature B: "Seen before" is counted by plain code from the KB notes of the cited runbook.
             seen = kb.seen_before((body.get("seen_before") or {}).get("source"))
-            rc_ts = self.post(cid, M.root_cause_message(body, seen))
+            rc_ts = self.post(cid, M.root_cause_message(body, seen), proactive=True)
             self.events.add(
                 cid,
                 "root_cause_posted",
@@ -672,14 +870,16 @@ class Flow:
             proposal_id = "prop-" + uuid.uuid4().hex[:12]
             with self.lock:
                 ended = self.ended_channels.get(cid)  # the judge incident ended: no active buttons
-            ts = self.post(cid, M.fix_proposal_message(fix, proposal_id, f"*{ended}*" if ended else None))
+            ts = self.post(
+                cid, M.fix_proposal_message(fix, proposal_id, f"*{ended}*" if ended else None), proactive=True
+            )
             plan = M.fix_plan(fix)
             if plan["runnable"]:
                 with self.lock:
                     late = None if ended else self.ended_channels.get(cid)  # ended while posting
                     prop_state = "ended" if ended or late else "pending"
                     self.proposals[proposal_id] = {
-                        "state": prop_state, "channel": cid, "ts": ts, "fix": fix, "plan": plan,
+                        "state": prop_state, "channel": cid, "ts": ts or "", "fix": fix, "plan": plan,
                         "investigation_id": inv_id,
                     }
                 store_proposals.create_proposal(
@@ -688,14 +888,14 @@ class Flow:
                     proposal_id=proposal_id,
                     investigation_id=inv_id,
                     slack_channel_id=cid,
-                    slack_ts=ts,
+                    slack_ts=ts or "",
                     action=str(fix.get("action") or ""),
                     target=str(plan["service"] or fix.get("target") or ""),
                     params=plan["params"],
                     reason=str(fix.get("reason") or ""),
                     state=prop_state,
                 )
-                if late:
+                if late and ts:
                     self.update_quiet(cid, ts, M.fix_proposal_message(fix, proposal_id, f"*{late}*"))
             if ended or (plan["runnable"] and late):
                 self.events.add(cid, "proposal_after_end", {"proposal_id": proposal_id}, investigation_id=inv_id)
@@ -704,7 +904,12 @@ class Flow:
                 "target": plan["service"] or fix.get("target"), "params": plan["params"],
                 "allowed": plan["runnable"], "message_ts": ts,
             }, investigation_id=inv_id)
-            self.update(cid, status_ts, M.status_message("Investigation done. The root cause and the fix proposal are below."))
+            if self.is_proactive_posting(cid):
+                done_line = "Investigation done. The root cause and the fix proposal are below."
+            else:
+                rc_summary = (body.get("root_cause") or {}).get("summary") or ""
+                done_line = f"Investigation done. Root cause: {rc_summary}" if rc_summary else "Investigation done."
+            self.update_summary(cid, status_ts, done_line)
         except Exception as e:
             self.fail(cid, "I could not post the result.", str(e))
 
@@ -754,15 +959,22 @@ class Flow:
             if obj.get("type") == "system" and obj.get("subtype") == "init" and obj.get("session_id"):
                 log_start(obj["session_id"], str(obj.get("apiKeySource", "")), container)
             text = M.progress_from_line(obj)
-            if text and time.time() - state["last"] >= STATUS_MIN_GAP:
+            if text and status_ts and time.time() - state["last"] >= STATUS_MIN_GAP:
                 state["last"] = time.time()
-                self.update(cid, status_ts, M.status_message(text))
+                if status_ts == self.summary_ts.get(cid):
+                    self.update_summary(cid, status_ts, text)
+                else:
+                    self.update(cid, status_ts, M.status_message(text))
 
         res = self.run_agent(
             cid, turn, lambda: input_obj, on_line, name=name, investigation_id=investigation_id
         )
         if not res.get("ok"):
-            self.update_quiet(cid, status_ts, M.status_message(f"The agent turn `{turn}` failed."))
+            if status_ts:
+                if status_ts == self.summary_ts.get(cid):
+                    self.update_summary(cid, status_ts, f"The agent turn `{turn}` failed.", quiet=True)
+                else:
+                    self.update_quiet(cid, status_ts, M.status_message(f"The agent turn `{turn}` failed."))
             self.fail(cid, f"The agent turn `{turn}` failed.", res.get("error", "unknown error"))
             return None
         return res
@@ -910,10 +1122,12 @@ class Flow:
         })
         self.update_quiet(cid, p["ts"], M.fix_proposal_message(fix, proposal_id, f"*Approved by <@{user_id}>*. Fix ran."))
         try:
-            status_ts = self.post(cid, M.fix_result_message(fix, status, user_id))
+            fix_res_ts = self.post(cid, M.fix_result_message(fix, status, user_id), proactive=True)
         except Exception as e:
             self.fail(cid, "I could not post the fix result.", str(e))
             return
+        summary_ts = self.summary_ts.get(cid)
+        status_ts = summary_ts or fix_res_ts or ""
         if not 200 <= status < 300:
             self.fail(cid, "The fix call failed.", f"HTTP status {status}")
             return
@@ -946,9 +1160,17 @@ class Flow:
             self._transition_session(inv_id, "idle")
         body = res.get("result") or {}
         try:
-            rec_ts = self.post(cid, M.recovery_message(body))
+            rec_ts = self.post(cid, M.recovery_message(body), proactive=True)
             self.events.add(cid, "recovery_posted", {"message_ts": rec_ts, "result": body})
-            self.update_quiet(cid, status_ts, M.fix_result_message(fix, status, user_id))
+            if summary_ts:
+                self.update_summary(
+                    cid,
+                    summary_ts,
+                    "Recovered." if body.get("recovered") else "Not recovered yet.",
+                    quiet=True,
+                )
+            if fix_res_ts and fix_res_ts != summary_ts:
+                self.update_quiet(cid, fix_res_ts, M.fix_result_message(fix, status, user_id))
         except Exception as e:
             self.fail(cid, "I could not post the recovery message.", str(e))
         # Spec 4.3.1: agent_finished once, after the verify turn ended
@@ -976,6 +1198,8 @@ class Flow:
         return M.redact(text.strip())[:MAX_QUESTION_CHARS]
 
     def reply(self, channel: str, thread_ts: str, msg: tuple[str, list]) -> str:
+        # REQ-WF-046: mention replies bypass Flow.post's proactive_posting gate on purpose;
+        # every @mention in an incident channel is answered regardless of quiet settings.
         text, blocks = M.redact_all(msg)
         return self.client.chat_postMessage(channel=channel, thread_ts=thread_ts, text=text, blocks=blocks)["ts"]
 
@@ -1258,6 +1482,7 @@ class Flow:
             )
             metering_inv_id = parent_inv_id
 
+        # REQ-WF-046: always answer @mentions in the thread via reply(), never gated by proactive_posting.
         try:
             reply_ts = self.reply(cid, thread_ts, M.ask_looking_message())
         except Exception as e:
@@ -1345,7 +1570,7 @@ class Flow:
     def run_preflight(self, cid: str, name: str) -> None:
         try:
             self.join(cid)
-            ts = self.post(cid, M.preflight_message())
+            ts = self.post(cid, M.preflight_message(), proactive=False)
             self.events.add(cid, "preflight_posted", {"message_ts": ts})
         except Exception as e:
             self.fail(cid, "Preflight post failed.", str(e))
