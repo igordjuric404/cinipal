@@ -1,0 +1,193 @@
+# Vendor API mocks and real local stand-ins (M09-15).
+# Included by root docker-compose.yml under profile `mocks`.
+# Start with `make mocks-up`; stop with `make mocks-down`.
+# Every published port binds to 127.0.0.1 only.
+services:
+  mock-github:
+    build:
+      context: ..
+      dockerfile: mocks/Dockerfile
+    image: cinipal-vendor-mocks:latest
+    profiles: ["mocks"]
+    environment:
+      MOCK_VENDOR: github
+      MOCK_PORT: "18081"
+    ports:
+      - "127.0.0.1:18081:18081"
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
+    read_only: true
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:18081/__mock/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  mock-pagerduty:
+    image: cinipal-vendor-mocks:latest
+    profiles: ["mocks"]
+    depends_on:
+      mock-github:
+        condition: service_started
+    environment:
+      MOCK_VENDOR: pagerduty
+      MOCK_PORT: "18082"
+    ports:
+      - "127.0.0.1:18082:18082"
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
+    read_only: true
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:18082/__mock/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  mock-datadog:
+    image: cinipal-vendor-mocks:latest
+    profiles: ["mocks"]
+    depends_on:
+      mock-github:
+        condition: service_started
+    environment:
+      MOCK_VENDOR: datadog
+      MOCK_PORT: "18083"
+    ports:
+      - "127.0.0.1:18083:18083"
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
+    read_only: true
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:18083/__mock/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  mock-sentry:
+    image: cinipal-vendor-mocks:latest
+    profiles: ["mocks"]
+    depends_on:
+      mock-github:
+        condition: service_started
+    environment:
+      MOCK_VENDOR: sentry
+      MOCK_PORT: "18084"
+    ports:
+      - "127.0.0.1:18084:18084"
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
+    read_only: true
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:18084/__mock/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  mock-opsgenie:
+    image: cinipal-vendor-mocks:latest
+    profiles: ["mocks"]
+    depends_on:
+      mock-github:
+        condition: service_started
+    environment:
+      MOCK_VENDOR: opsgenie
+      MOCK_PORT: "18085"
+    ports:
+      - "127.0.0.1:18085:18085"
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
+    read_only: true
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:18085/__mock/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  mock-incidentio:
+    image: cinipal-vendor-mocks:latest
+    profiles: ["mocks"]
+    depends_on:
+      mock-github:
+        condition: service_started
+    environment:
+      MOCK_VENDOR: incidentio
+      MOCK_PORT: "18086"
+    ports:
+      - "127.0.0.1:18086:18086"
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
+    read_only: true
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:18086/__mock/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  mock-linear:
+    image: cinipal-vendor-mocks:latest
+    profiles: ["mocks"]
+    depends_on:
+      mock-github:
+        condition: service_started
+    environment:
+      MOCK_VENDOR: linear
+      MOCK_PORT: "18087"
+    ports:
+      - "127.0.0.1:18087:18087"
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
+    read_only: true
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:18087/__mock/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # ---- Real local open-source stand-ins (M09-15) ----
+
+  mock-tempo:
+    image: grafana/tempo:2.6.1
+    profiles: ["mocks"]
+    command: ["-config.file=/etc/tempo.yaml"]
+    volumes:
+      - ./config/tempo.yaml:/etc/tempo.yaml:ro
+    ports:
+      - "127.0.0.1:13200:3200"
+
+  mock-mimir:
+    image: grafana/mimir:2.14.1
+    profiles: ["mocks"]
+    command: ["-config.file=/etc/mimir.yaml"]
+    volumes:
+      - ./config/mimir.yaml:/etc/mimir.yaml:ro
+    ports:
+      - "127.0.0.1:19009:9009"
+
+  mock-opensearch:
+    image: opensearchproject/opensearch:2.18.0
+    profiles: ["mocks"]
+    environment:
+      discovery.type: single-node
+      DISABLE_SECURITY_PLUGIN: "true"
+      OPENSEARCH_JAVA_OPTS: "-Xms256m -Xmx256m"
+    ports:
+      - "127.0.0.1:19200:9200"
+
+  mock-elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.17.0
+    profiles: ["mocks"]
+    environment:
+      discovery.type: single-node
+      xpack.security.enabled: "false"
+      ES_JAVA_OPTS: "-Xms256m -Xmx256m"
+    ports:
+      - "127.0.0.1:19201:9200"
+
+  mock-localstack:
+    image: localstack/localstack:4.0.3
+    profiles: ["mocks"]
+    environment:
+      SERVICES: "logs,cloudwatch,ec2,ecs,sts"
+      AWS_DEFAULT_REGION: "us-east-1"
+    ports:
+      - "127.0.0.1:14566:4566"

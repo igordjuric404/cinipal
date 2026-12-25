@@ -1,0 +1,110 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "Sentry REST API (Cinipal pinned subset)",
+    "version": "0.0.1",
+    "x-source-url": "https://raw.githubusercontent.com/getsentry/sentry/master/api-docs/openapi.json",
+    "x-pinned-date": "2026-12-25"
+  },
+  "components": {
+    "securitySchemes": {
+      "auth_token": {"type": "http", "scheme": "bearer"}
+    },
+    "schemas": {
+      "ErrorDetail": {
+        "type": "object",
+        "required": ["detail"],
+        "properties": {
+          "detail": {"type": "string"}
+        }
+      },
+      "Issue": {
+        "type": "object",
+        "required": ["id", "shortId", "title", "culprit", "level", "status", "count"],
+        "properties": {
+          "id": {"type": "string"},
+          "shortId": {"type": "string"},
+          "title": {"type": "string"},
+          "culprit": {"type": "string"},
+          "level": {"type": "string", "enum": ["fatal", "error", "warning", "info"]},
+          "status": {"type": "string", "enum": ["unresolved", "resolved", "ignored"]},
+          "count": {"type": "string"},
+          "firstSeen": {"type": "string"},
+          "lastSeen": {"type": "string"}
+        }
+      },
+      "UpdateIssueRequest": {
+        "type": "object",
+        "required": ["status"],
+        "properties": {
+          "status": {"type": "string", "enum": ["unresolved", "resolved", "ignored"]}
+        }
+      },
+      "IssueEvent": {
+        "type": "object",
+        "required": ["eventID", "title", "dateCreated"],
+        "properties": {
+          "eventID": {"type": "string"},
+          "title": {"type": "string"},
+          "dateCreated": {"type": "string"},
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["key", "value"],
+              "properties": {
+                "key": {"type": "string"},
+                "value": {"type": "string"}
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "paths": {
+    "/api/0/projects/{organization_slug}/{project_slug}/issues/": {
+      "get": {
+        "operationId": "listProjectIssues",
+        "responses": {
+          "200": {"description": "OK", "content": {"application/json": {"schema": {"type": "array", "items": {"$ref": "#/components/schemas/Issue"}}}}},
+          "401": {"description": "Unauthorized", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorDetail"}}}},
+          "429": {"description": "Rate limited", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorDetail"}}}}
+        }
+      }
+    },
+    "/api/0/issues/{issue_id}/": {
+      "get": {
+        "operationId": "retrieveIssue",
+        "responses": {
+          "200": {"description": "OK", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Issue"}}}},
+          "401": {"description": "Unauthorized", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorDetail"}}}},
+          "404": {"description": "Not Found", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorDetail"}}}}
+        }
+      },
+      "put": {
+        "operationId": "updateIssue",
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/UpdateIssueRequest"}}}
+        },
+        "responses": {
+          "200": {"description": "OK", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Issue"}}}},
+          "400": {"description": "Bad Request", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorDetail"}}}},
+          "401": {"description": "Unauthorized", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorDetail"}}}},
+          "404": {"description": "Not Found", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorDetail"}}}}
+        }
+      }
+    },
+    "/api/0/issues/{issue_id}/events/": {
+      "get": {
+        "operationId": "listIssueEvents",
+        "responses": {
+          "200": {"description": "OK", "content": {"application/json": {"schema": {"type": "array", "items": {"$ref": "#/components/schemas/IssueEvent"}}}}},
+          "401": {"description": "Unauthorized", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorDetail"}}}},
+          "404": {"description": "Not Found", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorDetail"}}}}
+        }
+      }
+    }
+  }
+}

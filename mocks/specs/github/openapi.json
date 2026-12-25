@@ -1,0 +1,204 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "GitHub REST API (Cinipal pinned subset)",
+    "version": "2022-11-28",
+    "x-source-url": "https://raw.githubusercontent.com/github/rest-api-description/main/descriptions/api.github.com/api.github.com.json",
+    "x-pinned-date": "2026-12-25"
+  },
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer"
+      }
+    },
+    "schemas": {
+      "Error": {
+        "type": "object",
+        "required": ["message", "documentation_url"],
+        "properties": {
+          "message": {"type": "string"},
+          "documentation_url": {"type": "string"},
+          "errors": {
+            "type": "array",
+            "items": {"type": "object"}
+          }
+        }
+      },
+      "Repository": {
+        "type": "object",
+        "required": ["id", "name", "full_name", "default_branch", "private"],
+        "properties": {
+          "id": {"type": "integer"},
+          "name": {"type": "string"},
+          "full_name": {"type": "string"},
+          "default_branch": {"type": "string"},
+          "private": {"type": "boolean"},
+          "html_url": {"type": "string"}
+        }
+      },
+      "CommitSummary": {
+        "type": "object",
+        "required": ["sha", "commit"],
+        "properties": {
+          "sha": {"type": "string"},
+          "html_url": {"type": "string"},
+          "commit": {
+            "type": "object",
+            "required": ["message", "author"],
+            "properties": {
+              "message": {"type": "string"},
+              "author": {
+                "type": "object",
+                "required": ["name", "date"],
+                "properties": {
+                  "name": {"type": "string"},
+                  "email": {"type": "string"},
+                  "date": {"type": "string"}
+                }
+              }
+            }
+          }
+        }
+      },
+      "ContentEntry": {
+        "type": "object",
+        "required": ["name", "path", "sha", "type"],
+        "properties": {
+          "name": {"type": "string"},
+          "path": {"type": "string"},
+          "sha": {"type": "string"},
+          "type": {"type": "string", "enum": ["file", "dir"]},
+          "encoding": {"type": "string"},
+          "content": {"type": "string"}
+        }
+      },
+      "PullRequest": {
+        "type": "object",
+        "required": ["id", "number", "state", "title", "head", "base"],
+        "properties": {
+          "id": {"type": "integer"},
+          "number": {"type": "integer"},
+          "state": {"type": "string", "enum": ["open", "closed"]},
+          "title": {"type": "string"},
+          "body": {"type": "string", "nullable": true},
+          "html_url": {"type": "string"},
+          "head": {
+            "type": "object",
+            "required": ["ref"],
+            "properties": {"ref": {"type": "string"}}
+          },
+          "base": {
+            "type": "object",
+            "required": ["ref"],
+            "properties": {"ref": {"type": "string"}}
+          }
+        }
+      },
+      "CreatePullRequest": {
+        "type": "object",
+        "required": ["title", "head", "base"],
+        "properties": {
+          "title": {"type": "string"},
+          "head": {"type": "string"},
+          "base": {"type": "string"},
+          "body": {"type": "string"}
+        }
+      },
+      "IssueComment": {
+        "type": "object",
+        "required": ["id", "body", "created_at"],
+        "properties": {
+          "id": {"type": "integer"},
+          "body": {"type": "string"},
+          "created_at": {"type": "string"},
+          "html_url": {"type": "string"}
+        }
+      },
+      "CreateIssueComment": {
+        "type": "object",
+        "required": ["body"],
+        "properties": {
+          "body": {"type": "string"}
+        }
+      }
+    }
+  },
+  "paths": {
+    "/repos/{owner}/{repo}": {
+      "get": {
+        "operationId": "repos/get",
+        "responses": {
+          "200": {"description": "OK", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Repository"}}}},
+          "401": {"description": "Unauthorized", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+          "404": {"description": "Not Found", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+          "429": {"description": "Rate limited", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}}
+        }
+      }
+    },
+    "/repos/{owner}/{repo}/commits": {
+      "get": {
+        "operationId": "repos/list-commits",
+        "responses": {
+          "200": {"description": "OK", "content": {"application/json": {"schema": {"type": "array", "items": {"$ref": "#/components/schemas/CommitSummary"}}}}},
+          "401": {"description": "Unauthorized", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+          "429": {"description": "Rate limited", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}}
+        }
+      }
+    },
+    "/repos/{owner}/{repo}/contents/{path}": {
+      "get": {
+        "operationId": "repos/get-content",
+        "responses": {
+          "200": {"description": "OK", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ContentEntry"}}}},
+          "401": {"description": "Unauthorized", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+          "404": {"description": "Not Found", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}}
+        }
+      }
+    },
+    "/repos/{owner}/{repo}/pulls": {
+      "get": {
+        "operationId": "pulls/list",
+        "responses": {
+          "200": {"description": "OK", "content": {"application/json": {"schema": {"type": "array", "items": {"$ref": "#/components/schemas/PullRequest"}}}}},
+          "401": {"description": "Unauthorized", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+          "429": {"description": "Rate limited", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}}
+        }
+      },
+      "post": {
+        "operationId": "pulls/create",
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/CreatePullRequest"}}}
+        },
+        "responses": {
+          "201": {"description": "Created", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PullRequest"}}}},
+          "401": {"description": "Unauthorized", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+          "422": {"description": "Validation Failed", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}}
+        }
+      }
+    },
+    "/repos/{owner}/{repo}/issues/{issue_number}/comments": {
+      "get": {
+        "operationId": "issues/list-comments",
+        "responses": {
+          "200": {"description": "OK", "content": {"application/json": {"schema": {"type": "array", "items": {"$ref": "#/components/schemas/IssueComment"}}}}},
+          "401": {"description": "Unauthorized", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}}
+        }
+      },
+      "post": {
+        "operationId": "issues/create-comment",
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/CreateIssueComment"}}}
+        },
+        "responses": {
+          "201": {"description": "Created", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/IssueComment"}}}},
+          "401": {"description": "Unauthorized", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+          "422": {"description": "Validation Failed", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}}
+        }
+      }
+    }
+  }
+}

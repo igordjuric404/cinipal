@@ -1,0 +1,74 @@
+# Linear GraphQL API (Cinipal pinned subset)
+# Source: https://raw.githubusercontent.com/linear/linear/master/packages/sdk/src/schema.graphql
+# Pinned: 2026-12-25
+
+type Query {
+  issues(first: Int, after: String): IssueConnection!
+  issue(id: String!): Issue
+  teams: TeamConnection!
+}
+
+type Mutation {
+  issueCreate(input: IssueCreateInput!): IssuePayload!
+  commentCreate(input: CommentCreateInput!): CommentPayload!
+}
+
+type PageInfo {
+  hasNextPage: Boolean!
+  endCursor: String
+}
+
+type IssueConnection {
+  nodes: [Issue!]!
+  pageInfo: PageInfo!
+}
+
+type TeamConnection {
+  nodes: [Team!]!
+}
+
+type Team {
+  id: ID!
+  key: String!
+  name: String!
+}
+
+type Comment {
+  id: ID!
+  body: String!
+  createdAt: String!
+}
+
+type Issue {
+  id: ID!
+  identifier: String!
+  title: String!
+  description: String
+  priority: Int!
+  state: String!
+  teamId: String!
+  createdAt: String!
+  comments: [Comment!]!
+}
+
+input IssueCreateInput {
+  teamId: String!
+  title: String!
+  description: String
+  priority: Int
+}
+
+input CommentCreateInput {
+  issueId: String!
+  body: String!
+}
+
+type IssuePayload {
+  success: Boolean!
+  issue: Issue!
+}
+
+type CommentPayload {
+  success: Boolean!
+  comment: Comment!
+}
