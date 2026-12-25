@@ -94,3 +94,13 @@ def test_save_runbook_stale_draft_writes_nothing(tmp_path):
 def test_save_runbook_rejects_unsafe_id(tmp_path):
     with pytest.raises(ValueError):
         kb.save_runbook("../etc/passwd", "h", "b", NOW, str(tmp_path))
+
+
+def test_metadata_falls_back_to_plain_files(tmp_path):
+    write(tmp_path, "runbooks/plain.md", "# Plain\n")
+    meta = kb.metadata("runbooks/plain.md", str(tmp_path))
+    assert meta["path"] == "runbooks/plain.md"
+    assert meta["content_type"] == "text/markdown"
+    assert len(meta["sha256"]) == 64
+    assert meta["etag"] == f'"{meta["sha256"]}"'
+    assert meta["size_bytes"] == len("# Plain\n".encode())

@@ -17,7 +17,10 @@ import re
 import shutil
 import threading
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
+
+from .store import DEFAULT_ORG_ID
+from .store import knowledge
 
 KB_DIR = os.environ.get("KB_DIR", "/kb")
 SEED_DIR = os.environ.get("KB_SEED_DIR", "/opt/cinipal/kb-seed")
@@ -83,7 +86,7 @@ def _load_seed_hashes(path: str) -> dict[str, str] | None:
     return {k: v for k, v in data.items() if isinstance(k, str) and isinstance(v, str)} if isinstance(data, dict) else None
 
 
-def seed(kb_dir: str | None = None, seed_dir: str | None = None) -> str:
+def seed(kb_dir: str | None = None, seed_dir: str | None = None, store=None, org_id: str = DEFAULT_ORG_ID) -> str:
     """Bring the seed files (the repo's kb/, mounted at SEED_DIR) into the KB volume.
     Runs at every connector start. Returns one line for the log.
 
@@ -94,7 +97,10 @@ def seed(kb_dir: str | None = None, seed_dir: str | None = None) -> str:
       seed never had, and files a person changed.
     - No SEED_HASHES yet: only files equal to today's seed are recorded, and a file equal to
       an earlier seed version (EARLIER_SEEDS) counts as unedited, so it gets today's version.
-    Dot files (for example .DS_Store) are left out."""
+    Dot files (for example .DS_Store) are left out.
+
+    With a store, every visible file then also goes into the knowledge database. Unchanged
+    bytes are a no-op there, so a second seed creates no document and no version."""
     base, src = root(kb_dir), seed_dir or SEED_DIR
     if not os.path.isdir(base):
         return f"KB seed: {base} is not mounted; nothing done"
@@ -105,6 +111,7 @@ def seed(kb_dir: str | None = None, seed_dir: str | None = None) -> str:
     first = recorded is None
     hashes = dict(recorded or {})
     copied, updated, kept, edited = [], [], 0, 0
+    seed_paths: set[str] = set()
     for d, dirs, files in os.walk(src):
         dirs[:] = sorted(n for n in dirs if not n.startswith("."))
         rel_dir = os.path.relpath(d, src)
@@ -114,6 +121,7 @@ def seed(kb_dir: str | None = None, seed_dir: str | None = None) -> str:
             os.chmod(target_dir, 0o755)
         for name in sorted(_visible(files)):
             rel = os.path.normpath(os.path.join(rel_dir, name))
+            seed_paths.add(rel)
             source, target = os.path.join(d, name), os.path.join(target_dir, name)
             seed_sha = _sha_file(source)
             existed = os.path.lexists(target)
@@ -146,10 +154,60 @@ def seed(kb_dir: str | None = None, seed_dir: str | None = None) -> str:
     def shown(names: list[str]) -> str:
         return ", ".join(names[:10]) + (" ..." if len(names) > 10 else "") or "none"
 
-    return (f"KB seed: copied {len(copied)} missing files ({shown(copied)}); updated {len(updated)} unedited "
+    line = (f"KB seed: copied {len(copied)} missing files ({shown(copied)}); updated {len(updated)} unedited "
             f"files to the new seed ({shown(updated)}); {kept} already current; {edited} changed by a person, "
             f"kept{'; first start: seed hashes recorded' if first else ''}")
+    if store is not None:
+        counts = import_volume_documents(base, store, org_id, seed_paths)
+        line += (f"; knowledge store: {counts['files']} files checked, "
+                 f"{counts['created_documents']} documents created, {counts['created_versions']} versions added")
+    return line
 
+
+def _visible_files(base: str):
+    """All visible regular files below a KB root, as (relative path, absolute path)."""
+    for d, dirs, files in os.walk(base):
+        dirs[:] = sorted(n for n in dirs if not n.startswith("."))
+        rel_dir = os.path.relpath(d, base)
+        for name in sorted(_visible(files)):
+            path = os.path.join(d, name)
+            if os.path.isfile(path) and not os.path.islink(path):
+                yield os.path.normpath(os.path.join(rel_dir, name)), path
+
+
+def import_volume_documents(base: str, store, org_id: str = DEFAULT_ORG_ID,
+                            seed_paths: set[str] | None = None) -> dict:
+    """One-time-and-idempotent import of the files already in a KB volume.
+
+    The volume remains the agents' read path. Every visible file becomes one document;
+    unchanged bytes do not append a version, so connector restarts do not grow the table.
+    """
+    counts = {"files": 0, "created_documents": 0, "created_versions": 0, "unreadable": 0}
+    seeds = seed_paths or set()
+    for rel, path in _visible_files(base):
+        counts["files"] += 1
+        try:
+            with open(path, "rb") as f:
+                data = f.read()
+        except OSError:
+            counts["unreadable"] += 1
+            continue
+        try:
+            result = knowledge.put_document_version(
+                store,
+                org_id,
+                path=rel,
+                body=data.decode("utf-8", errors="replace"),
+                source="seed" if rel in seeds else "volume-import",
+                created_by="seed" if rel in seeds else "volume-import",
+                skip_if_same=True,
+            )
+        except ValueError as e:
+            print(f"KB knowledge import skipped {rel}: {e}", flush=True)
+            continue
+        counts["created_documents"] += 1 if result["created_document"] else 0
+        counts["created_versions"] += 1 if result["created_version"] else 0
+    return counts
 
 # ---------- reading ----------
 
@@ -188,26 +246,76 @@ def runbook_rel(runbook_id: str) -> str:
     return f"runbooks/{runbook_id}.md"
 
 
-def runbook_exists(runbook_id: str | None, kb_dir: str | None = None) -> bool:
-    return bool(runbook_id) and os.path.isfile(os.path.join(root(kb_dir), runbook_rel(runbook_id)))
+def runbook_exists(runbook_id: str | None, kb_dir: str | None = None, store=None,
+                   org_id: str = DEFAULT_ORG_ID) -> bool:
+    if not runbook_id:
+        return False
+    if store is not None:
+        return knowledge.get_document(store, org_id, runbook_rel(runbook_id)) is not None
+    return os.path.isfile(os.path.join(root(kb_dir), runbook_rel(runbook_id)))
 
 
-def runbook_sha(runbook_id: str | None, kb_dir: str | None = None) -> str:
+def runbook_sha(runbook_id: str | None, kb_dir: str | None = None, store=None,
+                org_id: str = DEFAULT_ORG_ID) -> str:
     """sha256 (hex) of the bytes of `runbooks/<id>.md`, or NEW when there is no such file."""
-    if not runbook_exists(runbook_id, kb_dir):
+    if not runbook_exists(runbook_id, kb_dir, store=store, org_id=org_id):
         return NEW
-    with open(os.path.join(root(kb_dir), runbook_rel(runbook_id)), "rb") as f:
+    rel = runbook_rel(runbook_id)
+    if store is not None:
+        doc = knowledge.get_document(store, org_id, rel)
+        return (doc or {}).get("sha256") or NEW
+    with open(os.path.join(root(kb_dir), rel), "rb") as f:
         return hashlib.sha256(f.read()).hexdigest()
 
 
-def free_runbook_id(runbook_id, kb_dir: str | None = None) -> str:
+def metadata(path: str, kb_dir: str | None = None, store=None, org_id: str = DEFAULT_ORG_ID) -> dict | None:
+    """The REQ-KNW-081 metadata of one knowledge file, or None when it is unknown."""
+    try:
+        rel = knowledge.clean_path(path)
+    except ValueError:
+        return None
+    if store is not None:
+        doc = knowledge.get_document(store, org_id, rel)
+        if not doc:
+            return None
+        return {
+            "path": doc["path"],
+            "content_type": doc["content_type"],
+            "size_bytes": doc["size_bytes"],
+            "sha256": doc["sha256"],
+            "etag": doc["etag"],
+            "created_at": doc["created_at"],
+            "updated_at": doc["updated_at"],
+        }
+    full = os.path.join(root(kb_dir), rel)
+    if not os.path.isfile(full):
+        return None
+    stat = os.stat(full)
+    created = getattr(stat, "st_birthtime", stat.st_ctime)
+    def iso(ts: float) -> str:
+        return datetime.fromtimestamp(ts, timezone.utc).isoformat(timespec="milliseconds")
+
+    sha = _sha_file(full)
+    return {
+        "path": rel,
+        "content_type": knowledge.content_type_for_path(rel),
+        "size_bytes": stat.st_size,
+        "sha256": sha,
+        "etag": f'"{sha}"',
+        "created_at": iso(created),
+        "updated_at": iso(stat.st_mtime),
+    }
+
+
+def free_runbook_id(runbook_id, kb_dir: str | None = None, store=None,
+                    org_id: str = DEFAULT_ORG_ID) -> str:
     """A runbook id with no file yet: `runbook_id`, else `<id>-2`, `<id>-3`, ..."""
     rid = clean_id(runbook_id) or "runbook"
-    if not runbook_exists(rid, kb_dir):
+    if not runbook_exists(rid, kb_dir, store=store, org_id=org_id):
         return rid
     stem = rid[: ID_MAX - 4].rstrip("-")
     for n in range(2, 1000):
-        if not runbook_exists(f"{stem}-{n}", kb_dir):
+        if not runbook_exists(f"{stem}-{n}", kb_dir, store=store, org_id=org_id):
             return f"{stem}-{n}"
     return f"{stem[: ID_MAX - 13].rstrip('-')}-{uuid.uuid4().hex[:12]}"
 
@@ -275,14 +383,46 @@ def _atomic_write(path: str, text: str) -> None:
             os.remove(tmp)
 
 
+def _write_document(
+    store,
+    org_id: str,
+    kb_root: str,
+    rel: str,
+    body: str,
+    *,
+    kind: str,
+    title: str,
+    source: str,
+    created_by: str | None = None,
+) -> dict:
+    """Append the document version in Postgres, then project those bytes to the KB volume."""
+    result = knowledge.put_document_version(
+        store,
+        org_id,
+        path=rel,
+        body=body,
+        kind=kind,
+        title=title,
+        source=source,
+        created_by=created_by,
+    )
+    stored = result["version"]["body"]
+    _atomic_write(os.path.join(kb_root, rel), stored)
+    return result
+
+
 def save_runbook(runbook_id: str, header: str, body: str, now: datetime, kb_dir: str | None = None,
-                 base: str | None = None) -> dict:
+                 base: str | None = None, store=None, org_id: str = DEFAULT_ORG_ID,
+                 created_by: str | None = None) -> dict:
     """Write `runbooks/<id>.md` = header line + body. An old version is first copied to
     `runbooks/history/<id>-<UTC time>.md` (same bytes). Returns the relative paths.
 
     `base`: runbook_sha() of the file the draft was based on (NEW: there was no file).
     When the file is not that one now, nothing is written and RunbookChanged is raised.
-    None: no check (a draft from before this check existed)."""
+    None: no check (a draft from before this check existed).
+
+    With a store, the database is written first and the KB file is projected from the
+    stored version, so agents keep reading files while Postgres is the source of truth."""
     rid = clean_id(runbook_id)
     if not rid or rid != runbook_id:
         raise ValueError(f"bad runbook id {runbook_id!r}")
@@ -290,10 +430,10 @@ def save_runbook(runbook_id: str, header: str, body: str, now: datetime, kb_dir:
     rel = runbook_rel(rid)
     path = os.path.join(kb_root, rel)
     with _WRITE_LOCK:
-        if base is not None and runbook_sha(rid, kb_dir) != base:
+        if base is not None and runbook_sha(rid, kb_dir, store=store, org_id=org_id) != base:
             raise RunbookChanged(rel)
         history = None
-        if os.path.isfile(path):
+        if os.path.isfile(path) or (store is not None and runbook_exists(rid, kb_dir, store=store, org_id=org_id)):
             hdir = os.path.join(kb_root, "runbooks", "history")
             os.makedirs(hdir, exist_ok=True)
             stamp = now.strftime("%Y%m%dT%H%M%SZ")
@@ -301,13 +441,26 @@ def save_runbook(runbook_id: str, header: str, body: str, now: datetime, kb_dir:
             while os.path.exists(os.path.join(hdir, name)):
                 n += 1
                 name = f"{rid}-{stamp}-{n}.md"
-            shutil.copyfile(path, os.path.join(hdir, name))
-            os.chmod(os.path.join(hdir, name), 0o644)
             history = f"runbooks/history/{name}"
+            if store is not None:
+                old_body = knowledge.get_document_body(store, org_id, rel)
+                if old_body is None and os.path.isfile(path):
+                    with open(path, encoding="utf-8", errors="replace") as f:
+                        old_body = f.read()
+                if old_body is not None:
+                    _write_document(store, org_id, kb_root, history, old_body,
+                                    kind="runbook", title=rid, source="runbook-history", created_by=created_by)
+            else:
+                shutil.copyfile(path, os.path.join(hdir, name))
+                os.chmod(os.path.join(hdir, name), 0o644)
         text = body.replace("\r\n", "\n").rstrip("\n")
-        _atomic_write(path, f"{header}\n{text}\n")
+        new_text = f"{header}\n{text}\n"
+        if store is not None:
+            _write_document(store, org_id, kb_root, rel, new_text,
+                            kind="runbook", title=rid, source="runbook", created_by=created_by)
+        else:
+            _atomic_write(path, new_text)
     return {"path": rel, "history": history}
-
 
 def note_rel(runbook_id: str, channel_name: str, now: datetime) -> str:
     chan = re.sub(r"[^a-z0-9-]+", "-", (channel_name or "incident").lower()).strip("-") or "incident"
@@ -315,7 +468,8 @@ def note_rel(runbook_id: str, channel_name: str, now: datetime) -> str:
 
 
 def save_note(runbook_id: str, channel_name: str, fields: dict, body: str, now: datetime,
-              kb_dir: str | None = None) -> str:
+              kb_dir: str | None = None, store=None, org_id: str = DEFAULT_ORG_ID,
+              created_by: str | None = None) -> str:
     """Write the incident note `incidents/<date>-<id>-<channel>.md` with front matter
     `runbook: <id>` (and the other fields). Returns the relative path.
     A note of that name exists already (a second save on the same day in the same channel):
@@ -334,5 +488,11 @@ def save_note(runbook_id: str, channel_name: str, fields: dict, body: str, now: 
             while os.path.lexists(os.path.join(root(kb_dir), rel)):
                 n += 1
                 rel = f"{stem}-{n}.md"
-        _atomic_write(os.path.join(root(kb_dir), rel), "\n".join(front) + "\n" + body.rstrip("\n") + "\n")
+        text = "\n".join(front) + "\n" + body.rstrip("\n") + "\n"
+        if store is not None:
+            _write_document(store, org_id, root(kb_dir), rel, text,
+                            kind="doc", title=f"Incident note {runbook_id}", source="incident-note",
+                            created_by=created_by)
+        else:
+            _atomic_write(os.path.join(root(kb_dir), rel), text)
     return rel

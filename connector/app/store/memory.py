@@ -36,6 +36,8 @@ class MemoryDatabase:
         self.cap_notifications: dict[tuple[str, str, str, str, str, object, int], dict] = {}
         self.audit_events: dict[str, dict] = {}
         self.audit_imports: dict[tuple[str, str], object] = {}
+        self.knowledge_documents: dict[tuple[str, str], dict] = {}
+        self.knowledge_versions: list[dict] = []
         self._event_seq = 0
         self._ledger_seq = 0
 

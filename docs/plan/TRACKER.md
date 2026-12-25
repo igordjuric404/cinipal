@@ -47,7 +47,7 @@ then run `make plan`. Tickets that wait on an open decision are not listed as re
 
 ## Board
 
-**167 live tickets in 18 epics** (10 dropped). Requirements done: 12 of 632. todo: 163 · in-progress: 0 · review: 0 · blocked: 0 · needs-attention: 0 · done: 4 · dropped: 10
+**167 live tickets in 18 epics** (10 dropped). Requirements done: 14 of 632. todo: 162 · in-progress: 0 · review: 0 · blocked: 0 · needs-attention: 0 · done: 5 · dropped: 10
 
 | Epic | Title | Phase | Status | Tickets | todo | in progress | review | blocked | attention | done |
 |---|---|---|---|---|---|---|---|---|---|---|
@@ -60,7 +60,7 @@ then run `make plan`. Tickets that wait on an open decision are not listed as re
 | [M07](tickets/M07-investigation-core/EPIC.md) | Investigation core v2 | 2 | todo | 10 | 10 | 0 | 0 | 0 | 0 | 0 |
 | [M08](tickets/M08-triage-on-call/EPIC.md) | Triage and primary on-call | 2 | todo | 12 | 12 | 0 | 0 | 0 | 0 | 0 |
 | [M09](tickets/M09-core-integrations/EPIC.md) | Core integrations | 2 | todo | 15 | 14 | 0 | 0 | 0 | 0 | 0 |
-| [M10](tickets/M10-knowledge/EPIC.md) | Knowledge v2 | 2 | todo | 17 | 17 | 0 | 0 | 0 | 0 | 0 |
+| [M10](tickets/M10-knowledge/EPIC.md) | Knowledge v2 | 2 | todo | 17 | 16 | 0 | 0 | 0 | 0 | 1 |
 | [M11](tickets/M11-surfaces/EPIC.md) | Surfaces: REST, SSE, MCP, Slack v2 | 2 | todo | 14 | 13 | 0 | 0 | 0 | 0 | 1 |
 | [M12](tickets/M12-metering-analytics/EPIC.md) | Metering, limits and analytics v1 | 2 | todo | 14 | 14 | 0 | 0 | 0 | 0 | 0 |
 | [M13](tickets/M13-evals-models/EPIC.md) | Evals and models | 2 | todo | 8 | 7 | 0 | 0 | 0 | 0 | 0 |
@@ -80,17 +80,18 @@ See "Needs your attention" above and [DECISIONS.md](DECISIONS.md).
 
 - none
 
-### Ready to start (16: todo, every dependency done)
+### Ready to start (17: todo, every dependency done)
 
 - [M01-02](tickets/M01-state-store/M01-02-durable-workflow-steps.md) P0 Durable investigation workflow and step records
 - [M02-02](tickets/M02-tool-layer/M02-02-secret-store.md) P0 Encrypted secret store
 - [M03-01](tickets/M03-policy-engine/M03-01-tool-registry.md) P0 Tool registry and read/write classification
 - [M04-01](tickets/M04-web-app/M04-01-web-shell-browser-sign-in.md) P0 Web app shell and browser sign-in (OIDC PKCE, secure cookies, CSRF)
 - [M06-01](tickets/M06-audit-redaction/M06-01-audit-event-model.md) P0 Audit event model and append-only store
-- [M10-01](tickets/M10-knowledge/M10-01-knowledge-store-versions-tiers.md) P0 Knowledge store with document versions and durable agent state
 - [M13-08](tickets/M13-evals-models/M13-08-codex-verify-backend.md) P0 Agent backend layer and Codex backend for verification only (enforced)
 - [M02-11](tickets/M02-tool-layer/M02-11-investigation-budgets.md) P1 Investigation budgets and usage limits
 - [M07-01](tickets/M07-investigation-core/M07-01-hypothesis-ledger.md) P1 Hypothesis ledger: candidates, status, ruled-out evidence
+- [M10-02](tickets/M10-knowledge/M10-02-alert-linked-runbooks-retrieval.md) P1 Alert-linked runbooks and relevance retrieval
+- [M10-06](tickets/M10-knowledge/M10-06-skill-store-format-validation.md) P1 Skill store, SKILL.md format and validation
 - [M10-12](tickets/M10-knowledge/M10-12-link-investigations-to-issues.md) P1 Link investigations to Issues
 - [M10-13](tickets/M10-knowledge/M10-13-feedback-capture-thumbs.md) P1 Thumbs feedback capture on investigations
 - [M12-03](tickets/M12-metering-analytics/M12-03-usage-ledger-cost.md) P1 Usage ledger and per-turn token and cost capture
@@ -250,7 +251,7 @@ See "Needs your attention" above and [DECISIONS.md](DECISIONS.md).
 
 | Ticket | Title | Prio | Size | Status | Depends on | Reqs |
 |---|---|---|---|---|---|---|
-| [M10-01](tickets/M10-knowledge/M10-01-knowledge-store-versions-tiers.md) | Knowledge store with document versions and durable agent state | P0 | M | todo | M01-01 | 2 |
+| [M10-01](tickets/M10-knowledge/M10-01-knowledge-store-versions-tiers.md) | Knowledge store with document versions and durable agent state | P0 | M | done | M01-01 | 2 |
 | [M10-02](tickets/M10-knowledge/M10-02-alert-linked-runbooks-retrieval.md) | Alert-linked runbooks and relevance retrieval | P1 | M | todo | M10-01 | 3 |
 | [M10-03](tickets/M10-knowledge/M10-03-proposal-lifecycle-review-publish.md) | Proposal lifecycle with review and publish states | P1 | M | todo | M10-01, M03-05 | 7 |
 | [M10-04](tickets/M10-knowledge/M10-04-memories-proposed-and-approved.md) | Memories proposed in chat and approved by a person | P1 | M | todo | M10-03 | 9 |
@@ -391,3 +392,4 @@ Newest last. One line per change: date, who, what. Never delete lines.
 | 2026-12-25 | Devin | M17-07: added the gateway egress HTTP allow list with D18 fail-safe defaults, exact and wildcard host matching, IP-literal refusal and refusal events. |
 | 2026-12-25 | Devin | D25: updated plan tickets and decisions with approved build-vs-buy libraries (DBOS Python, official MCP SDK, Presidio, official vendor SDKs, Prism/WireMock, Authlib for M04-01, Promptfoo) and settled M02-02 vs M17-01 on a shared per-org DEK envelope-encryption model. |
 | 2026-12-25 | local-orchestrator | M02-01 done (Tool registry and permission model) |
+| 2026-12-25 | local-orchestrator | M10-01 done (Knowledge store with document versions and durable agent state) |

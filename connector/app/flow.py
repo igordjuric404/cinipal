@@ -824,27 +824,23 @@ class Flow:
         return None
 
     def on_click(self, body: dict, approve: bool) -> None:
-        """Runs in a thread after ack()."""
+        """Runs in a thread after ack(). Postgres is the source of truth for the decision."""
         action = (body.get("actions") or [{}])[0]
         proposal_id = action.get("value", "")
         user_id = (body.get("user") or {}).get("id", "")
         source = body.get("_cinipal_click_source", "slack")
+        row = store_proposals.get_proposal(self.store, self.org_id, proposal_id) if proposal_id else None
+        p = self._proposal_entry(row) if row else None
+        if p is not None:
+            with self.lock:
+                self.proposals[proposal_id] = p
         with self.lock:
-            p = self.proposals.get(proposal_id)
-        if p is None and proposal_id:
-            row = store_proposals.get_proposal(self.store, self.org_id, proposal_id)
-            if row is not None:
-                p = self._proposal_entry(row)
-                with self.lock:
-                    self.proposals[proposal_id] = p
-        with self.lock:
-            p = self.proposals.get(proposal_id)
             ended = self._ended_text(p) if p else None
-            if not ended and (not p or p["state"] != "pending"):
-                print(f"click on proposal {proposal_id} ignored: not pending", flush=True)
-                return
         if ended:
             return self.ended_click(p, proposal_id, user_id, approve, source, ended)
+        if not p or p["state"] != "pending":
+            print(f"click on proposal {proposal_id} ignored: not pending", flush=True)
+            return
         team_id = (body.get("team") or {}).get("id") or (body.get("user") or {}).get("team_id") or ""
         user, actor, why = self.resolve_slack_actor(user_id, team_id=team_id)
         if user is None:
@@ -869,21 +865,27 @@ class Flow:
                     investigation_id=p.get("investigation_id"),
                 )
                 return
-        with self.lock:  # check again: a second click, or the end of a judge incident, may have come in
+        with self.lock:  # the end of a judge incident may have come in while actor resolution ran
             ended = self._ended_text(p)
-            if not ended and p["state"] != "pending":
-                return
-            if not ended:
-                p["state"] = "approved" if approve else "denied"
         if ended:
             return self.ended_click(p, proposal_id, user_id, approve, source, ended)
-        store_proposals.update_proposal_state(
+        claimed = store_proposals.claim_proposal(
             self.store,
             self.org_id,
             proposal_id,
             "approved" if approve else "denied",
             decided_by=user_id,
         )
+        if claimed is None:
+            fresh = store_proposals.get_proposal(self.store, self.org_id, proposal_id)
+            if fresh is not None:
+                with self.lock:
+                    self.proposals[proposal_id] = self._proposal_entry(fresh)
+            print(f"click on proposal {proposal_id} ignored: decided already", flush=True)
+            return
+        p = self._proposal_entry(claimed)
+        with self.lock:
+            self.proposals[proposal_id] = p
         cid, ts, fix = p["channel"], p["ts"], p["fix"]
         word = "Approved" if approve else "Denied"
         decision = f"*{word} by <@{user_id}>*" + ("" if approve else ". No fix will run.")
