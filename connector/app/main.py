@@ -13,7 +13,7 @@ from slack_bolt.adapter.socket_mode import SocketModeHandler
 from slack_bolt.request import BoltRequest
 from slack_sdk import WebClient
 
-from . import kb, metering
+from . import audit, kb, metering
 from .actor import actor_client_from_env
 from .eventlog import EventLog
 from .flow import Flow
@@ -48,7 +48,13 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
         store = PostgresStore(database_url)
     if actor_client is None:
         actor_client = actor_client_from_env()
-    events = EventLog(os.environ.get("EVENT_LOG_PATH", "/data/events.jsonl"), store=store, org_id=org_id)
+    event_log_path = os.environ.get("EVENT_LOG_PATH", "/data/events.jsonl")
+    try:
+        if audit.import_legacy_on_first_start(store, org_id, event_log_path):
+            print("audit import: the old event log was imported", flush=True)
+    except Exception as e:  # incident response must still start; the next start tries again
+        print(f"audit import failed: {redact(e)}", flush=True)
+    events = EventLog(event_log_path, store=store, org_id=org_id)
     flow = Flow(
         app.client, auth["user_id"], auth.get("bot_id", ""), events,
         store=store, org_id=org_id, actor_client=actor_client,

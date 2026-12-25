@@ -9,12 +9,15 @@ The config object is immutable and this module exposes no mutation path for agen
 from __future__ import annotations
 
 import ipaddress
+import ssl
 import urllib.request
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import urlsplit
+
+MIN_TLS_VERSION = ssl.TLSVersion.TLSv1_2
 
 Transport = Callable[..., Any]
 EventWriter = Callable[[dict[str, str]], None]
@@ -84,19 +87,41 @@ def _ip_literal(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | No
         return None
 
 
+def is_localhost(host: str) -> bool:
+    """Return True only for loopback hosts where plain HTTP is permitted."""
+    normalised = _normalise_host(host)
+    if normalised == "localhost":
+        return True
+    ip = _ip_literal(normalised)
+    return ip is not None and ip.is_loopback
+
+
+def build_tls_context(*, cafile: str | None = None) -> ssl.SSLContext:
+    """Create an outbound SSLContext enforcing TLS 1.2 or later (REQ-DEP-161)."""
+    ctx = ssl.create_default_context(cafile=cafile)
+    ctx.minimum_version = MIN_TLS_VERSION
+    return ctx
+
+
 def _urllib_transport(method: str, url: str, **kwargs: Any) -> Any:
     timeout = kwargs.pop("timeout", 30)
+    ssl_context = kwargs.pop("ssl_context", None)
     request = urllib.request.Request(
         url,
         data=kwargs.pop("data", None),
         headers=kwargs.pop("headers", {}),
         method=method,
     )
+    if urlsplit(url).scheme == "https":
+        ctx = ssl_context or build_tls_context()
+        if ctx.minimum_version < MIN_TLS_VERSION:
+            raise ValueError("outbound TLS context must require TLS 1.2 or later")
+        return urllib.request.urlopen(request, timeout=timeout, context=ctx)
     return urllib.request.urlopen(request, timeout=timeout)
 
 
 class EgressHTTPClient:
-    """HTTP client that checks the destination host before calling its transport."""
+    """HTTP client that checks the destination host and TLS policy before calling its transport."""
 
     def __init__(
         self,
@@ -104,10 +129,14 @@ class EgressHTTPClient:
         *,
         transport: Transport | None = None,
         event_writer: EventWriter | None = None,
+        ssl_context: ssl.SSLContext | None = None,
     ):
         self.config = config or EgressConfig()
         self._transport = transport or _urllib_transport
         self._event_writer = event_writer
+        if ssl_context is not None and ssl_context.minimum_version < MIN_TLS_VERSION:
+            raise ValueError("ssl_context minimum_version must be TLS 1.2 or later")
+        self._ssl_context = ssl_context or build_tls_context()
         self._events: list[dict[str, str]] = []
         self._exact_hosts: set[str] = set()
         self._suffixes: list[str] = []
@@ -122,9 +151,14 @@ class EgressHTTPClient:
     def events(self) -> tuple[dict[str, str], ...]:
         return tuple(self._events)
 
+    @property
+    def ssl_context(self) -> ssl.SSLContext:
+        return self._ssl_context
+
     def request(self, method: str, url: str, **kwargs: Any) -> Any:
-        host = self._host_from_url(url)
+        scheme, host = self._parse_url(url)
         self._check_host(host)
+        self._check_scheme(scheme, host)
         return self._transport(method, url, **kwargs)
 
     def get(self, url: str, **kwargs: Any) -> Any:
@@ -134,7 +168,7 @@ class EgressHTTPClient:
         return self.request("POST", url, **kwargs)
 
     @staticmethod
-    def _host_from_url(url: str) -> str:
+    def _parse_url(url: str) -> tuple[str, str]:
         try:
             parts = urlsplit(url)
             host = parts.hostname
@@ -144,7 +178,15 @@ class EgressHTTPClient:
             raise ValueError("egress URLs must use http or https")
         if not host:
             raise ValueError("egress URL has no host")
-        return _normalise_host(host)
+        return parts.scheme, _normalise_host(host)
+
+    @classmethod
+    def _host_from_url(cls, url: str) -> str:
+        return cls._parse_url(url)[1]
+
+    def _check_scheme(self, scheme: str, host: str) -> None:
+        if scheme == "http" and not is_localhost(host):
+            self._refuse(host, "plain http is refused for non-localhost destinations; TLS 1.2+ is required")
 
     def _check_host(self, host: str) -> None:
         if host in self._exact_hosts:

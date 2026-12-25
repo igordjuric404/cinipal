@@ -5,6 +5,7 @@ import uuid
 
 from psycopg.types.json import Jsonb
 
+from . import audit as store_audit
 from .db import now_utc, str_uuid, to_iso
 
 
@@ -31,7 +32,9 @@ def append_event(
     investigation_id: str | None = None,
     step_run_id: str | None = None,
     ts=None,
+    audit_row: dict | None = None,
 ) -> dict:
+    """Append one event. `audit_row`, if given, is stored in the same transaction."""
     ev_id = str(uuid.uuid4())
     data_val = copy.deepcopy(data) if data is not None else {}
     ts_val = ts or now_utc()
@@ -49,6 +52,8 @@ def append_event(
                 "seq": store.db.next_event_seq(),
             }
             store.db.events.append(row)
+            if audit_row is not None:
+                store_audit.insert_in_memory(store.db, [audit_row])
             return _norm_event(row)
 
     with store.connection() as conn:
@@ -60,6 +65,8 @@ def append_event(
             """,
             (ev_id, org_id, investigation_id, incident_id, step_run_id, ts_val, type_, Jsonb(data_val)),
         ).fetchone()
+        if audit_row is not None:
+            store_audit.insert_in_transaction(conn, [audit_row])
     return _norm_event(row)
 
 

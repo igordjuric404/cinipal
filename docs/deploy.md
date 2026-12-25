@@ -87,3 +87,15 @@ Documented exceptions:
 - **`connector`**: mounts `/var/run/docker.sock` to spawn per-turn `cinipal-agent` containers (`docker run`). It still drops all Linux capabilities (`cap_drop: [ALL]`), enables `no-new-privileges:true`, and uses `read_only: true`, but retains root access for the host Docker socket until the runner split is adopted.
 - **`postgres`**: upstream `postgres:16-alpine` starts its entrypoint as root to initialize `/var/lib/postgresql/data` and immediately drops privileges to UID 70 (`postgres`). It drops all capabilities except `CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `SETGID`, `SETUID` and sets `no-new-privileges:true`.
 - **`lgtm`**: upstream `grafana/otel-lgtm` is a bundled multi-process demo image (Grafana, Loki, Prometheus, OTel Collector) that manages its own internal users and writable paths.
+
+## Edge TLS termination (Caddy, TLS 1.2+)
+
+Production deployments terminate TLS at the edge with **Caddy** (`deploy/edge/compose.yml`, `deploy/edge/Caddyfile`), sitting in front of the web app (`web:3100`) and the gateway/connector public port (`connector:8070`).
+
+- **Protocol & ciphers:** `protocols tls1.2 tls1.3` with modern AEAD cipher suites only; TLS 1.0 and TLS 1.1 are refused.
+- **Certificates:**
+  - **Customer CA / mounted secret (default `deploy/edge/Caddyfile`):** mount your certificate and key into `/run/secrets/tls` (`CINIPAL_TLS_CERTS_DIR=/etc/cinipal/tls`). Never commit private keys to the repository.
+  - **Automatic ACME (`deploy/edge/Caddyfile.acme`):** set `CINIPAL_EDGE_HOST` and `CINIPAL_ACME_EMAIL` and mount `deploy/edge/Caddyfile.acme` as `/etc/caddy/Caddyfile:ro`.
+- **Outbound HTTP:** `gateway/http.py` enforces `ssl.TLSVersion.TLSv1_2` minimum on outbound TLS connections and refuses plain `http://` to any destination outside localhost.
+- **Dev-only profile:** the root `docker-compose.yml` binds plain HTTP on `127.0.0.1` loopback for local development only.
+- **Live check:** run `python3 scripts/tls_check.py --host <edge-host> --port 443` to verify with `openssl s_client` that TLS 1.0 and TLS 1.1 fail and TLS 1.2 succeeds.

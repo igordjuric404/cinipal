@@ -98,7 +98,8 @@ Change all of these:
 ## State
 
 - Survives restart and `make down` (volumes):
-  - `connector-data` (`/data`): `events.jsonl` (read at `GET :8070/events?channel=<id>`), `runbook-drafts.json`, `judge-state.json`. Judge tests leave the judge state dirty; wipe it only with the connector stopped (`e2e/mk/tests-cd.mk`).
+  - `cinipal-pg`: Postgres, with `events` (read at `GET :8070/events?channel=<id>`) and the append-only `audit_events`.
+  - `connector-data` (`/data`): `events.jsonl` (old event log, imported once into `audit_events`), `runbook-drafts.json`, `judge-state.json`. Judge tests leave the judge state dirty; wipe it only with the connector stopped (`e2e/mk/tests-cd.mk`).
   - `cinipal-kb`: read-write in the connector, read-only in agents. At each start the connector copies missing files from the repo's `kb/` and refreshes files nobody edited (`.seed-hashes.json`). Files a person edited are never overwritten.
   - `standin-data`: `incidents.json`, `counter.json`.
   - `cinipal-agent-state-<channel id>`: one per incident.

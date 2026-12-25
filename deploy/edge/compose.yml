@@ -1,0 +1,39 @@
+# Production edge TLS terminator (M17-02, REQ-DEP-161).
+# Usage: docker compose -f docker-compose.yml -f deploy/edge/compose.yml up -d edge
+services:
+  edge:
+    image: caddy:2.8.4-alpine
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp
+    ports:
+      - "443:443"
+      - "80:80"
+    environment:
+      CINIPAL_EDGE_HOST: ${CINIPAL_EDGE_HOST:-localhost}
+      CINIPAL_ACME_EMAIL: ${CINIPAL_ACME_EMAIL:-}
+      CINIPAL_TLS_CERT: ${CINIPAL_TLS_CERT:-/run/secrets/tls/cert.pem}
+      CINIPAL_TLS_KEY: ${CINIPAL_TLS_KEY:-/run/secrets/tls/key.pem}
+    volumes:
+      - ${CINIPAL_EDGE_CADDYFILE:-./Caddyfile}:/etc/caddy/Caddyfile:ro
+      - ${CINIPAL_TLS_CERTS_DIR:-/etc/cinipal/tls}:/run/secrets/tls:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    networks:
+      - default
+    healthcheck:
+      test: ["CMD", "caddy", "version"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+volumes:
+  caddy-data:
+  caddy-config:

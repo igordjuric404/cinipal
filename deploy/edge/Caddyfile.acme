@@ -1,0 +1,29 @@
+# Cinipal edge TLS terminator with automatic ACME certificates (M17-02, REQ-DEP-161).
+# Mount this file as /etc/caddy/Caddyfile:ro and set CINIPAL_EDGE_HOST and CINIPAL_ACME_EMAIL.
+
+{
+	admin off
+	email {$CINIPAL_ACME_EMAIL}
+}
+
+{$CINIPAL_EDGE_HOST} {
+	tls {
+		protocols tls1.2 tls1.3
+		ciphers TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384 TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384 TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256 TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256 TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256 TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		-Server
+	}
+
+	handle_path /gateway/* {
+		reverse_proxy connector:8070
+	}
+
+	handle {
+		reverse_proxy web:3100
+	}
+}
