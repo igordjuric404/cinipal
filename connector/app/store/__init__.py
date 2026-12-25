@@ -19,6 +19,7 @@ from . import (
     sessions,
     skills,
     tasks,
+    test_runs,
     workflows,
 )
 from .db import DEFAULT_ORG_ID, DEFAULT_ORG_NAME, PostgresStore, create_org, database_url_from_env, get_org
@@ -42,6 +43,7 @@ from .knowledge_proposals import (
 )
 from .memory import MemoryDatabase, MemoryStore
 from .sessions import ALLOWED_TRANSITIONS, SESSION_STATUSES, InvalidSessionTransitionError
+from .test_runs import TEST_RUN_STATUSES
 from .workflows import DISPATCH_STATUSES, STEP_STATUSES, StaleWorkerError
 
 __all__ = [
@@ -72,6 +74,7 @@ __all__ = [
     "SESSION_STATUSES",
     "STEP_STATUSES",
     "StaleWorkerError",
+    "TEST_RUN_STATUSES",
     "action_history",
     "audit",
     "channel_settings",
@@ -93,5 +96,6 @@ __all__ = [
     "sessions",
     "skills",
     "tasks",
+    "test_runs",
     "workflows",
 ]
