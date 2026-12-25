@@ -21,7 +21,7 @@ from typing import Callable
 
 from slack_sdk import WebClient
 
-from tools.registry import ToolBlockedError, demo_connection_id, registry_for_store, seed_demo_tools
+from tools.registry import ToolBlockedError, demo_connection_id, registry_for_store, seed_builtin_tools
 
 from . import audit, budget, caps, causal, kb, limits, metering
 from . import messages as M
@@ -129,7 +129,7 @@ class Flow:
         self.actor_client = actor_client
         self.tool_registry = tool_registry or registry_for_store(self.store)
         if tool_registry is None:
-            seed_demo_tools(self.tool_registry, org_id)
+            seed_builtin_tools(self.tool_registry, org_id)
         self.lock = threading.Lock()
         self.seen_channels: set[str] = set()
         self.investigations: dict[tuple[str, str], str] = {}  # (channel id, thread_ts) -> investigation id
