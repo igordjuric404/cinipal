@@ -68,6 +68,11 @@
               "ts"
             ],
             "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Short reference id for this evidence item (for example ev-1), cited in evidence_refs."
+              },
               "kind": {
                 "const": "log"
               },
@@ -95,6 +100,11 @@
               "ts"
             ],
             "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Short reference id for this evidence item (for example ev-2), cited in evidence_refs."
+              },
               "kind": {
                 "const": "metric"
               },
@@ -139,6 +149,68 @@
           },
           "why": {
             "type": "string"
+          },
+          "evidence_refs": {
+            "type": "array",
+            "description": "Ids into the evidence list that eliminated this component.",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      }
+    },
+    "hypotheses": {
+      "type": "array",
+      "minItems": 1,
+      "description": "Candidate root-cause hypotheses considered during the investigation.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "component",
+          "statement",
+          "status",
+          "reason",
+          "evidence_refs"
+        ],
+        "properties": {
+          "component": {
+            "type": "string",
+            "enum": [
+              "price-cache",
+              "price-import",
+              "supplier-sync",
+              "database",
+              "feature-flags",
+              "order-queue",
+              "payment-webhook",
+              "orders-api"
+            ]
+          },
+          "statement": {
+            "type": "string",
+            "minLength": 1
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "open",
+              "confirmed",
+              "ruled_out",
+              "traced_downstream"
+            ]
+          },
+          "reason": {
+            "type": "string"
+          },
+          "evidence_refs": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
           }
         }
       }

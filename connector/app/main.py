@@ -13,12 +13,13 @@ from slack_bolt.adapter.socket_mode import SocketModeHandler
 from slack_bolt.request import BoltRequest
 from slack_sdk import WebClient
 
-from . import audit, kb, metering
+from . import kb, legacy_import, metering
 from .actor import actor_client_from_env
 from .eventlog import EventLog
 from .flow import Flow
 from .judge import START_ACTION, JudgeButton
 from .messages import redact
+from .sandbox import SandboxManager
 from .store import DEFAULT_ORG_ID, PostgresStore, database_url_from_env, migrate
 from .store import investigations as store_investigations
 
@@ -50,11 +51,16 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
         actor_client = actor_client_from_env()
     event_log_path = os.environ.get("EVENT_LOG_PATH", "/data/events.jsonl")
     try:
-        if audit.import_legacy_on_first_start(store, org_id, event_log_path):
-            print("audit import: the old event log was imported", flush=True)
+        cutover = legacy_import.import_legacy_events(store, org_id, event_log_path)
+        if cutover.status == "completed":
+            print(
+                f"legacy import: imported {cutover.verified_count} events from {event_log_path}",
+                flush=True,
+            )
     except Exception as e:  # incident response must still start; the next start tries again
-        print(f"audit import failed: {redact(e)}", flush=True)
+        print(f"legacy import failed: {redact(e)}", flush=True)
     events = EventLog(event_log_path, store=store, org_id=org_id)
+    sandbox = SandboxManager(events=events, store=store, org_id=org_id)
     flow = Flow(
         app.client, auth["user_id"], auth.get("bot_id", ""), events,
         store=store, org_id=org_id, actor_client=actor_client,
@@ -134,6 +140,18 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
         ack()
         flow.start(judge.on_press, body)
 
+    # M17-10: Stop in-flight investigation turn and sub-agents.
+    @app.action("stop_investigation")
+    def on_stop_investigation(ack, body):
+        ack()
+        channel_id = (body.get("channel") or {}).get("id") or ""
+        user_id = (body.get("user") or {}).get("id") or ""
+        if channel_id and user_id:
+            try:
+                sandbox.stop_investigation(channel_id, actor_id=user_id, reason="stopped_by_user")
+            except PermissionError:
+                pass
+
     handler = SocketModeHandler(app, os.environ["SLACK_APP_TOKEN"])
     api = FastAPI()
 
@@ -163,6 +181,23 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
     @api.get("/events")
     def get_events(channel: str | None = None):
         return events.get(channel)
+
+    @api.post("/investigations/{investigation_id}/stop")
+    def stop_investigation(investigation_id: str, request: Request, payload: dict = Body(default={})):
+        actor_id = (payload or {}).get("actor_id") or request.headers.get("X-Actor-Id", "")
+        actor_role = (payload or {}).get("actor_role") or request.headers.get("X-Actor-Role")
+        reason = (payload or {}).get("reason") or "stopped_by_user"
+        try:
+            return sandbox.stop_investigation(
+                investigation_id,
+                actor_id=actor_id,
+                actor_role=actor_role,
+                reason=reason,
+            )
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @api.get("/runs/{run_id}/usage")
     def get_run_usage(run_id: str):

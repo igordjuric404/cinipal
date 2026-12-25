@@ -12,6 +12,8 @@ SESSION_STATUSES: tuple[str, ...] = (
     "cancelled",
 )
 
+STARTED_BY_VALUES: tuple[str, ...] = ("alert", "human", "api")
+
 ALLOWED_TRANSITIONS: dict[str, frozenset[str]] = {
     "running": frozenset({"idle", "failed", "cancelled"}),
     "idle": frozenset({"follow_up_running", "running", "cancelled"}),
@@ -39,6 +41,12 @@ def validate_transition(current_status: str, next_status: str) -> None:
         )
 
 
+def validate_started_by(started_by: str) -> str:
+    if started_by not in STARTED_BY_VALUES:
+        raise ValueError(f"unknown started_by: {started_by!r}")
+    return started_by
+
+
 def _norm_session(row: dict) -> dict:
     return {
         "id": str(row["id"]),
@@ -47,6 +55,7 @@ def _norm_session(row: dict) -> dict:
         "agent_session_id": row["agent_session_id"],
         "status": row["status"],
         "owner_user_id": row.get("owner_user_id"),
+        "started_by": row.get("started_by") or "alert",
         "updated_at": row["updated_at"],
     }
 
@@ -59,8 +68,10 @@ def create_session(
     agent_session_id: str = "",
     status: str = "running",
     owner_user_id: str | None = None,
+    started_by: str = "alert",
 ) -> dict:
     validate_status(status)
+    validate_started_by(started_by)
     sid = str(uuid.uuid4())
     if store.is_memory:
         with store.db.lock:
@@ -71,6 +82,7 @@ def create_session(
                 "agent_session_id": agent_session_id,
                 "status": status,
                 "owner_user_id": owner_user_id,
+                "started_by": started_by,
                 "updated_at": now_utc(),
             }
             store.db.sessions[sid] = row
@@ -78,11 +90,11 @@ def create_session(
     with store.connection() as conn:
         row = conn.execute(
             """
-            INSERT INTO sessions (id, org_id, investigation_id, agent_session_id, status, owner_user_id)
-            VALUES (%s, %s, %s, %s, %s, %s)
-            RETURNING id, org_id, investigation_id, agent_session_id, status, owner_user_id, updated_at
+            INSERT INTO sessions (id, org_id, investigation_id, agent_session_id, status, owner_user_id, started_by)
+            VALUES (%s, %s, %s, %s, %s, %s, %s)
+            RETURNING id, org_id, investigation_id, agent_session_id, status, owner_user_id, started_by, updated_at
             """,
-            (sid, org_id, investigation_id, agent_session_id, status, owner_user_id),
+            (sid, org_id, investigation_id, agent_session_id, status, owner_user_id, started_by),
         ).fetchone()
     return _norm_session(row)
 
@@ -97,7 +109,7 @@ def get_session(store, org_id: str, session_id: str) -> dict | None:
     with store.connection() as conn:
         row = conn.execute(
             """
-            SELECT id, org_id, investigation_id, agent_session_id, status, owner_user_id, updated_at
+            SELECT id, org_id, investigation_id, agent_session_id, status, owner_user_id, started_by, updated_at
             FROM sessions
             WHERE org_id = %s AND id = %s
             """,
@@ -121,7 +133,7 @@ def get_latest_session(store, org_id: str, investigation_id: str) -> dict | None
     with store.connection() as conn:
         row = conn.execute(
             """
-            SELECT id, org_id, investigation_id, agent_session_id, status, owner_user_id, updated_at
+            SELECT id, org_id, investigation_id, agent_session_id, status, owner_user_id, started_by, updated_at
             FROM sessions
             WHERE org_id = %s AND investigation_id = %s
             ORDER BY updated_at DESC
@@ -149,7 +161,7 @@ def list_sessions(store, org_id: str, *, investigation_id: str | None = None) ->
         clauses.append("investigation_id = %s")
         params.append(investigation_id)
     sql = (
-        "SELECT id, org_id, investigation_id, agent_session_id, status, owner_user_id, updated_at "
+        "SELECT id, org_id, investigation_id, agent_session_id, status, owner_user_id, started_by, updated_at "
         f"FROM sessions WHERE {' AND '.join(clauses)} ORDER BY updated_at DESC"
     )
     with store.connection() as conn:
@@ -172,7 +184,7 @@ def set_agent_session_id(store, org_id: str, session_id: str, agent_session_id: 
             UPDATE sessions
             SET agent_session_id = %s, updated_at = now()
             WHERE org_id = %s AND id = %s
-            RETURNING id, org_id, investigation_id, agent_session_id, status, owner_user_id, updated_at
+            RETURNING id, org_id, investigation_id, agent_session_id, status, owner_user_id, started_by, updated_at
             """,
             (agent_session_id, org_id, session_id),
         ).fetchone()
@@ -196,7 +208,7 @@ def set_owner_user_id(store, org_id: str, session_id: str, owner_user_id: str) -
             UPDATE sessions
             SET owner_user_id = COALESCE(owner_user_id, %s), updated_at = now()
             WHERE org_id = %s AND id = %s
-            RETURNING id, org_id, investigation_id, agent_session_id, status, owner_user_id, updated_at
+            RETURNING id, org_id, investigation_id, agent_session_id, status, owner_user_id, started_by, updated_at
             """,
             (owner_user_id, org_id, session_id),
         ).fetchone()
@@ -232,7 +244,7 @@ def transition_session(store, org_id: str, session_id: str, next_status: str) ->
                 UPDATE sessions
                 SET status = %s, updated_at = now()
                 WHERE org_id = %s AND id = %s
-                RETURNING id, org_id, investigation_id, agent_session_id, status, owner_user_id, updated_at
+                RETURNING id, org_id, investigation_id, agent_session_id, status, owner_user_id, started_by, updated_at
                 """,
                 (next_status, org_id, session_id),
             ).fetchone()
