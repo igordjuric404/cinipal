@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import time
 import uuid
+from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Any
 
 from .store import investigations as store_investigations
+from .store import limits as store_limits
 from .store.db import now_utc, str_uuid, to_iso
 
 TRIGGER_CLASSES: tuple[str, ...] = store_investigations.TRIGGER_CLASSES
@@ -873,10 +875,12 @@ def record_investigation_unit(
     trigger_class: str,
     trigger_source: str,
     starter_id: str | None = None,
+    worker_id: str | None = None,
     parent_investigation_id: str | None = None,
     unit_id: str | None = None,
+    at: datetime | None = None,
 ) -> dict[str, Any] | None:
-    """Record exactly one usage unit for a new investigation.
+    """Record exactly one usage unit for a new investigation and increment usage_counters atomically.
 
     Follow-ups (parent_investigation_id is not None) write no unit and return None.
     A second unit for the same investigation raises DuplicateInvestigationUnitError.
@@ -891,7 +895,15 @@ def record_investigation_unit(
         raise ValueError("starter_id is only allowed for human-triggered investigations")
 
     uid = unit_id or str(uuid.uuid4())
-    now = now_utc()
+    now = at.astimezone(timezone.utc) if at is not None and at.tzinfo is not None else (
+        at.replace(tzinfo=timezone.utc) if at is not None else now_utc()
+    )
+    scopes = store_limits.scopes_for_unit(
+        org_id,
+        trigger_class,
+        starter_id=starter_id,
+        worker_id=worker_id,
+    )
     if store.is_memory:
         with store.db.lock:
             if investigation_id in store.db.investigation_units:
@@ -912,6 +924,13 @@ def record_investigation_unit(
             if inv and inv["org_id"] == org_id:
                 inv["metered"] = True
                 inv["updated_at"] = now
+            store_limits.increment_usage_counters_in_memory(
+                store.db,
+                org_id,
+                scopes,
+                trigger_class,
+                now,
+            )
             return _norm_unit_row(row)
 
     try:
@@ -933,6 +952,13 @@ def record_investigation_unit(
                 WHERE org_id = %s AND id = %s
                 """,
                 (org_id, investigation_id),
+            )
+            store_limits.increment_usage_counters_on_conn(
+                conn,
+                org_id,
+                scopes,
+                trigger_class,
+                now,
             )
     except Exception as exc:
         if getattr(exc, "sqlstate", None) == "23505":

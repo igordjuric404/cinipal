@@ -11,6 +11,8 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from typing import Protocol
 
+from app.store import MemoryStore
+
 DEFAULT_ORG_ID = "00000000-0000-4000-8000-000000000001"
 VALID_ROLES = frozenset({"admin", "member"})
 VALID_STATUSES = frozenset({"active", "disabled"})
@@ -26,6 +28,7 @@ class Org:
     local_sign_in_enabled: bool = False
     oidc_enabled: bool = True
     slack_allowed_email_domains: tuple[str, ...] = ()
+    timezone: str = "UTC"
     created_at: datetime | None = None
 
 
@@ -149,6 +152,8 @@ class AuthStore(Protocol):
 
     def set_org_slack_email_domains(self, org_id: str, domains: Sequence[str]) -> Org | None: ...
 
+    def set_org_timezone(self, org_id: str, tz_name: str) -> Org | None: ...
+
     def get_slack_identity(self, org_id: str, slack_team_id: str, slack_user_id: str) -> SlackIdentity | None: ...
 
     def list_slack_identities_for_user(self, org_id: str, user_id: str) -> list[SlackIdentity]: ...
@@ -241,9 +246,10 @@ class AuthStore(Protocol):
 class MemoryAuthStore:
     def __init__(self) -> None:
         self.lock = threading.RLock()
+        self.db = MemoryStore()
         self.orgs: dict[str, Org] = {
             DEFAULT_ORG_ID: Org(id=DEFAULT_ORG_ID, org_id=DEFAULT_ORG_ID, name="default",
-                                local_sign_in_enabled=False, oidc_enabled=True),
+                                local_sign_in_enabled=False, oidc_enabled=True, timezone="UTC"),
         }
         self.logins: dict[str, LoginState] = {}
         self.users: dict[str, User] = {}
@@ -261,11 +267,22 @@ class MemoryAuthStore:
             return self.orgs.get(org_id)
 
     def upsert_org(self, org_id: str, name: str, *, local_sign_in_enabled: bool = False,
-                   oidc_enabled: bool = True) -> Org:
+                   oidc_enabled: bool = True, timezone_name: str = "UTC") -> Org:
         with self.lock:
+            existing = self.orgs.get(org_id)
+            tz = existing.timezone if existing and timezone_name == "UTC" else timezone_name
             org = Org(id=org_id, org_id=org_id, name=name,
-                      local_sign_in_enabled=local_sign_in_enabled, oidc_enabled=oidc_enabled)
+                      local_sign_in_enabled=local_sign_in_enabled, oidc_enabled=oidc_enabled,
+                      timezone=tz)
             self.orgs[org_id] = org
+            with self.db.db.lock:
+                self.db.db.orgs[org_id] = {
+                    "id": org_id,
+                    "org_id": org_id,
+                    "name": name,
+                    "timezone": tz,
+                    "created_at": datetime.now(timezone.utc),
+                }
             return org
 
     def set_org_sign_in(self, org_id: str, *, local_sign_in_enabled: bool | None = None,
@@ -289,6 +306,19 @@ class MemoryAuthStore:
                 return None
             org = replace(org, slack_allowed_email_domains=norm)
             self.orgs[org_id] = org
+            return org
+
+    def set_org_timezone(self, org_id: str, tz_name: str) -> Org | None:
+        with self.lock:
+            org = self.orgs.get(org_id)
+            if not org:
+                return None
+            org = replace(org, timezone=tz_name)
+            self.orgs[org_id] = org
+            with self.db.db.lock:
+                db_org = self.db.db.orgs.get(org_id)
+                if db_org is not None:
+                    db_org["timezone"] = tz_name
             return org
 
     def get_slack_identity(self, org_id: str, slack_team_id: str, slack_user_id: str) -> SlackIdentity | None:
@@ -638,7 +668,7 @@ API_SESSION_COLUMNS = ("id", "org_id", "investigation_id", "api_version", "statu
 INVESTIGATION_COLUMNS = ("id", "org_id", "owner_id", "status", "slack_channel_id",
                          "thread_ts", "alert_record_id", "created_at", "updated_at", "closed_at")
 USER_COLUMNS = "id, org_id, email, oidc_issuer, oidc_subject, status, role, password_hash, last_sign_in_at"
-ORG_COLUMNS = "id, org_id, name, local_sign_in_enabled, oidc_enabled, slack_allowed_email_domains, created_at"
+ORG_COLUMNS = "id, org_id, name, local_sign_in_enabled, oidc_enabled, slack_allowed_email_domains, timezone, created_at"
 SLACK_IDENTITY_COLUMNS = "org_id, slack_team_id, slack_user_id, user_id, linked_by, linked_at, verified_email"
 SLACK_LINK_CODE_COLUMNS = "code_hash, org_id, user_id, created_at, expires_at, used_at"
 
@@ -652,6 +682,7 @@ def _org(row: dict) -> Org:
         local_sign_in_enabled=bool(row["local_sign_in_enabled"]),
         oidc_enabled=bool(row["oidc_enabled"]),
         slack_allowed_email_domains=tuple(str(d) for d in domains),
+        timezone=str(row.get("timezone") or "UTC"),
         created_at=row.get("created_at"),
     )
 
@@ -789,6 +820,14 @@ class PostgresAuthStore:
             row = conn.execute(
                 f"UPDATE orgs SET slack_allowed_email_domains = %s WHERE org_id = %s RETURNING {ORG_COLUMNS}",
                 (norm, org_id),
+            ).fetchone()
+        return _org(row) if row else None
+
+    def set_org_timezone(self, org_id: str, tz_name: str) -> Org | None:
+        with self.db.connection() as conn:
+            row = conn.execute(
+                f"UPDATE orgs SET timezone = %s WHERE org_id = %s RETURNING {ORG_COLUMNS}",
+                (tz_name, org_id),
             ).fetchone()
         return _org(row) if row else None
 

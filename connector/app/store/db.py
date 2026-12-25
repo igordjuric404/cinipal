@@ -55,30 +55,37 @@ class PostgresStore:
             yield conn
 
 
-def create_org(store, name: str, org_id: str | None = None) -> dict:
+def create_org(store, name: str, org_id: str | None = None, *, timezone_name: str = "UTC") -> dict:
     oid = org_id or str(uuid.uuid4())
     if store.is_memory:
         with store.db.lock:
             for existing in store.db.orgs.values():
                 if existing["name"] == name:
                     return dict(existing)
-            row = {"id": oid, "org_id": oid, "name": name, "created_at": now_utc()}
+            row = {
+                "id": oid,
+                "org_id": oid,
+                "name": name,
+                "timezone": timezone_name,
+                "created_at": now_utc(),
+            }
             store.db.orgs[oid] = row
             return dict(row)
     with store.connection() as conn:
         row = conn.execute(
             """
-            INSERT INTO orgs (id, org_id, name)
-            VALUES (%s, %s, %s)
+            INSERT INTO orgs (id, org_id, name, timezone)
+            VALUES (%s, %s, %s, %s)
             ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name
-            RETURNING id, org_id, name, created_at
+            RETURNING id, org_id, name, timezone, created_at
             """,
-            (oid, oid, name),
+            (oid, oid, name, timezone_name),
         ).fetchone()
     return {
         "id": str(row["id"]),
         "org_id": str(row["org_id"]),
         "name": row["name"],
+        "timezone": row.get("timezone") or "UTC",
         "created_at": row["created_at"],
     }
 
@@ -90,7 +97,7 @@ def get_org(store, org_id: str) -> dict | None:
             return dict(row) if row else None
     with store.connection() as conn:
         row = conn.execute(
-            "SELECT id, org_id, name, created_at FROM orgs WHERE org_id = %s",
+            "SELECT id, org_id, name, timezone, created_at FROM orgs WHERE org_id = %s",
             (org_id,),
         ).fetchone()
     if not row:
@@ -99,5 +106,6 @@ def get_org(store, org_id: str) -> dict | None:
         "id": str(row["id"]),
         "org_id": str(row["org_id"]),
         "name": row["name"],
+        "timezone": row.get("timezone") or "UTC",
         "created_at": row["created_at"],
     }
