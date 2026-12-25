@@ -779,4 +779,3 @@ def search_documents(store, org_id: str, query: str, limit: int = 5) -> list[dic
         {"path": row["path"], "title": row.get("title") or "", "snippet": make_snippet(row, text)}
         for row in rows
     ]
->>>>>>> origin/main
