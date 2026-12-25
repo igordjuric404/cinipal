@@ -8,7 +8,7 @@ Setup from zero is in `README.md`. The hackathon build history (night plan, buil
 
 Everything runs in Docker through the `Makefile` and `e2e/mk/*.mk`. Nothing is installed on the host. `make help` lists every target.
 
-Fast checks first: `make test` (unit tests in `tests/`, about 1 s) and `make lint` (ruff, shellcheck). They need no `.env`, no Slack and no model, and CI runs them on every push (`.github/workflows/ci.yml`). There is no formatter or type checker.
+Fast checks first: `make test` (unit tests in `tests/`, about 1 s) and `make lint` (ruff, shellcheck). They need no `.env`, no Slack and no model, and CI runs them on every push that changes more than the files in `paths-ignore` (`.github/workflows/ci.yml`). There is no formatter or type checker.
 
 | Command | What it does | Talks to |
 |---|---|---|

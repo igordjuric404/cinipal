@@ -4,7 +4,19 @@
 name: CI
 
 on:
+  # A push that changes only these files runs nothing: no lint, test, lock or build step reads them.
+  # Markdown elsewhere (agent prompts, docs/plan/, connector/) is checked, so do not add "**.md".
   push:
+    paths-ignore:
+      - "*.md"
+      - "agent/README.md"
+      - "demo/README.md"
+      - "standin/README.md"
+      - "docs/*"
+      - "docs/history/**"
+      - "docs/product/**"
+      - "kb/**"
+      - "slack/**"
   workflow_dispatch:
 
 permissions:
