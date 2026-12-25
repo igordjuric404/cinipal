@@ -2,33 +2,36 @@ import { useQuery } from "@tanstack/react-query";
 import { Fragment, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import {
-  type ActionActivity,
+  ACTIVITY_STATUSES,
+  ACTIVITY_STATUS_LABELS,
+  type ActivityQuery,
+  type ActivityStatus,
+  exportActivityCsv,
   listActivity,
   listPolicies,
-  type ProposalStatus,
 } from "../../api/actions";
 import { useFormatTime } from "../../app/time";
 import { EmptyState, ErrorNotice, Loading } from "../../ui/states";
 import { getActivityAudit } from "./opsApi";
 import { POLICIES_QUERY_KEY } from "./PoliciesTab";
 
-const STATUS_LABELS: Record<ProposalStatus, string> = {
-  pending: "Pending",
-  approved: "Approved",
-  denied: "Denied",
-  expired: "Expired",
-  failed: "Failed",
-  unknown: "Unknown",
-};
+function formatUtcTimestamp(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return `${date.toISOString().slice(0, 19).replace("T", " ")} UTC`;
+}
 
-const ALL_STATUSES: ProposalStatus[] = ["pending", "approved", "denied", "expired", "failed", "unknown"];
-
-const DENIAL_LABELS: Record<NonNullable<ActionActivity["denial_reason"]>, string> = {
-  not_linked: "Slack user not linked",
-  bot: "Bot cannot approve",
-  no_run_right: "Missing investigation run permission",
-  missing_action_rights: "Missing required action rights",
-};
+function triggerCsvDownload(csv: string, filename: string): void {
+  const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+}
 
 function ActivityAuditPanel({ activityId }: { activityId: string }) {
   const formatTimestamp = useFormatTime();
@@ -89,27 +92,47 @@ function ActivityAuditPanel({ activityId }: { activityId: string }) {
 }
 
 export function ActivityTab() {
-  const formatTimestamp = useFormatTime();
   const [searchParams, setSearchParams] = useSearchParams();
   const [expandedId, setExpandedId] = useState<string | null>(null);
-  const actionFilter = searchParams.get("action") ?? "";
-  const connectionFilter = searchParams.get("connection") ?? "";
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState<unknown>(null);
+
   const rawStatus = searchParams.get("status") ?? "";
-  const statusFilter = (ALL_STATUSES as string[]).includes(rawStatus) ? (rawStatus as ProposalStatus) : "";
+  const statusFilter = (ACTIVITY_STATUSES as readonly string[]).includes(rawStatus)
+    ? (rawStatus as ActivityStatus)
+    : "";
+  const requesterFilter = searchParams.get("requester") ?? "";
+  const startFilter = searchParams.get("start") ?? "";
+  const endFilter = searchParams.get("end") ?? "";
+  const actionFilter = searchParams.get("action") ?? "";
+  const integrationFilter = searchParams.get("integration") ?? "";
+
+  const currentQuery: ActivityQuery = useMemo(
+    () => ({
+      status: statusFilter || undefined,
+      requester: requesterFilter || undefined,
+      start: startFilter || undefined,
+      end: endFilter || undefined,
+      action: actionFilter || undefined,
+      integration: integrationFilter || undefined,
+    }),
+    [statusFilter, requesterFilter, startFilter, endFilter, actionFilter, integrationFilter],
+  );
 
   const policiesQuery = useQuery({
     queryKey: POLICIES_QUERY_KEY,
     queryFn: listPolicies,
   });
 
+  const baselineActivityQuery = useQuery({
+    queryKey: ["actions", "activity", "baseline"],
+    queryFn: () => listActivity(),
+  });
+
   const activityQuery = useQuery({
-    queryKey: ["actions", "activity", { action: actionFilter, connection: connectionFilter, status: statusFilter }],
-    queryFn: () =>
-      listActivity({
-        action: actionFilter || undefined,
-        connection: connectionFilter || undefined,
-        status: statusFilter || undefined,
-      }),
+    queryKey: ["actions", "activity", currentQuery],
+    queryFn: () => listActivity(currentQuery),
+    retry: false,
   });
 
   const policyTitleByAction = useMemo(() => {
@@ -120,44 +143,156 @@ export function ActivityTab() {
     return map;
   }, [policiesQuery.data]);
 
+  const requesterOptions = useMemo(() => {
+    const set = new Set<string>();
+    for (const row of baselineActivityQuery.data?.items ?? []) {
+      if (row.requested_by) set.add(row.requested_by);
+    }
+    for (const row of activityQuery.data?.items ?? []) {
+      if (row.requested_by) set.add(row.requested_by);
+    }
+    if (requesterFilter) set.add(requesterFilter);
+    return [...set].sort();
+  }, [baselineActivityQuery.data, activityQuery.data, requesterFilter]);
+
+  const integrationOptions = useMemo(() => {
+    const set = new Set<string>();
+    for (const policy of policiesQuery.data?.items ?? []) set.add(policy.connection);
+    for (const row of baselineActivityQuery.data?.items ?? []) {
+      if (row.integration) set.add(row.integration);
+    }
+    if (integrationFilter) set.add(integrationFilter);
+    return [...set].sort();
+  }, [policiesQuery.data, baselineActivityQuery.data, integrationFilter]);
+
   const actionOptions = useMemo(() => {
     const set = new Set<string>();
     for (const policy of policiesQuery.data?.items ?? []) set.add(policy.action);
-    for (const row of activityQuery.data?.items ?? []) set.add(row.action);
+    for (const row of baselineActivityQuery.data?.items ?? []) {
+      if (row.action) set.add(row.action);
+    }
     if (actionFilter) set.add(actionFilter);
     return [...set].sort();
-  }, [policiesQuery.data, activityQuery.data, actionFilter]);
+  }, [policiesQuery.data, baselineActivityQuery.data, actionFilter]);
 
-  const connectionOptions = useMemo(() => {
-    const set = new Set<string>();
-    for (const policy of policiesQuery.data?.items ?? []) set.add(policy.connection);
-    for (const row of activityQuery.data?.items ?? []) set.add(row.connection);
-    if (connectionFilter) set.add(connectionFilter);
-    return [...set].sort();
-  }, [policiesQuery.data, activityQuery.data, connectionFilter]);
-
-  const setFilter = (key: "action" | "connection" | "status", value: string) => {
+  const setFilter = (
+    key: "status" | "requester" | "start" | "end" | "action" | "integration",
+    value: string,
+  ) => {
     const next = new URLSearchParams(searchParams);
     if (value) next.set(key, value);
     else next.delete(key);
     setSearchParams(next, { replace: true });
     setExpandedId(null);
+    setExportError(null);
   };
 
   const clearFilters = () => {
     const next = new URLSearchParams(searchParams);
-    next.delete("action");
-    next.delete("connection");
     next.delete("status");
+    next.delete("requester");
+    next.delete("start");
+    next.delete("end");
+    next.delete("action");
+    next.delete("integration");
     setSearchParams(next, { replace: true });
     setExpandedId(null);
+    setExportError(null);
   };
 
-  const hasFilters = Boolean(actionFilter || connectionFilter || statusFilter);
+  const handleExportCsv = async () => {
+    setExporting(true);
+    setExportError(null);
+    try {
+      const csv = await exportActivityCsv(currentQuery);
+      triggerCsvDownload(csv, "activity.csv");
+    } catch (error) {
+      setExportError(error);
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const hasFilters = Boolean(
+    statusFilter || requesterFilter || startFilter || endFilter || actionFilter || integrationFilter,
+  );
 
   return (
     <section className="actions-section" aria-label="Action activity">
       <div className="actions-filters" role="search" aria-label="Filter action activity">
+        <label className="actions-filter">
+          <span>Status</span>
+          <select
+            className="actions-select"
+            aria-label="Filter by status"
+            value={statusFilter}
+            onChange={(event) => setFilter("status", event.target.value)}
+          >
+            <option value="">All statuses</option>
+            {ACTIVITY_STATUSES.map((status) => (
+              <option key={status} value={status}>
+                {ACTIVITY_STATUS_LABELS[status]}
+              </option>
+            ))}
+          </select>
+        </label>
+
+        <label className="actions-filter">
+          <span>Requested by</span>
+          <select
+            className="actions-select"
+            aria-label="Filter by requester"
+            value={requesterFilter}
+            onChange={(event) => setFilter("requester", event.target.value)}
+          >
+            <option value="">All requesters</option>
+            {requesterOptions.map((requester) => (
+              <option key={requester} value={requester}>
+                {requester}
+              </option>
+            ))}
+          </select>
+        </label>
+
+        <label className="actions-filter">
+          <span>From (UTC)</span>
+          <input
+            type="date"
+            className="actions-date"
+            aria-label="Start date"
+            value={startFilter}
+            onChange={(event) => setFilter("start", event.target.value)}
+          />
+        </label>
+
+        <label className="actions-filter">
+          <span>To (UTC)</span>
+          <input
+            type="date"
+            className="actions-date"
+            aria-label="End date"
+            value={endFilter}
+            onChange={(event) => setFilter("end", event.target.value)}
+          />
+        </label>
+
+        <label className="actions-filter">
+          <span>Integration</span>
+          <select
+            className="actions-select"
+            aria-label="Filter by integration"
+            value={integrationFilter}
+            onChange={(event) => setFilter("integration", event.target.value)}
+          >
+            <option value="">All integrations</option>
+            {integrationOptions.map((integration) => (
+              <option key={integration} value={integration}>
+                {integration}
+              </option>
+            ))}
+          </select>
+        </label>
+
         <label className="actions-filter">
           <span>Action</span>
           <select
@@ -175,46 +310,23 @@ export function ActivityTab() {
           </select>
         </label>
 
-        <label className="actions-filter">
-          <span>Connection</span>
-          <select
-            className="actions-select"
-            aria-label="Filter by connection"
-            value={connectionFilter}
-            onChange={(event) => setFilter("connection", event.target.value)}
-          >
-            <option value="">All connections</option>
-            {connectionOptions.map((connection) => (
-              <option key={connection} value={connection}>
-                {connection}
-              </option>
-            ))}
-          </select>
-        </label>
-
-        <label className="actions-filter">
-          <span>Status</span>
-          <select
-            className="actions-select"
-            aria-label="Filter by status"
-            value={statusFilter}
-            onChange={(event) => setFilter("status", event.target.value)}
-          >
-            <option value="">All statuses</option>
-            {ALL_STATUSES.map((status) => (
-              <option key={status} value={status}>
-                {STATUS_LABELS[status]}
-              </option>
-            ))}
-          </select>
-        </label>
-
         {hasFilters && (
           <button type="button" className="button" onClick={clearFilters}>
             Clear filters
           </button>
         )}
+
+        <button
+          type="button"
+          className="button actions-export-btn"
+          disabled={exporting}
+          onClick={() => void handleExportCsv()}
+        >
+          {exporting ? "Exporting..." : "Export CSV"}
+        </button>
       </div>
+
+      {exportError ? <ErrorNotice error={exportError} /> : null}
 
       {activityQuery.isPending ? (
         <Loading label="Loading action activity" />
@@ -235,14 +347,12 @@ export function ActivityTab() {
           <table className="actions-table">
             <thead>
               <tr>
+                <th scope="col">Time (UTC)</th>
+                <th scope="col">Integration</th>
                 <th scope="col">Action</th>
-                <th scope="col">Connection</th>
-                <th scope="col">Status</th>
-                <th scope="col">Approver / Reason</th>
                 <th scope="col">Investigation</th>
-                <th scope="col">Proposed</th>
-                <th scope="col">Decided</th>
-                <th scope="col">Audit</th>
+                <th scope="col">Requested by</th>
+                <th scope="col">Status</th>
               </tr>
             </thead>
             <tbody>
@@ -252,61 +362,46 @@ export function ActivityTab() {
                 return (
                   <Fragment key={row.id}>
                     <tr>
-                      <td>
-                        <div className="actions-name">
-                          {title && <span className="actions-title">{title}</span>}
-                          <code className="actions-code">{row.action}</code>
-                        </div>
-                      </td>
-                      <td>{row.connection}</td>
-                      <td>
-                        <span className={`actions-badge actions-badge-${row.status}`}>
-                          {STATUS_LABELS[row.status]}
-                        </span>
-                      </td>
-                      <td>
-                        <div className="actions-decision">
-                          {row.approved_by && <span title={row.approved_by.id}>{row.approved_by.email}</span>}
-                          {row.denial_reason && (
-                            <span className="actions-denial" title={row.denial_reason}>
-                              {DENIAL_LABELS[row.denial_reason]}
-                            </span>
-                          )}
-                          {!row.approved_by && !row.denial_reason && <span className="muted">—</span>}
-                        </div>
-                      </td>
-                      <td>
-                        <Link to={`/investigations/${row.investigation_id}`}>{row.investigation_id}</Link>
-                      </td>
                       <td className="actions-time">
-                        <time dateTime={row.proposed_at} title={row.proposed_at}>
-                          {formatTimestamp(row.proposed_at)}
+                        <time dateTime={row.time} title={row.time}>
+                          {formatUtcTimestamp(row.time)}
                         </time>
                       </td>
-                      <td className="actions-time">
-                        {row.decided_at ? (
-                          <time dateTime={row.decided_at} title={row.decided_at}>
-                            {formatTimestamp(row.decided_at)}
-                          </time>
-                        ) : (
-                          "—"
-                        )}
+                      <td>{row.integration}</td>
+                      <td>
+                        <div className="actions-name-row">
+                          <div className="actions-name">
+                            {title && <span className="actions-title">{title}</span>}
+                            <code className="actions-code">{row.action}</code>
+                          </div>
+                          <button
+                            type="button"
+                            className="button actions-expand-btn"
+                            aria-expanded={isExpanded}
+                            aria-label={`${isExpanded ? "Hide" : "Inspect"} audit for ${row.id}`}
+                            onClick={() => setExpandedId(isExpanded ? null : row.id)}
+                          >
+                            {isExpanded ? "Hide" : "Inspect"}
+                          </button>
+                        </div>
                       </td>
                       <td>
-                        <button
-                          type="button"
-                          className="button actions-expand-btn"
-                          aria-expanded={isExpanded}
-                          aria-label={`${isExpanded ? "Hide" : "Inspect"} audit for ${row.id}`}
-                          onClick={() => setExpandedId(isExpanded ? null : row.id)}
-                        >
-                          {isExpanded ? "Hide" : "Inspect"}
-                        </button>
+                        {row.investigation_id ? (
+                          <Link to={`/investigations/${row.investigation_id}`}>{row.investigation_id}</Link>
+                        ) : (
+                          <span className="muted">—</span>
+                        )}
+                      </td>
+                      <td>{row.requested_by || <span className="muted">—</span>}</td>
+                      <td>
+                        <span className={`actions-badge actions-badge-${row.status}`}>
+                          {ACTIVITY_STATUS_LABELS[row.status]}
+                        </span>
                       </td>
                     </tr>
                     {isExpanded && (
                       <tr className="actions-audit-row">
-                        <td colSpan={8}>
+                        <td colSpan={6}>
                           <ActivityAuditPanel activityId={row.id} />
                         </td>
                       </tr>

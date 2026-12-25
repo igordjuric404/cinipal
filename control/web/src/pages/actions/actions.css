@@ -414,27 +414,58 @@
   color: light-dark(#8a4b08, #f4be7e);
 }
 
-.actions-badge-approved {
+.actions-badge-approved,
+.actions-badge-executed {
   background: light-dark(#e5f5ec, #173827);
   color: light-dark(#15623a, #83d9a8);
 }
 
-.actions-badge-pending {
+.actions-badge-pending,
+.actions-badge-needs_approval {
   background: light-dark(#fef5dc, #3a3014);
   color: light-dark(#855c06, #f5d074);
 }
 
+.actions-badge-running {
+  background: light-dark(#e4f0fb, #172e47);
+  color: light-dark(#14528a, #87bdf2);
+}
+
 .actions-badge-denied,
-.actions-badge-failed {
+.actions-badge-failed,
+.actions-badge-blocked {
   background: light-dark(#fce9e7, #3e1d1a);
   color: light-dark(#9e2318, #f5a39b);
 }
 
 .actions-badge-expired,
+.actions-badge-dismissed,
 .actions-badge-unknown {
   background: var(--bg-side);
   color: var(--text-muted);
   border: 1px solid var(--line);
+}
+
+.actions-date {
+  min-height: 34px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+}
+
+.actions-export-btn {
+  margin-left: auto;
+}
+
+.actions-name-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 
 .actions-policy-cell {

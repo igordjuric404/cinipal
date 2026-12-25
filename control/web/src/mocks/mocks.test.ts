@@ -105,7 +105,7 @@ describe("admin screens", () => {
     await actions.setPolicy("disable_flag", "needs_approval");
     const { items } = await actions.listPolicies();
     expect(items.find((row) => row.action === "disable_flag")?.policy).toBe("needs_approval");
-    expect((await actions.listActivity({ status: "denied" })).items).toHaveLength(1);
+    expect((await actions.listActivity({ status: "blocked" })).items).toHaveLength(1);
   });
 
   it("never returns a token and keeps a connection working after a bad rotation", async () => {

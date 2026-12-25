@@ -1,4 +1,11 @@
-import type { ActionActivity, PolicyMode } from "../../api/actions";
+import { HttpResponse } from "msw";
+import {
+  ACTIVITY_STATUSES,
+  ACTIVITY_STATUS_LABELS,
+  type ActionActivity,
+  type ActivityStatus,
+  type PolicyMode,
+} from "../../api/actions";
 import type {
   ActionsMatrixConfig,
   ActivityAuditDetail,
@@ -170,72 +177,211 @@ const SAFE_AUDIT_ARGS: Record<string, Record<string, string | number | boolean>>
 function publicActivityRow(row: ActionActivity): ActionActivity {
   return {
     id: row.id,
+    time: row.time,
+    integration: row.integration,
     action: row.action,
-    connection: row.connection,
-    status: row.status,
     investigation_id: row.investigation_id,
-    proposed_at: row.proposed_at,
-    decided_at: row.decided_at,
-    approved_by: row.approved_by ? { id: row.approved_by.id, email: row.approved_by.email } : null,
-    denial_reason: row.denial_reason,
+    requested_by: row.requested_by,
+    status: row.status,
+    approver_id: row.approver_id,
+    outcome: row.outcome,
+    denial_reason: row.denial_reason ?? null,
   };
+}
+
+const MAX_RANGE_DAYS = 90;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const DATE_ONLY_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function parseDateBound(raw: string, isEnd: boolean): { ms: number; dateOnly: boolean } {
+  const text = raw.trim();
+  if (DATE_ONLY_RE.test(text)) {
+    const ms = Date.parse(`${text}T00:00:00.000Z`);
+    if (Number.isNaN(ms)) throw invalid(`Invalid ${isEnd ? "end" : "start"} date.`);
+    return { ms, dateOnly: true };
+  }
+  const ms = Date.parse(text);
+  if (Number.isNaN(ms)) throw invalid(`Invalid ${isEnd ? "end" : "start"} date/time.`);
+  return { ms, dateOnly: false };
+}
+
+function resolveMockRange(query: URLSearchParams): { startMs: number; endMs: number; endExclusive: boolean } {
+  const nowMs = Date.now();
+  const maxMs = MAX_RANGE_DAYS * DAY_MS;
+  const daysRaw = query.get("days");
+  if (daysRaw) {
+    const days = Number(daysRaw);
+    if (!Number.isFinite(days) || days < 1) throw invalid("Date range must be at least 1 day.");
+    if (days > MAX_RANGE_DAYS) throw invalid(`Date range cannot exceed ${MAX_RANGE_DAYS} days.`);
+    return { startMs: nowMs - days * DAY_MS, endMs: nowMs, endExclusive: false };
+  }
+
+  const startRaw = query.get("start");
+  const endRaw = query.get("end");
+  if (!startRaw && !endRaw) {
+    return { startMs: nowMs - maxMs, endMs: nowMs, endExclusive: false };
+  }
+
+  const startBound = startRaw ? parseDateBound(startRaw, false) : null;
+  const endBound = endRaw ? parseDateBound(endRaw, true) : null;
+
+  if (startBound && endBound) {
+    if (startBound.dateOnly && endBound.dateOnly) {
+      if (endBound.ms < startBound.ms) throw invalid("End date must be on or after start date.");
+      if (endBound.ms - startBound.ms > maxMs) throw invalid(`Date range cannot exceed ${MAX_RANGE_DAYS} days.`);
+      return { startMs: startBound.ms, endMs: endBound.ms + DAY_MS, endExclusive: true };
+    }
+    const effEnd = endBound.dateOnly ? endBound.ms + DAY_MS : endBound.ms;
+    if (effEnd < startBound.ms) throw invalid("End time must be on or after start time.");
+    if (effEnd - startBound.ms > maxMs) throw invalid(`Date range cannot exceed ${MAX_RANGE_DAYS} days.`);
+    return { startMs: startBound.ms, endMs: effEnd, endExclusive: endBound.dateOnly };
+  }
+
+  if (startBound) {
+    if (nowMs < startBound.ms) throw invalid("Start time cannot be in the future.");
+    if (nowMs - startBound.ms > maxMs) throw invalid(`Date range cannot exceed ${MAX_RANGE_DAYS} days.`);
+    return { startMs: startBound.ms, endMs: nowMs, endExclusive: false };
+  }
+
+  const endVal = endBound!;
+  if (endVal.dateOnly) {
+    return { startMs: endVal.ms - maxMs, endMs: endVal.ms + DAY_MS, endExclusive: true };
+  }
+  return { startMs: endVal.ms - maxMs, endMs: endVal.ms, endExclusive: false };
+}
+
+function filterActivityRows(query: URLSearchParams): ActionActivity[] {
+  const statusRaw = query.get("status")?.trim().toLowerCase() ?? "";
+  if (statusRaw && !(ACTIVITY_STATUSES as readonly string[]).includes(statusRaw)) {
+    throw invalid(`Unknown status ${statusRaw}.`);
+  }
+  const statusFilter = statusRaw as ActivityStatus | "";
+  const requesterFilter = (query.get("requester") ?? query.get("requested_by") ?? "").trim().toLowerCase();
+  const actionFilter = (query.get("action") ?? "").trim().toLowerCase();
+  const integrationFilter = (query.get("integration") ?? query.get("connection") ?? "").trim().toLowerCase();
+  const { startMs, endMs, endExclusive } = resolveMockRange(query);
+
+  return db.activity
+    .filter((row) => {
+      const ts = Date.parse(row.time);
+      if (Number.isNaN(ts) || ts < startMs) return false;
+      if (endExclusive ? ts >= endMs : ts > endMs) return false;
+      if (statusFilter && row.status !== statusFilter) return false;
+      if (requesterFilter && row.requested_by.trim().toLowerCase() !== requesterFilter) return false;
+      if (actionFilter && row.action.trim().toLowerCase() !== actionFilter) return false;
+      if (integrationFilter && row.integration.trim().toLowerCase() !== integrationFilter) return false;
+      return true;
+    })
+    .map(publicActivityRow);
+}
+
+function csvCell(value: string): string {
+  if (/[",\r\n]/.test(value)) {
+    return `"${value.replace(/"/g, '""')}"`;
+  }
+  return value;
+}
+
+function buildMockActivityCsv(rows: ActionActivity[]): string {
+  const header = [
+    "Time (UTC)",
+    "Integration",
+    "Action",
+    "Investigation",
+    "Requested by",
+    "Status",
+    "Approver",
+    "Outcome",
+  ];
+  const lines = [header.map(csvCell).join(",")];
+  for (const row of rows) {
+    lines.push(
+      [
+        row.time,
+        row.integration,
+        row.action,
+        row.investigation_id,
+        row.requested_by,
+        ACTIVITY_STATUS_LABELS[row.status],
+        row.approver_id ?? "",
+        row.outcome ?? "",
+      ]
+        .map(csvCell)
+        .join(","),
+    );
+  }
+  return `${lines.join("\r\n")}\r\n`;
 }
 
 function buildAuditDetail(row: ActionActivity): ActivityAuditDetail {
   const identity = IDENTITIES.find((i) => i.id === selectedIdentityId) ?? IDENTITIES[0]!;
   const safeArgs = SAFE_AUDIT_ARGS[row.action] ?? {
-    service: row.connection,
+    service: row.integration,
     action: row.action,
     dry_run: false,
   };
   const trail = [
     {
-      timestamp: row.proposed_at,
+      timestamp: row.time,
       stage: "Proposed",
-      actor: "Cinipal Agent",
-      detail: `Proposed ${row.action} on ${row.connection} for ${row.investigation_id}.`,
+      actor: row.requested_by || "Cinipal Agent",
+      detail: `Proposed ${row.action} on ${row.integration} for ${row.investigation_id}.`,
     },
     {
-      timestamp: row.proposed_at,
+      timestamp: row.time,
       stage: "Policy check",
       actor: "M03 Write Gate",
       detail: "Matched org policy: Require approval. Arguments passed M06 redaction scrubber.",
     },
   ];
-  if (row.status === "approved" && row.decided_at) {
+  if (row.status === "executed") {
     trail.push({
-      timestamp: row.decided_at,
+      timestamp: row.time,
       stage: "Approved & executed",
-      actor: row.approved_by?.email ?? "Admin",
-      detail: `Approved and executed as ${identity.label}. Exit 200 OK.`,
+      actor: row.approver_id ?? "Admin",
+      detail: `Approved and executed as ${identity.label}. Outcome: ${row.outcome ?? "applied"}.`,
     });
-  } else if (row.status === "denied" && row.decided_at) {
+  } else if (row.status === "blocked") {
     trail.push({
-      timestamp: row.decided_at,
-      stage: "Denied",
+      timestamp: row.time,
+      stage: "Blocked",
       actor: "Policy Engine",
-      detail: `Blocked execution (${row.denial_reason ?? "denied_by_operator"}).`,
+      detail: `Blocked execution (${row.denial_reason ?? "policy_blocked"}).`,
     });
-  } else if (row.status === "failed" && row.decided_at) {
+  } else if (row.status === "dismissed") {
     trail.push({
-      timestamp: row.decided_at,
+      timestamp: row.time,
+      stage: "Dismissed",
+      actor: row.approver_id ?? "Admin",
+      detail: "Dismissed by operator.",
+    });
+  } else if (row.status === "failed") {
+    trail.push({
+      timestamp: row.time,
       stage: "Execution failed",
-      actor: row.approved_by?.email ?? identity.label,
+      actor: row.approver_id ?? identity.label,
       detail: "Target endpoint returned 503 Service Unavailable after 2 retries.",
     });
   } else if (row.status === "expired") {
     trail.push({
-      timestamp: row.proposed_at,
+      timestamp: row.time,
       stage: "Expired",
       actor: "Proposal TTL",
       detail: "Approval window (15m) elapsed with no operator decision.",
     });
+  } else if (row.status === "running") {
+    trail.push({
+      timestamp: row.time,
+      stage: "Running",
+      actor: row.approver_id ?? identity.label,
+      detail: "Approved and executing against target integration.",
+    });
   } else {
     trail.push({
-      timestamp: row.proposed_at,
-      stage: "Awaiting approval",
+      timestamp: row.time,
+      stage: "Needs approval",
       actor: "Pending operator",
-      detail: "Waiting for an authorized admin to approve or deny.",
+      detail: "Waiting for an authorized admin to approve or dismiss.",
     });
   }
 
@@ -259,15 +405,28 @@ export const handlers = [
     row.policy = policy;
     return row;
   }),
-  route("get", "/api/v1/actions/activity", ADMIN, ({ query }) =>
-    all(
-      db.activity
-        .filter((row) =>
-          (["action", "connection", "status"] as const).every((key) => !query.get(key) || row[key] === query.get(key)),
-        )
-        .map(publicActivityRow),
-    ),
-  ),
+  route("get", "/api/v1/actions/activity", ADMIN, ({ query }) => all(filterActivityRows(query))),
+  route("get", "/api/v1/activity", ADMIN, ({ query }) => all(filterActivityRows(query))),
+  route("get", "/api/v1/activity.csv", ADMIN, ({ query }) => {
+    const csv = buildMockActivityCsv(filterActivityRows(query));
+    return new HttpResponse(csv, {
+      status: 200,
+      headers: {
+        "Content-Type": "text/csv; charset=utf-8",
+        "Content-Disposition": 'attachment; filename="activity.csv"',
+      },
+    });
+  }),
+  route("get", "/api/v1/actions/activity.csv", ADMIN, ({ query }) => {
+    const csv = buildMockActivityCsv(filterActivityRows(query));
+    return new HttpResponse(csv, {
+      status: 200,
+      headers: {
+        "Content-Type": "text/csv; charset=utf-8",
+        "Content-Disposition": 'attachment; filename="activity.csv"',
+      },
+    });
+  }),
   route("get", "/api/v1/actions/activity/:id/audit", ADMIN, ({ params }) => {
     const row = db.activity.find((item) => item.id === params.id);
     if (!row) throw notFound("activity");
