@@ -1,5 +1,15 @@
-import type { Preferences, Retention, SlackLinkCodeResponse, Usage } from "../../api/settings";
+import type {
+  LimitStateItem,
+  LimitsResponse,
+  Preferences,
+  Retention,
+  SlackLinkCodeResponse,
+  Usage,
+  UsageActionRow,
+  UsageTotals,
+} from "../../api/settings";
 import type { ChannelManagementSettings, ConnectorGatewaySummary } from "../../pages/settings/opsApi";
+import { ACCOUNTS, ORG_ID } from "../accounts";
 import { db } from "../db";
 import { route } from "../http";
 
@@ -98,6 +108,192 @@ const CONNECTOR_GATEWAY: ConnectorGatewaySummary = {
   ],
 };
 
+const MOCK_LIMIT_STATES: LimitStateItem[] = [
+  {
+    org_id: ORG_ID,
+    scope_type: "org",
+    scope_id: ORG_ID,
+    trigger_class: "human",
+    window: "month",
+    value: 500,
+    label: "500",
+    used: 312,
+    window_start: "2026-12-01T00:00:00.000Z",
+    resets_at: "2027-01-01T00:00:00.000Z",
+    headroom: true,
+    state: "ok",
+    warning: null,
+  },
+  {
+    org_id: ORG_ID,
+    scope_type: "org",
+    scope_id: ORG_ID,
+    trigger_class: "auto",
+    window: "month",
+    value: 300,
+    label: "300",
+    used: 254,
+    window_start: "2026-12-01T00:00:00.000Z",
+    resets_at: "2027-01-01T00:00:00.000Z",
+    headroom: true,
+    state: "warning",
+    warning: "84.7% of monthly automated investigation limit used.",
+  },
+  {
+    org_id: ORG_ID,
+    scope_type: "org",
+    scope_id: ORG_ID,
+    trigger_class: "human",
+    window: "day",
+    value: 40,
+    label: "40",
+    used: 18,
+    window_start: "2026-12-25T00:00:00.000Z",
+    resets_at: "2026-12-26T00:00:00.000Z",
+    headroom: true,
+    state: "ok",
+    warning: null,
+  },
+  {
+    org_id: ORG_ID,
+    scope_type: "member",
+    scope_id: ACCOUNTS.member.id,
+    trigger_class: "human",
+    window: "day",
+    value: 15,
+    label: "15",
+    used: 6,
+    window_start: "2026-12-25T00:00:00.000Z",
+    resets_at: "2026-12-26T00:00:00.000Z",
+    headroom: true,
+    state: "ok",
+    warning: null,
+  },
+  {
+    org_id: ORG_ID,
+    scope_type: "worker",
+    scope_id: "worker-nightly-triage",
+    trigger_class: "worker",
+    window: "month",
+    value: null,
+    label: "Unlimited",
+    used: 42,
+    window_start: "2026-12-01T00:00:00.000Z",
+    resets_at: "2027-01-01T00:00:00.000Z",
+    headroom: true,
+    state: "unlimited",
+    warning: null,
+  },
+];
+
+function makeActionRow(
+  billable_action: UsageActionRow["billable_action"],
+  units: number,
+  input_tokens: number,
+  output_tokens: number,
+  cache_read_tokens: number,
+  cache_write_tokens: number,
+  num_turns: number,
+  cost_usd: number | null,
+): UsageActionRow {
+  const total_tokens = input_tokens + output_tokens + cache_read_tokens + cache_write_tokens;
+  const cost_available = cost_usd !== null;
+  return {
+    billable_action,
+    units,
+    input_tokens,
+    output_tokens,
+    cache_read_tokens,
+    cache_write_tokens,
+    total_tokens,
+    num_turns,
+    cost_usd,
+    cost_basis: cost_available ? "reported" : "subscription",
+    cost_available,
+    cost_display: cost_available ? `$${cost_usd.toFixed(4)}` : "unavailable",
+  };
+}
+
+function sumActions(rows: UsageActionRow[]): UsageTotals {
+  const units = rows.reduce((acc, r) => acc + r.units, 0);
+  const input_tokens = rows.reduce((acc, r) => acc + r.input_tokens, 0);
+  const output_tokens = rows.reduce((acc, r) => acc + r.output_tokens, 0);
+  const cache_read_tokens = rows.reduce((acc, r) => acc + r.cache_read_tokens, 0);
+  const cache_write_tokens = rows.reduce((acc, r) => acc + r.cache_write_tokens, 0);
+  const total_tokens = input_tokens + output_tokens + cache_read_tokens + cache_write_tokens;
+  const num_turns = rows.reduce((acc, r) => acc + r.num_turns, 0);
+  const allReported = rows.length > 0 && rows.every((r) => r.cost_available && r.cost_usd !== null);
+  const cost_usd = allReported ? Number(rows.reduce((acc, r) => acc + (r.cost_usd ?? 0), 0).toFixed(6)) : null;
+  return {
+    units,
+    input_tokens,
+    output_tokens,
+    cache_read_tokens,
+    cache_write_tokens,
+    total_tokens,
+    num_turns,
+    cost_usd,
+    cost_basis: allReported ? "reported" : "subscription",
+    cost_available: allReported,
+    cost_display: cost_usd !== null ? `$${cost_usd.toFixed(4)}` : "unavailable",
+  };
+}
+
+const ORG_USAGE_BY_ACTION: UsageActionRow[] = [
+  makeActionRow("chat", 148, 1_120_000, 310_000, 420_000, 65_000, 296, 18.42),
+  makeActionRow("task", 64, 640_000, 185_000, 210_000, 32_000, 128, 9.75),
+  makeActionRow("investigation", 218, 2_890_000, 640_000, 1_150_000, 190_000, 654, 48.6),
+  makeActionRow("incident", 94, 980_000, 240_000, 380_000, 58_000, 188, 15.3),
+  makeActionRow("triage", 42, 310_000, 82_000, 110_000, 18_000, 84, 4.95),
+];
+
+const MEMBER_USAGE_BY_ACTION: UsageActionRow[] = [
+  makeActionRow("chat", 34, 240_000, 68_000, 92_000, 14_000, 68, 4.12),
+  makeActionRow("task", 12, 110_000, 32_000, 38_000, 6_000, 24, 1.85),
+  makeActionRow("investigation", 48, 620_000, 140_000, 250_000, 42_000, 144, 10.75),
+  makeActionRow("incident", 18, 185_000, 44_000, 70_000, 11_000, 36, 2.9),
+  makeActionRow("triage", 9, 64_000, 17_000, 22_000, 4_000, 18, 1.05),
+];
+
+const MOCK_METERED_ROWS = [
+  { user: { id: ACCOUNTS.admin.id, email: ACCOUNTS.admin.email }, investigations: 142, chats: 64, tokens: 4_820_000, cost_usd: 46.2 },
+  { user: { id: ACCOUNTS.member.id, email: ACCOUNTS.member.email }, investigations: 87, chats: 34, tokens: 2_339_000, cost_usd: 20.67 },
+  { user: { id: ACCOUNTS.other.id, email: ACCOUNTS.other.email }, investigations: 125, chats: 50, tokens: 3_111_000, cost_usd: 30.15 },
+];
+
+function buildMockUsage(scope: "org" | "me", userId: string): Usage {
+  const by_action = scope === "org" ? ORG_USAGE_BY_ACTION : MEMBER_USAGE_BY_ACTION;
+  const totals = sumActions(by_action);
+  const limits =
+    scope === "org"
+      ? MOCK_LIMIT_STATES
+      : MOCK_LIMIT_STATES.filter((l) => l.scope_type === "member" && l.scope_id === userId);
+  const rows =
+    scope === "org"
+      ? MOCK_METERED_ROWS
+      : MOCK_METERED_ROWS.filter((r) => r.user.id === userId);
+  return {
+    org_id: ORG_ID,
+    source: "metered",
+    timezone: "UTC",
+    window: null,
+    totals,
+    by_action,
+    allowance: {
+      limit: 800,
+      label: "800",
+      used: 566,
+      remaining: 234,
+      used_pct: 70.8,
+      window: "month",
+      resets_at: "2027-01-01T00:00:00.000Z",
+    },
+    limits,
+    warnings: limits.map((l) => l.warning).filter((w): w is string => Boolean(w)),
+    rows,
+  };
+}
+
 export const handlers = [
   route("get", "/api/v1/me/preferences", {}, ({ me }) => {
     const stored = db.preferences[me.id] ?? loadPersistedPreferences(me.id);
@@ -113,12 +309,15 @@ export const handlers = [
     savePersistedPreferences(me.id, next);
     return next;
   }),
-  route("get", "/api/v1/usage/me", {}, ({ me }): Usage => ({
-    source: "not_metered",
-    rows: db.usage.filter((row) => row.user.id === me.id),
+  route("get", "/api/v1/usage/me", {}, ({ me }): Usage => buildMockUsage("me", me.id)),
+  route("get", "/api/v1/usage", { permission: "analytics.read" }, ({ me }): Usage => buildMockUsage("org", me.id)),
+  route("get", "/admin/usage", { permission: "analytics.read" }, ({ me }): Usage => buildMockUsage("org", me.id)),
+  route("get", "/admin/limits", { permission: "limits.manage" }, (): LimitsResponse => ({
+    org_id: ORG_ID,
+    timezone: "UTC",
+    items: MOCK_LIMIT_STATES,
+    warnings: MOCK_LIMIT_STATES.map((l) => l.warning).filter((w): w is string => Boolean(w)),
   })),
-  // The Admin rule: no separate permission name exists for usage in M04-02.
-  route("get", "/api/v1/usage", { permission: "events.read" }, (): Usage => ({ source: "not_metered", rows: db.usage })),
   route("get", "/api/v1/settings/retention", {}, () => RETENTION),
   route("get", "/api/v1/settings/channels", { permission: "connections.manage" }, () => channelSettings),
   route("put", "/api/v1/settings/channels", { permission: "connections.manage" }, async ({ body }) => {

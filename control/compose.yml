@@ -5,6 +5,14 @@ services:
       context: ..
       dockerfile: control/Dockerfile
     image: cinipal-web:latest
+    user: "1000:1000"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
     environment:
       CINIPAL_PUBLIC_URL: ${CINIPAL_PUBLIC_URL:-http://localhost:3100}
       CINIPAL_OIDC_ISSUER: ${CINIPAL_OIDC_ISSUER:-}

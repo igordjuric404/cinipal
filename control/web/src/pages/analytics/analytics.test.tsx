@@ -89,4 +89,39 @@ describe("Analytics Dashboard (/analytics)", () => {
       URL.revokeObjectURL = origRevoke;
     }
   });
+
+  it("restricts /analytics to Admins and blocks non-admin roles (REQ-VIS-001)", async () => {
+    renderApp("/analytics", "member");
+    expect(await screen.findByText(/do not have access/i)).toBeVisible();
+  });
+
+  it("renders M12-11 session and user tiles linking to /analytics/sessions and toggles period comparison", async () => {
+    const { router, user } = renderApp("/analytics?range=7d", "admin");
+    const metricsRegion = await screen.findByRole("region", { name: "Session and user metrics" });
+
+    const tileLinks = within(metricsRegion).getAllByRole("link");
+    expect(tileLinks).toHaveLength(4);
+    expect(tileLinks.map((link) => link.getAttribute("href"))).toEqual([
+      "/analytics/sessions?metric=sessions&window=7d",
+      "/analytics/sessions?metric=active_users&window=7d",
+      "/analytics/sessions?metric=sessions_per_user&window=7d",
+      "/analytics/sessions?metric=new_users&window=7d",
+    ]);
+
+    // Top users, channels, and investigators tables render with period-comparison toggle.
+    const topUsersTable = screen.getByRole("table", { name: "Top users" });
+    expect(within(topUsersTable).queryByRole("columnheader", { name: "Previous" })).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Compare previous period" }));
+    expect(within(topUsersTable).getByRole("columnheader", { name: "Previous" })).toBeVisible();
+    expect(within(topUsersTable).getByRole("columnheader", { name: "Delta" })).toBeVisible();
+    expect(screen.getByRole("table", { name: "Top channels" })).toBeVisible();
+    expect(screen.getByRole("table", { name: "Top investigators" })).toBeVisible();
+
+    // Clicking the Sessions tile navigates to the M12-10 sessions list route.
+    await user.click(tileLinks[0]!);
+    await waitFor(() => expect(router.state.location.pathname).toBe("/analytics/sessions"));
+    expect(await screen.findByRole("heading", { name: "Analytics sessions" })).toBeVisible();
+    expect(await screen.findByRole("table", { name: "Analytics sessions list" })).toBeVisible();
+  });
 });
