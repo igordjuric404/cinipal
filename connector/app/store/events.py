@@ -5,21 +5,38 @@ import uuid
 
 from psycopg.types.json import Jsonb
 
+from common.crypto import CryptoConfigError
+
 from . import action_history as store_action_history
 from . import audit as store_audit
 from .db import now_utc, str_uuid, to_iso
 
+PURPOSE_EVENT_DATA = "events.data"
 
-def _norm_event(row: dict) -> dict:
+
+def _resolve_crypto(store, crypto):
+    return crypto if crypto is not None else getattr(store, "crypto", None)
+
+
+def _norm_event(row: dict, *, crypto=None) -> dict:
+    ev_id = str(row["id"])
+    org_id = str(row["org_id"])
+    data_ct = row.get("data_ciphertext")
+    if data_ct is not None:
+        if crypto is None:
+            raise CryptoConfigError("encrypted events row requires an EnvelopeCrypto instance")
+        data = crypto.decrypt_json(org_id, PURPOSE_EVENT_DATA, ev_id, bytes(data_ct))
+    else:
+        data = copy.deepcopy(row["data"]) if row["data"] is not None else {}
     return {
-        "id": str(row["id"]),
-        "org_id": str(row["org_id"]),
+        "id": ev_id,
+        "org_id": org_id,
         "investigation_id": str_uuid(row["investigation_id"]),
         "incident_id": row["incident_id"],
         "step_run_id": str_uuid(row.get("step_run_id")),
         "ts": to_iso(row["ts"], timespec="milliseconds"),
         "type": row["type"],
-        "data": copy.deepcopy(row["data"]) if row["data"] is not None else {},
+        "data": data,
     }
 
 
@@ -36,11 +53,20 @@ def append_event(
     event_id: str | None = None,
     audit_row: dict | None = None,
     history_row: dict | None = None,
+    crypto=None,
 ) -> dict:
     """Append one event. `audit_row` and `history_row`, if given, are stored in the same transaction."""
     ev_id = event_id or str(uuid.uuid4())
     data_val = copy.deepcopy(data) if data is not None else {}
     ts_val = ts or now_utc()
+    enc = _resolve_crypto(store, crypto)
+    if enc is not None:
+        data_ct = enc.encrypt_json(org_id, PURPOSE_EVENT_DATA, ev_id, data_val)
+        stored_data: dict = {}
+    else:
+        data_ct = None
+        stored_data = data_val
+
     if store.is_memory:
         with store.db.lock:
             row = {
@@ -51,7 +77,8 @@ def append_event(
                 "step_run_id": step_run_id,
                 "ts": ts_val,
                 "type": type_,
-                "data": data_val,
+                "data": stored_data,
+                "data_ciphertext": data_ct,
                 "seq": store.db.next_event_seq(),
             }
             store.db.events.append(row)
@@ -59,22 +86,24 @@ def append_event(
                 store_audit.insert_in_memory(store.db, [audit_row])
             if history_row is not None:
                 store_action_history.insert_in_memory(store.db, history_row)
-            return _norm_event(row)
+            return _norm_event(row, crypto=enc)
 
     with store.connection() as conn:
         row = conn.execute(
             """
-            INSERT INTO events (id, org_id, investigation_id, incident_id, step_run_id, ts, type, data)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
-            RETURNING id, org_id, investigation_id, incident_id, step_run_id, ts, type, data
+            INSERT INTO events (
+                id, org_id, investigation_id, incident_id, step_run_id, ts, type, data, data_ciphertext
+            )
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+            RETURNING id, org_id, investigation_id, incident_id, step_run_id, ts, type, data, data_ciphertext
             """,
-            (ev_id, org_id, investigation_id, incident_id, step_run_id, ts_val, type_, Jsonb(data_val)),
+            (ev_id, org_id, investigation_id, incident_id, step_run_id, ts_val, type_, Jsonb(stored_data), data_ct),
         ).fetchone()
         if audit_row is not None:
             store_audit.insert_in_transaction(conn, [audit_row])
         if history_row is not None:
             store_action_history.insert_in_transaction(conn, history_row)
-    return _norm_event(row)
+    return _norm_event(row, crypto=enc)
 
 
 def list_events(
@@ -84,11 +113,13 @@ def list_events(
     incident_id: str | None = None,
     investigation_id: str | None = None,
     event_type: str | None = None,
+    crypto=None,
 ) -> list[dict]:
+    enc = _resolve_crypto(store, crypto)
     if store.is_memory:
         with store.db.lock:
             rows = [
-                _norm_event(r)
+                _norm_event(r, crypto=enc)
                 for r in store.db.events
                 if r["org_id"] == org_id
                 and (incident_id is None or r["incident_id"] == incident_id)
@@ -109,9 +140,9 @@ def list_events(
         clauses.append("type = %s")
         params.append(event_type)
     sql = (
-        "SELECT id, org_id, investigation_id, incident_id, step_run_id, ts, type, data "
+        "SELECT id, org_id, investigation_id, incident_id, step_run_id, ts, type, data, data_ciphertext "
         f"FROM events WHERE {' AND '.join(clauses)} ORDER BY seq ASC"
     )
     with store.connection() as conn:
         rows = conn.execute(sql, params).fetchall()
-    return [_norm_event(r) for r in rows]
+    return [_norm_event(r, crypto=enc) for r in rows]
