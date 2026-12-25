@@ -270,6 +270,39 @@ def root_cause_message(result: dict, seen: dict | None = None) -> tuple[str, lis
     head.append(f"*Dashboard*: <{GRAFANA_PUBLIC_URL}{DASHBOARD_PATH}|Acme dashboard in Grafana>")
     blocks = [_section("cinipal_root_cause", "\n".join(head))]
 
+    raw_chain = [c for c in (result.get("causal_chain") or []) if isinstance(c, dict)]
+    if raw_chain:
+        nodes: list[str] = []
+        for idx, link in enumerate(raw_chain):
+            fc = str(link.get("from_component") or "?").strip()
+            tc = str(link.get("to_component") or "?").strip()
+            if idx == 0 or (nodes and nodes[-1] != fc):
+                nodes.append(fc)
+            nodes.append(tc)
+        chain_lines = [f"*Causal chain*: `{' -> '.join(esc(n) for n in nodes)}`"]
+        for link in raw_chain:
+            fc = esc(link.get("from_component") or "?")
+            tc = esc(link.get("to_component") or "?")
+            mech = esc(_first_sentence(link.get("mechanism") or ""))
+            refs = [
+                esc(str(r).strip())
+                for r in (link.get("evidence_refs") or [])
+                if isinstance(r, str) and r.strip()
+            ]
+            if refs:
+                refs_text = ", ".join(f"`{r}`" for r in refs)
+                chain_lines.append(f"• `{fc}` -> `{tc}`: {mech} (evidence: {refs_text})")
+            else:
+                chain_lines.append(f"• `{fc}` -> `{tc}`: {mech}")
+    else:
+        chain_lines = ["*Causal chain*: no chain"]
+    from .causal import fix_target_mismatch_reason
+
+    mismatch = fix_target_mismatch_reason(result)
+    if mismatch:
+        chain_lines.append(f":warning: *Fix target mismatch*: {esc(mismatch)}")
+    blocks += [DIVIDER, _section("cinipal_root_cause_chain", "\n".join(chain_lines))]
+
     ev_lines = ["*Evidence*"]
     for ev in result.get("evidence", []):
         if ev.get("kind") == "log":
@@ -298,7 +331,13 @@ def root_cause_message(result: dict, seen: dict | None = None) -> tuple[str, lis
     return f"Root cause: {esc(rc.get('summary', 'n/a'))}", blocks
 
 
-def fix_proposal_message(fix: dict, proposal_id: str, decision: str | None = None) -> tuple[str, list]:
+def fix_proposal_message(
+    fix: dict,
+    proposal_id: str,
+    decision: str | None = None,
+    *,
+    target_warning: str | None = None,
+) -> tuple[str, list]:
     """The fix proposal. `decision` is None (show buttons), or a line like
     'Approved by <@U123>' that replaces the buttons. A proposal that is not runnable
     (see fix_plan) has no buttons and says that a person must decide."""
@@ -310,6 +349,8 @@ def fix_proposal_message(fix: dict, proposal_id: str, decision: str | None = Non
     if plan["params"]:
         lines.append(f"*Parameter*: {_param_text(plan)}")
     lines += [f"*Target*: `{target}`", f"*Why*: {_esc(fix.get('reason', ''))}"]
+    if target_warning:
+        lines.append(f":warning: *Target mismatch*: {_esc(target_warning)}")
     if not plan["runnable"]:
         lines.append(f"_{_esc(plan['why_not'])} This needs a person: I will not run anything. "
                      f"A person must decide what to do._")
