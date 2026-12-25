@@ -99,3 +99,48 @@ Production deployments terminate TLS at the edge with **Caddy** (`deploy/edge/co
 - **Outbound HTTP:** `gateway/http.py` enforces `ssl.TLSVersion.TLSv1_2` minimum on outbound TLS connections and refuses plain `http://` to any destination outside localhost.
 - **Dev-only profile:** the root `docker-compose.yml` binds plain HTTP on `127.0.0.1` loopback for local development only.
 - **Live check:** run `python3 scripts/tls_check.py --host <edge-host> --port 443` to verify with `openssl s_client` that TLS 1.0 and TLS 1.1 fail and TLS 1.2 succeeds.
+
+## Encryption at rest (AES-256)
+
+Every stored byte is encrypted at rest with AES-256 across two layers:
+
+### 1. Host disk encryption (Docker data root & Postgres volume)
+
+All Docker named volumes (`cinipal-pg`, `connector-data`, `cinipal-kb`, `standin-data`, and per-incident `cinipal-agent-state-*`) live under the Docker data root (`/var/lib/docker`). Production hosts must place the Docker data root on an AES-256 encrypted volume using either **LUKS2** on Linux VMs or **cloud KMS volume encryption**.
+
+**Option A — LUKS2 on a dedicated Linux VM disk (e.g. `/dev/sdb`):**
+
+```bash
+# 1. Stop Docker and format the dedicated disk with LUKS2 (AES-256-XTS: 512-bit XTS key).
+sudo systemctl stop docker docker.socket
+sudo cryptsetup luksFormat --type luks2 --cipher aes-xts-plain64 --key-size 512 /dev/sdb
+sudo cryptsetup open /dev/sdb cinipal-docker
+
+# 2. Create ext4 and move the Docker data root onto the encrypted volume.
+sudo mkfs.ext4 -L cinipal-docker /dev/mapper/cinipal-docker
+sudo mkdir -p /var/lib/docker
+sudo mount /dev/mapper/cinipal-docker /var/lib/docker
+
+# 3. Persist across reboots (/etc/crypttab + /etc/fstab), then start Docker.
+UUID="$(sudo blkid -s UUID -o value /dev/sdb)"
+echo "cinipal-docker UUID=${UUID} none luks,discard" | sudo tee -a /etc/crypttab
+echo "/dev/mapper/cinipal-docker /var/lib/docker ext4 defaults,noatime 0 2" | sudo tee -a /etc/fstab
+sudo systemctl start docker
+```
+
+**Option B — Cloud KMS volume encryption:**
+- **AWS:** attach an EBS volume encrypted with a KMS CMK (AES-256) and mount it at `/var/lib/docker`.
+- **GCP:** attach a Persistent Disk encrypted with Cloud KMS (CMEK) and mount it at `/var/lib/docker`.
+- **Azure:** enable Disk Encryption at Host / CMK on the data disk mounted at `/var/lib/docker`.
+
+**Live check:** run `python3 scripts/encryption_check.py` on the host. It reads `docker info` (`DockerRootDir`) and the mount source (`findmnt` + `lsblk` / `dmsetup` / `cryptsetup`) to confirm that the Docker data root sits on a `dm-crypt`/LUKS device. On cloud KMS-encrypted volumes where encryption is transparent to the guest OS, pass `--cloud-kms-verified` (or set `CINIPAL_HOST_DISK_KMS=1`).
+
+### 2. Application-level envelope encryption (D19 / D25)
+
+Postgres stores sensitive columns encrypted with AES-256-GCM through the shared `common/crypto.py` module and the `org_keys` table:
+- **Key hierarchy:** one versioned 256-bit DEK per org in `org_keys.wrapped_dek`, wrapped with RFC 3394 AES-256 key wrap by the KEK.
+- **KEK source:** `CINIPAL_KMS_KEY_ID` selects the KMS adapter; otherwise `CINIPAL_KEK_FILE` loads (or creates with mode `0600`) a 32-byte key file outside the repository. Mount the KEK only into the control-plane service (`control/compose.yml`); `cinipal-agent` containers never mount the KEK path or any volume holding it.
+- **Per-record protection:** fresh 96-bit random nonce per encryption and canonical `(org_id, purpose, record_id)` Additional Authenticated Data (AAD).
+- **O(1) key rotation:** rotating the KEK re-wraps `org_keys.wrapped_dek` in place without re-encrypting stored ciphertext rows; rotating an org DEK activates a new version while keeping previous DEKs readable.
+- **Covered columns:** `secrets.ciphertext` (integration credentials) plus customer/tool text columns (`evidence.query_text_ciphertext`, `evidence.result_ciphertext`, `ledger_entries.payload_ciphertext`, `events.data_ciphertext`).
+- **Legacy volume files:** `runbook-drafts.json`, `judge-state.json`, and `standin-data` (`incidents.json`, `counter.json`) remain covered by host-disk encryption until fully retired into Postgres (`events.jsonl` is imported into Postgres with redaction by M01-06).
