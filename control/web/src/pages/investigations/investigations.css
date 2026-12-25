@@ -233,7 +233,9 @@
 
 .inv-run-nav {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
+  gap: 16px;
 }
 
 .inv-back-link {
@@ -700,6 +702,157 @@
 
 @media (max-width: 960px) {
   .inv-run-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* ----------------------------------------------------------- Composer (M04-12) */
+
+.inv-composer {
+  margin-bottom: 18px;
+}
+
+.inv-composer-form,
+.inv-composer-confirm {
+  display: grid;
+  gap: 14px;
+}
+
+.inv-textarea {
+  width: 100%;
+  min-height: 76px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.inv-textarea:focus {
+  border-color: var(--accent);
+  outline: none;
+}
+
+.inv-textarea:disabled {
+  background: var(--bg-side);
+  opacity: 0.7;
+}
+
+.inv-composer-prompt {
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg-side);
+  font-size: 14px;
+  white-space: pre-wrap;
+}
+
+.inv-composer-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.inv-composer-window-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.inv-field {
+  display: grid;
+  gap: 6px;
+}
+
+.inv-field label,
+.inv-field-label {
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+
+.inv-mono-input {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 13px;
+}
+
+.inv-window-section {
+  display: grid;
+  gap: 10px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.inv-badge.window-explicit {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.inv-badge.window-inferred {
+  color: var(--text-muted);
+}
+
+.inv-chip-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.inv-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--bg-side);
+  font-size: 13px;
+}
+
+.inv-chip code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+}
+
+.inv-chip-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.inv-chip-remove:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.inv-composer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+@media (max-width: 720px) {
+  .inv-composer-grid,
+  .inv-composer-window-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 }

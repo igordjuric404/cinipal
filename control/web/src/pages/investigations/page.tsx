@@ -14,6 +14,7 @@ import type { PageModule } from "../../app/pages";
 import { can, useMe } from "../../auth/session";
 import { PageHeader } from "../../ui/PageHeader";
 import { EmptyState, ErrorNotice, Loading } from "../../ui/states";
+import { Composer } from "./Composer";
 import { InvestigationRunPage } from "./InvestigationRunPage";
 import "./investigations.css";
 
@@ -305,7 +306,14 @@ function InvestigationsPage() {
 
   return (
     <>
-      <PageHeader title="Investigations" />
+      <PageHeader
+        title="Investigations"
+        actions={
+          <Link to="/chat" className="button">
+            Open chat
+          </Link>
+        }
+      />
       <div className="inv-toolbar">
         <div className="inv-tabs" role="tablist" aria-label="Investigations sections">
           <button
@@ -346,6 +354,7 @@ function InvestigationsPage() {
 
       {tab === "investigations" ? (
         <section id="panel-investigations" role="tabpanel" aria-labelledby="tab-investigations">
+          <Composer canRun={canRun} />
           <InvestigationsTab scope={scope} />
         </section>
       ) : (

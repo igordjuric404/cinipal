@@ -95,7 +95,7 @@ export function InvestigationRunPage() {
   const client = useQueryClient();
   const navigate = useNavigate();
   const location = useLocation();
-  const navState = location.state as { reinvestedFrom?: string } | null;
+  const navState = location.state as { reinvestedFrom?: string; fromChatId?: string } | null;
 
   const [menuOpen, setMenuOpen] = useState(false);
   const [highlightedEvidenceId, setHighlightedEvidenceId] = useState<string | null>(null);
@@ -246,6 +246,11 @@ export function InvestigationRunPage() {
         <Link to="/investigations" className="inv-back-link">
           ← Investigations
         </Link>
+        {navState?.fromChatId && (
+          <Link to={`/chat/${navState.fromChatId}`} className="inv-back-link">
+            ← Back to chat
+          </Link>
+        )}
       </div>
 
       {navState?.reinvestedFrom && (

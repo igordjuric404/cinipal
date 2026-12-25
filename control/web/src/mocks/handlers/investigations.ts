@@ -60,21 +60,64 @@ export function startMockInvestigation(
   return toListItem(row);
 }
 
+const ISO_TIMESTAMP_RE = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})/g;
+
 /** A stand-in for the real parser: enough to build the confirm step on. */
 function extract(text: string): Extraction {
   const lower = text.toLowerCase();
-  const minutes = /last (\d+) min/.exec(lower);
-  const end = Date.now();
-  const start = end - Number(minutes?.[1] ?? 60) * 60_000;
+  const isoMatches = [...text.matchAll(ISO_TIMESTAMP_RE)].map((match) => match[0]);
+  const minutes = /last\s+(\d+)\s*(?:min(?:ute)?s?|m\b)/.exec(lower);
+  const hours = /last\s+(\d+)\s*(?:hour|hr)s?\b/.exec(lower);
+
+  const now = Date.now();
+  let startIso = new Date(now - 60 * 60_000).toISOString();
+  let endIso = new Date(now).toISOString();
+  let source: Extraction["window"]["source"] = "inferred";
+
+  if (isoMatches.length >= 2) {
+    const first = Date.parse(isoMatches[0]!);
+    const second = Date.parse(isoMatches[1]!);
+    if (!Number.isNaN(first) && !Number.isNaN(second)) {
+      startIso = new Date(first).toISOString();
+      endIso = new Date(second).toISOString();
+      source = "explicit";
+    }
+  } else if (minutes) {
+    startIso = new Date(now - Number(minutes[1]) * 60_000).toISOString();
+    source = "explicit";
+  } else if (hours) {
+    startIso = new Date(now - Number(hours[1]) * 3_600_000).toISOString();
+    source = "explicit";
+  }
+
+  const service =
+    ["orders-sync", "payment-webhook"].find((name) => lower.includes(name)) ??
+    /\bservice\s*[:=]\s*([a-z0-9][a-z0-9_-]*)/i.exec(text)?.[1] ??
+    null;
+
+  const environment =
+    /\b(production|staging)\b/.exec(lower)?.[1] ??
+    /\benv(?:ironment)?\s*[:=]\s*([a-z0-9_-]+)/i.exec(text)?.[1]?.toLowerCase() ??
+    null;
+
+  const alertName =
+    db.alerts.find((alert) => lower.includes(alert.name.toLowerCase()))?.name ??
+    /\balert(?:name)?\s*[:=]\s*([A-Za-z0-9_-]+)/i.exec(text)?.[1] ??
+    null;
+
+  const quotedErrors = [...text.matchAll(/"([^"]+)"/g)].map((match) => match[1]!);
+  const errorLine =
+    quotedErrors.length === 0 ? /\berror\s*:\s*([^\n]+)/i.exec(text)?.[1]?.trim() : undefined;
+
   return {
-    service: ["orders-sync", "payment-webhook"].find((name) => lower.includes(name)) ?? null,
-    environment: /\b(production|staging)\b/.exec(lower)?.[1] ?? null,
-    alert_name: db.alerts.find((alert) => lower.includes(alert.name.toLowerCase()))?.name ?? null,
-    error_strings: [...text.matchAll(/"([^"]+)"/g)].map((match) => match[1]!),
+    service,
+    environment,
+    alert_name: alertName,
+    error_strings: errorLine ? [errorLine] : quotedErrors,
     window: {
-      start: new Date(start).toISOString(),
-      end: new Date(end).toISOString(),
-      source: minutes ? "explicit" : "inferred",
+      start: startIso,
+      end: endIso,
+      source,
     },
   };
 }
@@ -91,7 +134,16 @@ export const handlers = [
   route("post", BASE, { ...RUN, status: 201 }, async ({ me, body }) => {
     const input = await body<StartInvestigation>();
     const window = input.extraction?.window;
-    if (window && window.end < window.start) throw invalid("The time window ends before it starts.", 422);
+    if (window) {
+      const startMs = Date.parse(window.start);
+      const endMs = Date.parse(window.end);
+      if (Number.isNaN(startMs) || Number.isNaN(endMs)) {
+        throw invalid("Enter valid ISO timestamps for the time window.", 422);
+      }
+      if (endMs < startMs) {
+        throw invalid("The time window ends before it starts.", 422);
+      }
+    }
     if (input.alert_id) {
       const alert = find(db.alerts, input.alert_id, "alert");
       const started = startMockInvestigation(me, alert.name, "manual", { service: alert.service, alert_id: alert.id });
