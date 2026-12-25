@@ -116,6 +116,8 @@ def is_public_api_path(path: str) -> bool:
         or path.startswith("/api/")
         or path == "/admin"
         or path.startswith("/admin/")
+        or path == "/connections"
+        or path.startswith("/connections/")
         or path == "/settings/usage"
         or path == "/mcp"
         or path.startswith("/mcp/")
@@ -128,6 +130,8 @@ def is_rest_api_path(path: str) -> bool:
         or path.startswith("/api/")
         or path == "/admin"
         or path.startswith("/admin/")
+        or path == "/connections"
+        or path.startswith("/connections/")
         or path == "/settings/usage"
     )
 

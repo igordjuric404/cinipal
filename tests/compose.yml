@@ -19,6 +19,7 @@ services:
       - ../tests:/repo/tests:ro
       - ../analytics:/repo/analytics:ro
       - ../api:/repo/api:ro
+      - ../common:/repo/common:ro
       - ../connector:/repo/connector:ro
       - ../control:/repo/control:ro
       - ../db:/repo/db:ro
@@ -31,6 +32,7 @@ services:
       - ../e2e:/repo/e2e:ro
       - ../deploy:/repo/deploy:ro
       - ../scripts:/repo/scripts:ro
+      - ../secrets_store:/repo/secrets_store:ro
       - ../docs/plan:/repo/docs/plan:ro
       - ../docs/deploy.md:/repo/docs/deploy.md:ro
       - ../.claude:/repo/.claude:ro
