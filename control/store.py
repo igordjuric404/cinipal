@@ -142,6 +142,12 @@ class InvestigationRecord:
     created_at: datetime | None = None
     updated_at: datetime | None = None
     closed_at: datetime | None = None
+    origin: str = "slack"
+    starter_id: str | None = None
+    name: str = ""
+    started_at: datetime | None = None
+    trigger_class: str = "auto"
+    trigger_source: str = "alert"
 
 
 class AuthStore(Protocol):
@@ -671,7 +677,9 @@ class MemoryAuthStore:
         now = datetime.now(timezone.utc)
         created = row.created_at or now
         updated = row.updated_at or created
-        stored = replace(row, created_at=created, updated_at=updated)
+        started = row.started_at or created
+        origin = row.origin or "slack"
+        stored = replace(row, created_at=created, updated_at=updated, started_at=started, origin=origin)
         with self.lock:
             self.investigations[stored.id] = stored
         return stored
@@ -711,7 +719,8 @@ API_KEY_COLUMNS = ("id", "org_id", "kind", "owner_user_id", "prefix", "key_hash"
 API_SESSION_COLUMNS = ("id", "org_id", "investigation_id", "api_version", "status",
                        "created_by_user_id", "created_at", "updated_at")
 INVESTIGATION_COLUMNS = ("id", "org_id", "owner_id", "status", "slack_channel_id",
-                         "thread_ts", "alert_record_id", "created_at", "updated_at", "closed_at")
+                         "thread_ts", "alert_record_id", "created_at", "updated_at", "closed_at",
+                         "origin", "starter_id", "name", "started_at", "trigger_class", "trigger_source")
 USER_COLUMNS = "id, org_id, email, oidc_issuer, oidc_subject, status, role, password_hash, last_sign_in_at"
 ORG_COLUMNS = (
     "id, org_id, name, local_sign_in_enabled, oidc_enabled, slack_allowed_email_domains, "
@@ -805,9 +814,14 @@ def _api_session(row: dict) -> ApiSession:
 
 
 def _investigation(row: dict) -> InvestigationRecord:
-    values = {name: row[name] for name in INVESTIGATION_COLUMNS}
+    values = {name: row.get(name) for name in INVESTIGATION_COLUMNS}
     for name in ("id", "org_id"):
         values[name] = str(values[name])
+    values["origin"] = values.get("origin") or "slack"
+    values["name"] = values.get("name") or ""
+    values["started_at"] = values.get("started_at") or values.get("created_at")
+    values["trigger_class"] = values.get("trigger_class") or "auto"
+    values["trigger_source"] = values.get("trigger_source") or "alert"
     return InvestigationRecord(**values)
 
 
@@ -1290,14 +1304,17 @@ class PostgresAuthStore:
         now = datetime.now(timezone.utc)
         created = row.created_at or now
         updated = row.updated_at or created
+        started = row.started_at or created
+        origin = row.origin or "slack"
         cols = ", ".join(INVESTIGATION_COLUMNS)
         with self.db.connection() as conn:
             inserted = conn.execute(
                 f"INSERT INTO investigations ({cols})"
-                " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
+                " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
                 f" RETURNING {cols}",
                 (row.id, row.org_id, row.owner_id, row.status, row.slack_channel_id,
-                 row.thread_ts, row.alert_record_id, created, updated, row.closed_at),
+                 row.thread_ts, row.alert_record_id, created, updated, row.closed_at,
+                 origin, row.starter_id, row.name, started, row.trigger_class, row.trigger_source),
             ).fetchone()
         return _investigation(inserted)
 

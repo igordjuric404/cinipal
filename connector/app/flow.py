@@ -19,7 +19,7 @@ from typing import Callable
 
 from slack_sdk import WebClient
 
-from . import caps, kb, metering
+from . import caps, kb, limits, metering
 from . import messages as M
 from .actor import ActorResult
 from .agent import TIMEOUT, container_name, run_turn
@@ -29,6 +29,7 @@ from .store import DEFAULT_ORG_ID, InvalidSessionTransitionError
 from .store import events as store_events
 from .store import investigations as store_investigations
 from .store import ledger as store_ledger
+from .store import limits as store_limits
 from .store import proposals as store_proposals
 from .store import sessions as store_sessions
 
@@ -59,12 +60,14 @@ class Flow:
         store=None,
         org_id: str = DEFAULT_ORG_ID,
         actor_client=None,
+        limit_store=None,
     ):
         self.client = client
         self.bot_user_id = bot_user_id
         self.bot_id = bot_id
         self.events = events
         self.store = store if store is not None else events.store
+        self.limit_store = limit_store if limit_store is not None else self.store
         self.org_id = org_id
         self.actor_client = actor_client
         self.lock = threading.Lock()
@@ -118,6 +121,8 @@ class Flow:
         trigger_source: str = "alert",
         starter_id: str | None = None,
         parent_investigation_id: str | None = None,
+        origin: str = "slack",
+        name: str = "",
     ) -> str:
         key = (cid, thread_ts)
         with self.lock:
@@ -134,6 +139,8 @@ class Flow:
             trigger_source=trigger_source,
             starter_id=starter_id,
             parent_investigation_id=parent_investigation_id,
+            origin=origin,
+            name=name,
         )
         with self.lock:
             self.investigations[key] = inv["id"]
@@ -185,7 +192,7 @@ class Flow:
             cid, data = ev.get("incident_id") or "", ev.get("data") or {}
             if ev.get("type") == "agent_started" and data.get("session_id") and cid not in self.sessions:
                 self.sessions[cid] = data["session_id"]
-            elif ev.get("type") in ("ask_received", "ask_outside") and data.get("ts"):
+            elif ev.get("type") in ("ask_received", "ask_outside", "investigation_refused") and data.get("ts"):
                 self.asked.add((cid, data["ts"]))
 
         print(
@@ -433,8 +440,8 @@ class Flow:
 
     def run_incident(self, cid: str, name: str) -> None:
         judge_user = self.get_judge_starter(cid) if self.get_judge_starter else None
+        actor = None
         if judge_user:
-            actor = None
             if self.actor_client is not None:
                 _, actor, _ = self.resolve_slack_actor(judge_user)
                 if actor is not None and (actor.is_bot or not actor.mapped):
@@ -444,10 +451,12 @@ class Flow:
             starter_id = metering.resolve_starter_id(
                 trigger_class, actor, fallback_starter_id=judge_user
             )
+            principal = actor if actor is not None else starter_id
         else:
             trigger_source = "alert"
             trigger_class = metering.classify_trigger(trigger_source, None)
             starter_id = None
+            principal = None
 
         cap_surface = "incident" if trigger_class == "human" else trigger_source
         cap_decision = caps.check_cap(
@@ -457,7 +466,7 @@ class Flow:
             surface=cap_surface,
             starter_id=starter_id,
         )
-        if not cap_decision.allowed:
+        if not cap_decision.allowed and cap_decision.reason == "cap_monthly":
             resets_iso = (
                 cap_decision.resets_at.astimezone(timezone.utc).isoformat(timespec="seconds")
                 if cap_decision.resets_at is not None
@@ -490,19 +499,91 @@ class Flow:
             trigger_class=trigger_class,
             trigger_source=trigger_source,
             starter_id=starter_id,
+            origin="slack",
+            name=name,
         )
-        try:
-            metering.record_investigation_unit(
-                self.store,
-                self.org_id,
-                inv_id,
-                trigger_class=trigger_class,
-                trigger_source=trigger_source,
-                starter_id=starter_id,
-                cap_notifier=self.cap_notifier,
+        decision = limits.check_before_start(
+            self.limit_store,
+            self.org_id,
+            trigger_class,
+            principal,
+            investigation_id=inv_id,
+            trigger_source=trigger_source,
+            starter_id=starter_id,
+        )
+        if decision.refused:
+            self.events.add(
+                cid,
+                "investigation_refused",
+                {
+                    "reason": decision.reason,
+                    "scope": decision.scope,
+                    "scope_id": decision.scope_id,
+                    "window": decision.window,
+                    "resets_at": decision.to_dict()["resets_at"],
+                    "limit_value": decision.limit_value,
+                    "used": decision.used,
+                    "state": decision.state,
+                    "trigger_class": trigger_class,
+                    "trigger_source": trigger_source,
+                    "starter_id": starter_id,
+                },
+                investigation_id=inv_id,
             )
-        except metering.DuplicateInvestigationUnitError:
-            pass
+            refusal_text = limits.format_refusal_text(decision)
+            try:
+                self.join(cid)
+            except Exception as e:
+                print(f"join before refusal notice failed: {M.redact(e)}", flush=True)
+            if trigger_class == "human" and judge_user:
+                self.ephemeral(cid, judge_user, refusal_text)
+            else:
+                try:
+                    self.post(cid, M.limit_refused_message(refusal_text))
+                except Exception as e:
+                    print(f"could not post refusal message: {M.redact(e)}", flush=True)
+            return
+        if decision.is_unavailable:
+            try:
+                self.events.add(
+                    cid,
+                    "limit_check_unavailable",
+                    {
+                        "trigger_class": trigger_class,
+                        "trigger_source": trigger_source,
+                        "starter_id": starter_id,
+                        "error": decision.error,
+                    },
+                    investigation_id=inv_id,
+                )
+            except Exception as e:
+                print(f"could not log limit_check_unavailable: {M.redact(e)}", flush=True)
+        if not decision.reserved or self.limit_store is not self.store:
+            try:
+                metering.record_investigation_unit(
+                    self.store,
+                    self.org_id,
+                    inv_id,
+                    trigger_class=trigger_class,
+                    trigger_source=trigger_source,
+                    starter_id=starter_id,
+                    cap_notifier=self.cap_notifier,
+                )
+            except metering.DuplicateInvestigationUnitError:
+                pass
+            except Exception as e:
+                if not decision.is_unavailable:
+                    raise
+                print(f"metering unit skipped during fail-open: {M.redact(e)}", flush=True)
+        else:
+            try:
+                self.cap_notifier.check_and_notify(
+                    self.org_id,
+                    trigger_class=trigger_class,
+                    scopes=store_limits.scopes_for_unit(self.org_id, trigger_class, starter_id=starter_id),
+                )
+            except Exception as e:
+                print(f"cap notification check failed: {M.redact(e)}", flush=True)
         volume_name = f"cinipal-agent-state-{cid}"
         store_investigations.assign_sandbox(self.store, self.org_id, inv_id, volume_name)
         store_ledger.append_ledger_entry(
@@ -623,6 +704,7 @@ class Flow:
             start_data = {
                 "session_id": session_id, "container": container,
                 "host": socket.gethostname(), "auth": auth, "api_key_source": key_source,
+                "origin": "slack",
             }
             if investigation_id:
                 inv_row = store_investigations.get_investigation(self.store, self.org_id, investigation_id)
@@ -630,6 +712,7 @@ class Flow:
                     start_data["trigger_class"] = inv_row["trigger_class"]
                     start_data["trigger_source"] = inv_row["trigger_source"]
                     start_data["starter_id"] = inv_row["starter_id"]
+                    start_data["origin"] = inv_row.get("origin") or "slack"
             self.events.add(cid, "agent_started", start_data, investigation_id=investigation_id)
 
         def on_line(obj: dict, container: str) -> None:
@@ -981,7 +1064,8 @@ class Flow:
 
         # Follow-up detection (M12-04): if an investigation already exists in this channel
         # or on this thread, link to it as parent, write no new usage unit, and land
-        # all follow-up turn tokens on the parent investigation.
+        # all follow-up turn tokens on the parent investigation. Follow-ups skip the
+        # pre-start limit check (M12-06 / M12-07).
         parent_inv_id = channel_inv_id
         if parent_inv_id is None:
             root_row = store_investigations.get_by_slack_thread(self.store, self.org_id, cid, "")
@@ -999,7 +1083,7 @@ class Flow:
                 "investigation",
                 starter_id=starter_id,
             )
-            if not cap_decision.allowed:
+            if not cap_decision.allowed and cap_decision.reason == "cap_monthly":
                 resets_iso = (
                     cap_decision.resets_at.astimezone(timezone.utc).isoformat(timespec="seconds")
                     if cap_decision.resets_at is not None
@@ -1008,6 +1092,10 @@ class Flow:
                 with self.lock:
                     self.asked.add((cid, ts))
                 self.events.add(cid, "investigation_refused", {
+                    "ts": ts,
+                    "thread_ts": thread_ts,
+                    "user": user,
+                    "source": source,
                     "reason": cap_decision.reason,
                     "scope_type": cap_decision.scope_type,
                     "scope_id": cap_decision.scope_id,
@@ -1027,16 +1115,101 @@ class Flow:
                         )[0],
                     )
                 return
-
-        try:
-            reply_ts = self.reply(cid, thread_ts, M.ask_looking_message())
-        except Exception as e:
-            self.events.add(cid, "ask_failed", {"ts": ts, "error": f"could not post Looking...: {M.redact(e)}"[:500]})
-            return
-        with self.lock:
-            self.asked.add((cid, ts))
-
-        if parent_inv_id is not None:
+            thread_inv_id = self.ensure_investigation(
+                cid,
+                thread_ts,
+                owner_id=requester_id or user,
+                trigger_class=trigger_class,
+                trigger_source=trigger_source,
+                starter_id=starter_id,
+                parent_investigation_id=None,
+            )
+            decision = limits.check_before_start(
+                self.limit_store,
+                self.org_id,
+                trigger_class,
+                actor if actor is not None else starter_id,
+                investigation_id=thread_inv_id,
+                trigger_source=trigger_source,
+                starter_id=starter_id,
+                parent_investigation_id=None,
+            )
+            if decision.refused:
+                if user:
+                    self.ephemeral(cid, user, limits.format_refusal_text(decision))
+                with self.lock:
+                    self.asked.add((cid, ts))
+                self.events.add(
+                    cid,
+                    "investigation_refused",
+                    {
+                        "ts": ts,
+                        "thread_ts": thread_ts,
+                        "user": user,
+                        "source": source,
+                        "reason": decision.reason,
+                        "scope": decision.scope,
+                        "scope_id": decision.scope_id,
+                        "window": decision.window,
+                        "resets_at": decision.to_dict()["resets_at"],
+                        "limit_value": decision.limit_value,
+                        "used": decision.used,
+                        "state": decision.state,
+                        "trigger_class": trigger_class,
+                        "trigger_source": trigger_source,
+                        "starter_id": starter_id,
+                    },
+                    investigation_id=thread_inv_id,
+                )
+                return
+            if decision.is_unavailable:
+                try:
+                    self.events.add(
+                        cid,
+                        "limit_check_unavailable",
+                        {
+                            "ts": ts,
+                            "thread_ts": thread_ts,
+                            "user": user,
+                            "source": source,
+                            "trigger_class": trigger_class,
+                            "trigger_source": trigger_source,
+                            "starter_id": starter_id,
+                            "error": decision.error,
+                        },
+                        investigation_id=thread_inv_id,
+                    )
+                except Exception as e:
+                    print(f"could not log limit_check_unavailable: {M.redact(e)}", flush=True)
+            if not decision.reserved or self.limit_store is not self.store:
+                try:
+                    metering.record_investigation_unit(
+                        self.store,
+                        self.org_id,
+                        thread_inv_id,
+                        trigger_class=trigger_class,
+                        trigger_source=trigger_source,
+                        starter_id=starter_id,
+                        parent_investigation_id=None,
+                        cap_notifier=self.cap_notifier,
+                    )
+                except metering.DuplicateInvestigationUnitError:
+                    pass
+                except Exception as e:
+                    if not decision.is_unavailable:
+                        raise
+                    print(f"metering unit skipped during fail-open: {M.redact(e)}", flush=True)
+            else:
+                try:
+                    self.cap_notifier.check_and_notify(
+                        self.org_id,
+                        trigger_class=trigger_class,
+                        scopes=store_limits.scopes_for_unit(self.org_id, trigger_class, starter_id=starter_id),
+                    )
+                except Exception as e:
+                    print(f"cap notification check failed: {M.redact(e)}", flush=True)
+            metering_inv_id = thread_inv_id
+        else:
             thread_inv_id = self.ensure_investigation(
                 cid,
                 thread_ts,
@@ -1047,30 +1220,14 @@ class Flow:
                 parent_investigation_id=parent_inv_id,
             )
             metering_inv_id = parent_inv_id
-        else:
-            thread_inv_id = self.ensure_investigation(
-                cid,
-                thread_ts,
-                owner_id=requester_id or user,
-                trigger_class=trigger_class,
-                trigger_source=trigger_source,
-                starter_id=starter_id,
-                parent_investigation_id=None,
-            )
-            try:
-                metering.record_investigation_unit(
-                    self.store,
-                    self.org_id,
-                    thread_inv_id,
-                    trigger_class=trigger_class,
-                    trigger_source=trigger_source,
-                    starter_id=starter_id,
-                    parent_investigation_id=None,
-                    cap_notifier=self.cap_notifier,
-                )
-            except metering.DuplicateInvestigationUnitError:
-                pass
-            metering_inv_id = thread_inv_id
+
+        try:
+            reply_ts = self.reply(cid, thread_ts, M.ask_looking_message())
+        except Exception as e:
+            self.events.add(cid, "ask_failed", {"ts": ts, "error": f"could not post Looking...: {M.redact(e)}"[:500]})
+            return
+        with self.lock:
+            self.asked.add((cid, ts))
 
         store_ledger.append_ledger_entry(
             self.store,

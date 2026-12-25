@@ -387,6 +387,12 @@ def ask_problem_message(text: str) -> tuple[str, list]:
     return text, [_section("cinipal_answer", _cut(text, 1500))]
 
 
+def limit_refused_message(text: str) -> tuple[str, list]:
+    """Short refusal line posted in an alert channel when an auto investigation hits a limit."""
+    clean = f":no_entry_sign: {_slack_escape(redact(text))}"
+    return clean, [_section("cinipal_limit_refused", _cut(clean, 1500))]
+
+
 def preflight_message() -> tuple[str, list]:
     text = "Preflight check. Click the button once."
     return text, [
