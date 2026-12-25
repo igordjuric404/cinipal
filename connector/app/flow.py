@@ -13,6 +13,7 @@ import time
 import uuid
 from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Callable
 
 from slack_sdk import WebClient
@@ -194,10 +195,40 @@ class Flow:
 
         for ev in store_events.list_events(self.store, self.org_id):
             cid, data = ev.get("incident_id") or "", ev.get("data") or {}
-            if ev.get("type") == "agent_started" and data.get("session_id") and cid not in self.sessions:
-                self.sessions[cid] = data["session_id"]
+            if ev.get("type") == "agent_started":
+                if data.get("session_id") and cid not in self.sessions:
+                    self.sessions[cid] = data["session_id"]
+                if data.get("owner_user_id") and cid not in self.session_owners:
+                    self.session_owners[cid] = data["owner_user_id"]
             elif ev.get("type") in ("ask_received", "ask_outside", "investigation_refused") and data.get("ts"):
                 self.asked.add((cid, data["ts"]))
+
+        # Fallback: rebuild session_id and owner_user_id from a JSONL events file if present on disk.
+        events_path = getattr(self.events, "path", None)
+        if events_path:
+            p = Path(events_path)
+            if p.is_file():
+                try:
+                    for raw_line in p.read_text(encoding="utf-8").splitlines():
+                        line = raw_line.strip()
+                        if not line:
+                            continue
+                        try:
+                            ev = json.loads(line)
+                        except json.JSONDecodeError:
+                            continue
+                        if not isinstance(ev, dict) or ev.get("type") != "agent_started":
+                            continue
+                        cid = ev.get("incident_id") or ""
+                        data = ev.get("data") or {}
+                        if not cid or not isinstance(data, dict):
+                            continue
+                        if data.get("session_id") and cid not in self.sessions:
+                            self.sessions[cid] = data["session_id"]
+                        if data.get("owner_user_id") and cid not in self.session_owners:
+                            self.session_owners[cid] = data["owner_user_id"]
+                except OSError as e:
+                    print(f"could not read events file {events_path}: {M.redact(e)}", flush=True)
 
         print(
             f"restored from Postgres: {len(self.sessions)} sessions, "
@@ -631,9 +662,19 @@ class Flow:
             self.fail(cid, "I could not start on this incident.", str(e))
             return
 
-        sess = store_sessions.create_session(self.store, self.org_id, inv_id, status="running")
+        started_by = "human" if trigger_class == "human" else "alert"
+        sess = store_sessions.create_session(
+            self.store,
+            self.org_id,
+            inv_id,
+            status="running",
+            owner_user_id=starter_id,
+            started_by=started_by,
+        )
         with self.lock:
             self.session_rows[inv_id] = sess["id"]
+            if starter_id:
+                self.session_owners[cid] = starter_id
 
         result = self.agent_turn(cid, "investigate", status_ts, {
             "incident_id": cid, "channel_name": name, "alert_text": alert_text, "started_at": now_iso(),
@@ -743,13 +784,30 @@ class Flow:
                 "host": socket.gethostname(), "auth": auth, "api_key_source": key_source,
                 "origin": "slack",
             }
+            owner_uid: str | None = None
+            started_by = "alert"
             if investigation_id:
+                with self.lock:
+                    row_id = self.session_rows.get(investigation_id)
+                sess_row = store_sessions.get_session(self.store, self.org_id, row_id) if row_id else None
+                if sess_row:
+                    owner_uid = sess_row.get("owner_user_id")
+                    started_by = sess_row.get("started_by") or started_by
                 inv_row = store_investigations.get_investigation(self.store, self.org_id, investigation_id)
                 if inv_row:
                     start_data["trigger_class"] = inv_row["trigger_class"]
                     start_data["trigger_source"] = inv_row["trigger_source"]
                     start_data["starter_id"] = inv_row["starter_id"]
                     start_data["origin"] = inv_row.get("origin") or "slack"
+                    if owner_uid is None:
+                        owner_uid = inv_row.get("owner_id")
+                    if not sess_row and inv_row.get("trigger_class") == "human":
+                        started_by = "human"
+            if owner_uid is None:
+                with self.lock:
+                    owner_uid = self.session_owners.get(cid)
+            start_data["owner_user_id"] = owner_uid
+            start_data["started_by"] = started_by
             self.events.add(cid, "agent_started", start_data, investigation_id=investigation_id)
 
         def on_line(obj: dict, container: str) -> None:
