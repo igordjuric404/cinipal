@@ -101,6 +101,28 @@ function readImageFile(file: File): Promise<ChatAttachment> {
   });
 }
 
+const CHAT_CREATED_TASKS_KEY = "cinipal.chat.createdTasks.v1";
+const CHAT_SAVED_KNOWLEDGE_KEY = "cinipal.chat.savedKnowledge.v1";
+
+function loadSessionRecord(key: string): Record<string, string> {
+  if (import.meta.env.MODE === "test" || typeof window === "undefined") return {};
+  try {
+    const raw = window.sessionStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as Record<string, string>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveSessionRecord(key: string, value: Record<string, string>): void {
+  if (import.meta.env.MODE === "test" || typeof window === "undefined") return;
+  try {
+    window.sessionStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // Ignore storage errors.
+  }
+}
+
 function ChatPage() {
   const { id: routeId } = useParams<{ id: string }>();
   const location = useLocation();
@@ -127,8 +149,12 @@ function ChatPage() {
   const [copiedLink, setCopiedLink] = useState(false);
 
   // Per-message action feedback
-  const [taskCreatedIds, setTaskCreatedIds] = useState<Record<string, string>>({});
-  const [knowledgeSavedIds, setKnowledgeSavedIds] = useState<Record<string, string>>({});
+  const [taskCreatedIds, setTaskCreatedIds] = useState<Record<string, string>>(() =>
+    loadSessionRecord(CHAT_CREATED_TASKS_KEY),
+  );
+  const [knowledgeSavedIds, setKnowledgeSavedIds] = useState<Record<string, string>>(() =>
+    loadSessionRecord(CHAT_SAVED_KNOWLEDGE_KEY),
+  );
   const [creatingTaskIds, setCreatingTaskIds] = useState<Record<string, boolean>>({});
   const [savingKnowledgeIds, setSavingKnowledgeIds] = useState<Record<string, boolean>>({});
 
@@ -767,10 +793,18 @@ function ChatPage() {
                             });
                             addWorkspaceTask(title, chat?.id);
                             void client.invalidateQueries({ queryKey: ["tasks"] });
-                            setTaskCreatedIds((prev) => ({ ...prev, [msg.id]: created.id }));
+                            setTaskCreatedIds((prev) => {
+                              const next = { ...prev, [msg.id]: created.id };
+                              saveSessionRecord(CHAT_CREATED_TASKS_KEY, next);
+                              return next;
+                            });
                           } catch {
                             addWorkspaceTask(title, chat?.id);
-                            setTaskCreatedIds((prev) => ({ ...prev, [msg.id]: "local" }));
+                            setTaskCreatedIds((prev) => {
+                              const next = { ...prev, [msg.id]: "local" };
+                              saveSessionRecord(CHAT_CREATED_TASKS_KEY, next);
+                              return next;
+                            });
                           } finally {
                             setCreatingTaskIds((prev) => ({ ...prev, [msg.id]: false }));
                           }
@@ -812,10 +846,18 @@ function ChatPage() {
                             });
                             addSavedKnowledgeNote(title, msg.text, chat?.id);
                             void client.invalidateQueries({ queryKey: ["knowledge", "files"] });
-                            setKnowledgeSavedIds((prev) => ({ ...prev, [msg.id]: created.id }));
+                            setKnowledgeSavedIds((prev) => {
+                              const next = { ...prev, [msg.id]: created.id };
+                              saveSessionRecord(CHAT_SAVED_KNOWLEDGE_KEY, next);
+                              return next;
+                            });
                           } catch {
                             addSavedKnowledgeNote(title, msg.text, chat?.id);
-                            setKnowledgeSavedIds((prev) => ({ ...prev, [msg.id]: "local" }));
+                            setKnowledgeSavedIds((prev) => {
+                              const next = { ...prev, [msg.id]: "local" };
+                              saveSessionRecord(CHAT_SAVED_KNOWLEDGE_KEY, next);
+                              return next;
+                            });
                           } finally {
                             setSavingKnowledgeIds((prev) => ({ ...prev, [msg.id]: false }));
                           }
