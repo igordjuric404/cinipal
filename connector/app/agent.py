@@ -104,7 +104,8 @@ def run_turn(incident_id: str, turn: str, input_obj: dict, on_line: Callable[[di
         err_thread.join(timeout=2)
 
     if timed_out.is_set():
-        return {"type": "cinipal_result", "ok": False, "error": f"the agent turn took longer than {timeout} seconds"}
+        return {"type": "cinipal_result", "ok": False, "timed_out": True,
+                "error": f"the agent turn took longer than {timeout} seconds"}
     if result is None:
         tail = redact("".join(stderr_tail))[-800:]
         return {"type": "cinipal_result", "ok": False,

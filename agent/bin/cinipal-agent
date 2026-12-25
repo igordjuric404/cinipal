@@ -41,7 +41,7 @@ printf '%s' "$input" | jq -se 'length == 1 and (.[0] | type == "object")' >/dev/
 
 # Read the init and result lines of the stream. Print the final result line.
 finish() {
-  local init res sid key_source out
+  local init res sid key_source init_model out
   init="$(jq -cR 'fromjson? | select(.type == "system" and .subtype == "init")' "$stream" | head -n 1)"
   res="$(jq -cR 'fromjson? | select(.type == "result")' "$stream" | tail -n 1)"
   [ -n "$init" ] || fail "no init line in the claude stream"
@@ -54,6 +54,7 @@ finish() {
 
   sid="$(printf '%s' "$res" | jq -r '.session_id // empty')"
   [ -n "$sid" ] || sid="$(printf '%s' "$init" | jq -r '.session_id // empty')"
+  init_model="$(printf '%s' "$init" | jq -r '.model // empty')"
 
   if ! printf '%s' "$res" | jq -e '.subtype == "success" and (.is_error | not)' >/dev/null; then
     fail "claude run failed: $(printf '%s' "$res" | jq -r '[.subtype, ((.errors // []) | join("; ")), (.result // "")] | map(select(. != "")) | join(": ")' | cut -c1-300)"
@@ -62,8 +63,24 @@ finish() {
     fail "claude gave no structured_output"
   fi
 
-  out="$(printf '%s' "$res" | jq -c --arg turn "$turn" --arg sid "$sid" \
-    '{type: "cinipal_result", ok: true, turn: $turn, session_id: $sid, auth: "subscription", result: .structured_output}')" \
+  out="$(printf '%s' "$res" | jq -c --arg turn "$turn" --arg sid "$sid" --arg init_model "$init_model" \
+    '{
+      type: "cinipal_result",
+      ok: true,
+      turn: $turn,
+      session_id: $sid,
+      auth: "subscription",
+      usage: {
+        input_tokens: (.usage.input_tokens // 0),
+        output_tokens: (.usage.output_tokens // 0),
+        cache_read_input_tokens: (.usage.cache_read_input_tokens // 0),
+        cache_creation_input_tokens: (.usage.cache_creation_input_tokens // 0)
+      },
+      duration_ms: (.duration_ms // null),
+      num_turns: (.num_turns // null),
+      model: (.model // ((.modelUsage // {}) | keys[0]) // (if $init_model != "" then $init_model else null end)),
+      result: .structured_output
+    } + (if (.total_cost_usd | type) == "number" then {total_cost_usd: .total_cost_usd} else {} end)')" \
     || fail "could not build the result line"
   done_printed=1
   printf '%s\n' "$out"

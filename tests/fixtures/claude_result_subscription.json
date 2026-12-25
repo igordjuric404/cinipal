@@ -1,0 +1,29 @@
+{
+  "type": "result",
+  "subtype": "success",
+  "uuid": "22222222-2222-4222-8222-222222222222",
+  "session_id": "bbbb1111-2222-4333-8444-555555555555",
+  "is_error": false,
+  "duration_ms": 12300,
+  "duration_api_ms": 11000,
+  "num_turns": 4,
+  "result": "Answer posted.",
+  "stop_reason": "end_turn",
+  "usage": {
+    "input_tokens": 2100,
+    "output_tokens": 410,
+    "cache_read_input_tokens": 6400,
+    "cache_creation_input_tokens": 500
+  },
+  "modelUsage": {
+    "claude-sonnet-4-6": {
+      "inputTokens": 2100,
+      "outputTokens": 410
+    }
+  },
+  "permission_denials": [],
+  "structured_output": {
+    "answer": "Restarting would clear the cache without fixing the import job.",
+    "evidence": []
+  }
+}
