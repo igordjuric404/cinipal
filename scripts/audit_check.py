@@ -1,4 +1,4 @@
-"""Synthetic live check for M06-02 audit redaction and storage allow-list. Not a locked test.
+"""Synthetic live check for audit redaction, the storage allow-list and the action history split. Not a locked test.
 
 Plants synthetic secrets (Slack token, long hex secret, sensitive header) and PII (email, SSN)
 into an audit write flow and verifies that none of the planted values appear in stored
@@ -14,12 +14,14 @@ Or against a live Postgres stack:
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import sys
 import tempfile
 import uuid
 from pathlib import Path
+from unittest.mock import MagicMock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -27,8 +29,15 @@ sys.path.insert(0, str(ROOT / "connector"))
 
 from fastapi.testclient import TestClient  # noqa: E402
 
-from app import audit, audit_redact, eventlog  # noqa: E402
+from app import audit, audit_redact, eventlog, outbound  # noqa: E402
+from app import flow as flow_mod  # noqa: E402
 from app.store import DEFAULT_ORG_ID, MemoryStore, PostgresStore  # noqa: E402
+from app.store import (  # noqa: E402
+    action_history,
+    investigations,
+    migrate,
+    proposals,
+)
 from app.store import audit as store_audit  # noqa: E402
 from app.store import db as store_db  # noqa: E402
 from control.app import create_app  # noqa: E402
@@ -59,8 +68,53 @@ ALL_PLANTED = (
 )
 
 
+def check_action_history(store) -> str | None:
+    """M01-05: approve a fix with a fake Slack client and orders-sync, then join both tables. Returns the failure."""
+    channel, proposal_id = f"C_HIST_{uuid.uuid4().hex[:8]}", f"prop-{uuid.uuid4().hex[:12]}"
+    inv = investigations.create_investigation(store, DEFAULT_ORG_ID, slack_channel_id=channel)
+    proposals.create_proposal(
+        store, DEFAULT_ORG_ID, proposal_id=proposal_id, investigation_id=inv["id"], slack_channel_id=channel,
+        slack_ts="1.1", action="restart_consumer", target="orders-sync",
+    )
+    slack = MagicMock()
+    slack.chat_postMessage.return_value = {"ts": "1.2"}
+    slack.users_info.return_value = {"user": {"is_bot": False, "real_name": "Synthetic"}}
+    flow = flow_mod.Flow(slack, "UBOT", "BBOT", eventlog.EventLog(store=store), store=store)
+    flow.agent_turn = MagicMock(return_value=None)
+
+    def transport(req, timeout):
+        resp = io.BytesIO(PLANTED_FULL_RESULT.encode())
+        resp.status = 200
+        return resp
+
+    flow.outbound = outbound.OutboundClient(store, DEFAULT_ORG_ID, transport=transport)
+    params, reason = {"note": PLANTED_SLACK_TOKEN}, f"why {PLANTED_PARAM_VALUE}"
+    flow.proposals[proposal_id] = {
+        "state": "pending", "channel": channel, "ts": "1.1", "investigation_id": inv["id"],
+        "fix": {"action": "restart_consumer", "target": "orders-sync", "params": params, "reason": reason},
+        "plan": {"action": "restart_consumer", "service": "orders-sync", "path": "x", "params": params},
+    }
+    flow.on_click({"actions": [{"value": proposal_id}], "user": {"id": "U1"}}, approve=True)
+
+    planted = (PLANTED_SLACK_TOKEN, PLANTED_PARAM_VALUE, PLANTED_FULL_RESULT)
+    audit_rows = [r for r in store_audit.list_audit_events(store, DEFAULT_ORG_ID) if r["proposal_id"] == proposal_id]
+    history = action_history.list_action_history(store, DEFAULT_ORG_ID, proposal_id=proposal_id)
+    types = {r["activity_type"] for r in audit_rows}
+    if not {"action_approved", "action_executed", "integration_call"} <= types or len(history) != 1:
+        return f"approved fix: audit rows {sorted(types)}, {len(history)} action_history rows"
+    if any(r["dedupe_key"] != r["event_id"] or r["investigation_id"] != inv["id"] for r in audit_rows):
+        return "an audit row has a wrong dedupe_key or investigation_id"
+    if any(v in json.dumps(audit_rows, default=str) for v in planted):
+        return "action content leaked into audit_events"
+    if not all(v in json.dumps(history, default=str) for v in planted):
+        return "action_history lacks the parameters, reason or result"
+    return None
+
+
 def main() -> int:
     dsn = os.environ.get("DATABASE_URL") or ""
+    if dsn:
+        migrate.apply_migrations(dsn)
     store = PostgresStore(dsn) if dsn else MemoryStore()
     incident_id = f"C_AUDIT_CHK_{uuid.uuid4().hex[:8]}"
     log = eventlog.EventLog(store=store, org_id=DEFAULT_ORG_ID)
@@ -134,6 +188,11 @@ def main() -> int:
     leaks = [val for val in ALL_PLANTED if val in serialized]
     if leaks:
         print(f"FAIL: planted sensitive values leaked into audit_events: {leaks}", file=sys.stderr)
+        return 1
+
+    failure = check_action_history(store)
+    if failure:
+        print(f"FAIL: {failure}", file=sys.stderr)
         return 1
 
     # 5. M06-06 scripted synthetic sign-in, role change, /api/v1 request, and logout check.
