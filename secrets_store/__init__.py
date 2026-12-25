@@ -3,6 +3,8 @@
 from .redaction import redact_text
 from .store import (
     DEFAULT_ALLOWED_CALLERS,
+    DEFAULT_SECRET_NAME,
+    SECRET_NAME_RE,
     SECRET_PURPOSES,
     SECRET_STATUSES,
     CallerNotAllowedError,
@@ -21,8 +23,10 @@ from .store import (
 __all__ = [
     "CallerNotAllowedError",
     "DEFAULT_ALLOWED_CALLERS",
+    "DEFAULT_SECRET_NAME",
     "MemorySecretRepo",
     "PostgresSecretRepo",
+    "SECRET_NAME_RE",
     "SECRET_PURPOSES",
     "SECRET_STATUSES",
     "SecretDecryptionError",

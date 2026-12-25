@@ -21,6 +21,7 @@ from typing import Any, Callable
 from slack_sdk import WebClient
 
 from connectors.demo import ensure_builtin_connections_for_store
+from tools.executor import ActionExecutor, ActionNotSentError
 from tools.registry import (
     ToolBlockedError,
     ToolPermission,
@@ -74,14 +75,14 @@ def classify_transport_error(exc: BaseException) -> str:
     """Classify a transport error from a write call (D18, REQ-WF-095).
 
     Returns 'failed' when the request definitely did not leave the client (e.g. connection
-    refused, DNS failure), and 'unknown' when the request may have been sent (e.g. timeout,
-    connection reset, remote disconnect). Never retries either branch.
+    refused, DNS failure, refused by the executor), and 'unknown' when the request may have been
+    sent (e.g. timeout, connection reset, remote disconnect). Never retries either branch.
     """
     seen: set[int] = set()
     cur: BaseException | None = exc
     while cur is not None and id(cur) not in seen:
         seen.add(id(cur))
-        if isinstance(cur, (ConnectionRefusedError, socket.gaierror)):
+        if isinstance(cur, (ActionNotSentError, ConnectionRefusedError, socket.gaierror)):
             return "failed"
         if isinstance(cur, OSError) and cur.errno == errno.ECONNREFUSED:
             return "failed"
@@ -1476,9 +1477,18 @@ class Flow:
 
     # ---------- point 6: run the fix, then verify ----------
 
+    def _is_approved_action(self, action_id: str) -> bool:
+        row = store_proposals.get_proposal(self.store, self.org_id, action_id)
+        return bool(row) and row["state"] == "approved"
+
+    def _action_executor(self) -> ActionExecutor:
+        return ActionExecutor(
+            org_id=self.org_id, send=self.outbound.request, is_approved=self._is_approved_action,
+        )
+
     def execute(self, cid: str, p: dict, proposal_id: str, user_id: str) -> None:
-        """Run the approved fix: the path and the parameter come from the fixed table
-        (messages.FIX_ACTIONS), never from free text of the agent."""
+        """Run the approved fix through the action executor (tools/executor.py): the path comes from
+        the plugin's write tool and the parameter from the plan, never from free text of the agent."""
         fix, plan = p["fix"], p["plan"]
         inv_id = p.get("investigation_id") or self.investigations.get((cid, ""))
 
@@ -1493,8 +1503,12 @@ class Flow:
             )
 
         param_names = sorted(plan["params"].keys()) if isinstance(plan.get("params"), dict) else []
+        executor = self._action_executor()
+        connection_config = {"base_url": ORDERS_SYNC_URL}
+        placeholders = executor.placeholders("orders-sync", plan["action"], connection_config)
         exec_ctx = self._action_audit_context(
-            cid, inv_id, approver_id=user_id, credential_used="orders_sync_internal",
+            cid, inv_id, approver_id=user_id,
+            credential_used=", ".join(placeholders) or "orders_sync_internal",  # names, never values
         )
         response = None
         transport_exc: Exception | None = None
@@ -1502,13 +1516,15 @@ class Flow:
         def _send_outbound() -> dict:
             nonlocal response, transport_exc
             try:
-                response = self.outbound.request(
-                    "POST",
-                    f"{ORDERS_SYNC_URL}/admin/fix/{plan['path']}",
-                    body=json.dumps(plan["params"]).encode(),
-                    headers={"Content-Type": "application/json", "X-Approved-By": user_id, "X-Proposal-Id": proposal_id},
-                    integration_key=plan["service"],
+                response = executor.execute(
                     action_id=proposal_id,
+                    approved_by=user_id,
+                    connection_id=demo_connection_id(plan["service"]),
+                    plugin_id="orders-sync",
+                    config=connection_config,
+                    tool_name=plan["action"],
+                    params=plan["params"],
+                    integration_key=plan["service"],
                     incident_id=cid,
                     investigation_id=inv_id,
                     result_limit=MAX_RESULT_BYTES,

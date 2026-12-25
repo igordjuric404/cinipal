@@ -7,6 +7,7 @@ when one of them drifts, so adding a kind or a fix cannot silently miss a file.
   agent/prompt-investigate.md   the action list           (what the model is told)
   e2e/lib/scenarios.py          the test oracle           (what the e2e tests expect)
 """
+import ast
 import json
 import re
 
@@ -131,6 +132,14 @@ def test_metering_covers_every_agent_prompt_turn_and_all_billable_actions():
     assert prompt_turns <= set(metering.TURN_TO_BILLABLE_ACTION)
     assert set(metering.TURN_TO_BILLABLE_ACTION.values()) == set(metering.BILLABLE_ACTIONS)
     assert set(metering.BILLABLE_ACTIONS) == {"chat", "task", "investigation", "incident", "triage"}
+
+
+def test_flow_runs_fixes_through_the_action_executor_only():
+    tree = ast.parse((ROOT / "connector" / "app" / "flow.py").read_text())
+    [execute] = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "execute"]
+    source = ast.unparse(execute)
+    assert "executor.execute(" in source
+    assert "urllib" not in source and "self.outbound" not in source and "/admin/fix" not in source
 
 
 def test_kb_alert_front_matter_names_only_grafana_rules():
