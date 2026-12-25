@@ -15,8 +15,9 @@ from .store.db import now_utc
 
 ACTOR_TYPES = ("user", "agent", "system")
 ACTOR_SURFACES = ("slack", "web", "api")
+ORIGINS = ("slack", "web", "api", "mcp")
 SOURCE_KINDS = ("chat", "issue", "alert")
-OUTCOMES = ("applied", "no_op", "not_applied", "partially_applied", "unknown")
+OUTCOMES = ("applied", "no_op", "not_applied", "partially_applied", "unknown", "failed")
 
 LEGACY_IMPORT_SOURCE = "events.jsonl"
 
@@ -27,6 +28,8 @@ EVENT_MAP: dict[str, tuple[str, str, str]] = {
     "fix_approved": ("action", "action_approved", "user"),
     "fix_denied": ("action", "action_rejected", "user"),
     "fix_executed": ("action", "action_executed", "system"),
+    "fix_failed": ("action", "action_failed", "system"),
+    "fix_unknown": ("action", "action_unknown", "system"),
     "fix_click_after_end": ("action", "action_click_after_end", "user"),
     "fix_click_rejected": ("action", "action_click_refused", "system"),
     "proposal_after_end": ("action", "action_proposed_after_end", "agent"),
@@ -78,6 +81,8 @@ EVENT_MAP: dict[str, tuple[str, str, str]] = {
     "auth.failed": ("auth", "auth.failed", "user"),
     "role.changed": ("auth", "role.changed", "user"),
     "api.request": ("api", "api.request", "user"),
+    # Tool permission policy changes (M12-01, REQ-ADM-018)
+    "tool_permissions_updated": ("policy", "tool_permissions_updated", "user"),
     # Access control denials (M15-02)
     "follow_up_denied": ("auth", "follow_up_denied", "user"),
     "access_denied": ("auth", "access_denied", "user"),
@@ -126,7 +131,16 @@ class AuditEvent:
     outcome: str | None = None
     incident_id: str = ""
     investigation_id: str | None = None
+    requester_id: str | None = None
+    approver_id: str | None = None
+    policy_applied: str | None = None
+    origin: str | None = None
+    alert_id: str | None = None
     payload: dict = field(default_factory=dict)
+
+    @property
+    def actor(self) -> str:
+        return self.actor_id or self.actor_type
 
     def __post_init__(self) -> None:
         uuid.UUID(self.event_id)
@@ -139,11 +153,15 @@ class AuditEvent:
         for name, allowed in (
             ("actor_type", ACTOR_TYPES), ("actor_surface", ACTOR_SURFACES),
             ("source_kind", SOURCE_KINDS), ("outcome", OUTCOMES),
+            ("origin", ORIGINS),
         ):
             value = getattr(self, name)
             if value not in allowed and (value is not None or name == "actor_type"):
                 raise ValueError(f"invalid {name}: {value!r}")
-        for col in ("actor_id", "tool", "integration_key", "permission", "source_id", "task_id", "credential_used"):
+        for col in (
+            "actor_id", "tool", "integration_key", "permission", "source_id", "task_id",
+            "credential_used", "requester_id", "approver_id", "policy_applied", "alert_id",
+        ):
             val = getattr(self, col)
             if isinstance(val, str):
                 object.__setattr__(self, col, audit_redact.redact_secrets(val.replace("\x00", "")))
@@ -170,6 +188,13 @@ def _payload(category: str, activity_type: str, type_: str, data: dict) -> dict:
 
 
 def _outcome(type_: str, data: dict) -> str | None:
+    if type_ == "fix_failed":
+        return "failed"
+    if type_ == "fix_unknown":
+        return "unknown"
+    explicit = _text(data.get("outcome"))
+    if explicit in OUTCOMES:
+        return explicit
     if type_ in _NO_CHANGE_TYPES:
         return "not_applied"
     if type_ != "fix_executed":
@@ -192,23 +217,62 @@ def from_legacy(
     time: datetime | None = None,
     event_id: str | None = None,
     proposal: dict | None = None,
+    investigation: dict | None = None,
     trigger_source: str | None = None,
     investigation_id: str | None = None,
 ) -> AuditEvent:
-    """Turn an old-style event into an audit event. `proposal` and `trigger_source` fill what the
-    event itself does not carry."""
+    """Turn an old-style event into an audit event. `proposal`, `investigation` and `trigger_source`
+    fill what the event itself does not carry."""
     data = data or {}
     proposal = proposal or {}
+    investigation = investigation or {}
     category, activity_type, actor_type = EVENT_MAP.get(type_, ("system", _text(type_) or "unknown", "system"))
     user_id = _text(data.get("actor_id") or data.get("user_id") or data.get("user"))
     actor_surface = _text(data.get("actor_surface"))
     if actor_surface not in ACTOR_SURFACES:
         actor_surface = "slack" if actor_type == "user" else None
     action_id = _text(data.get("proposal_id"))
-    source_kind = _SOURCE_BY_TRIGGER.get(trigger_source or data.get("trigger_source"))
+    effective_trigger = trigger_source or investigation.get("trigger_source") or data.get("trigger_source")
+    source_kind = _SOURCE_BY_TRIGGER.get(effective_trigger)
     source_id = _text(incident_id) if source_kind else None
     if category == "chat":
         source_kind, source_id = "chat", _text(data.get("thread_ts") or data.get("ts"))
+
+    origin = _text(data.get("origin"))
+    if origin not in ORIGINS:
+        inv_origin = _text(investigation.get("origin"))
+        if inv_origin in ORIGINS:
+            origin = inv_origin
+        elif actor_surface in ORIGINS:
+            origin = actor_surface
+        elif action_id is not None:
+            origin = "slack"
+        else:
+            origin = None
+
+    requester_id = _text(data.get("requester_id"))
+    if requester_id is None and action_id is not None:
+        requester_id = _text(investigation.get("starter_id") or investigation.get("owner_id")) or "agent"
+
+    approver_id = _text(data.get("approver_id"))
+    if approver_id is None and action_id is not None:
+        if type_ in ("fix_approved", "fix_denied"):
+            approver_id = user_id or _text(proposal.get("decided_by"))
+        elif type_ in ("fix_executed", "fix_failed", "fix_unknown"):
+            approver_id = user_id or _text(proposal.get("decided_by"))
+
+    policy_applied = _text(data.get("policy_applied"))
+    if policy_applied is None and action_id is not None:
+        policy_applied = "none"
+
+    alert_id = _text(data.get("alert_id") or investigation.get("alert_record_id"))
+    if alert_id is None and action_id is not None and source_kind == "alert":
+        alert_id = _text(incident_id)
+
+    permission = _text(data.get("permission"))
+    if permission is None and action_id is not None:
+        permission = "needs_approval"
+
     return AuditEvent(
         event_id=event_id or str(uuid.uuid4()),
         org_id=org_id,
@@ -221,7 +285,7 @@ def from_legacy(
         action_id=action_id,
         tool=_text(data.get("action") or proposal.get("action")) if action_id else None,
         integration_key=_text(data.get("target") or proposal.get("target")) if action_id else None,
-        permission=_text(data.get("permission")),
+        permission=permission,
         source_kind=source_kind,
         source_id=source_id,
         team_id=_text(data.get("team_id")),
@@ -230,6 +294,11 @@ def from_legacy(
         outcome=_outcome(type_, data),
         incident_id=_text(incident_id) or "",
         investigation_id=investigation_id,
+        requester_id=requester_id,
+        approver_id=approver_id,
+        policy_applied=policy_applied,
+        origin=origin,
+        alert_id=alert_id,
         payload=_payload(category, activity_type, type_, data),
     )
 
@@ -243,20 +312,114 @@ def build_event(
     *,
     investigation_id: str | None = None,
 ) -> AuditEvent:
-    """The audit event for a live `EventLog.add` call. Action events get their tool, integration
-    and source from the stored proposal and investigation."""
-    proposal = trigger_source = None
+    """The audit event for a live `EventLog.add` call. Action events get their tool, integration,
+    origin, requester and source from the stored proposal and investigation."""
+    proposal = investigation = trigger_source = None
     proposal_id = (data or {}).get("proposal_id")
     if proposal_id:
         proposal = store_proposals.get_proposal(store, org_id, proposal_id)
         investigation_id = investigation_id or (proposal or {}).get("investigation_id")
-        if investigation_id:
-            investigation = store_investigations.get_investigation(store, org_id, investigation_id)
-            trigger_source = (investigation or {}).get("trigger_source")
+    if investigation_id:
+        investigation = store_investigations.get_investigation(store, org_id, investigation_id)
+        trigger_source = (investigation or {}).get("trigger_source")
     return from_legacy(
         org_id, incident_id, type_, data,
-        proposal=proposal, trigger_source=trigger_source, investigation_id=investigation_id,
+        proposal=proposal, investigation=investigation,
+        trigger_source=trigger_source, investigation_id=investigation_id,
     )
+
+
+def diff_tool_permissions(before: dict, after: dict) -> list[dict]:
+    """Return one `{field, from, to}` entry for each field whose value changed."""
+    changes: list[dict] = []
+    for key in sorted(set(before) | set(after)):
+        old_val = before.get(key)
+        new_val = after.get(key)
+        if old_val != new_val:
+            changes.append({"field": str(key), "from": old_val, "to": new_val})
+    return changes
+
+
+def tool_permissions_updated_event(
+    org_id: str,
+    actor_id: str,
+    changes: list[dict],
+    *,
+    actor_surface: str = "web",
+    origin: str = "web",
+    tool: str | None = None,
+    integration_key: str | None = None,
+    policy_applied: str | None = None,
+    credential_used: str | None = None,
+    time: datetime | None = None,
+) -> AuditEvent | None:
+    """Build a `tool_permissions_updated` AuditEvent with one `{field, from, to}` pair per
+    changed field (REQ-ADM-018). Returns None when no field actually changed."""
+    actor = _text(actor_id)
+    if not actor:
+        raise ValueError("actor_id is required for tool_permissions_updated")
+    filtered = [
+        {"field": str(entry["field"]), "from": entry.get("from"), "to": entry.get("to")}
+        for entry in changes
+        if isinstance(entry, dict) and entry.get("field") and entry.get("from") != entry.get("to")
+    ]
+    if not filtered:
+        return None
+    payload: dict = {"type": "tool_permissions_updated", "changes": filtered}
+    if tool:
+        payload["tool"] = tool
+    if integration_key:
+        payload["integration_key"] = integration_key
+    return AuditEvent(
+        org_id=org_id,
+        time=time or now_utc(),
+        category="policy",
+        activity_type="tool_permissions_updated",
+        actor_type="user",
+        actor_id=actor,
+        actor_surface=actor_surface,
+        tool=_text(tool),
+        integration_key=_text(integration_key),
+        policy_applied=_text(policy_applied),
+        origin=origin,
+        credential_used=_text(credential_used),
+        outcome="applied",
+        payload=payload,
+    )
+
+
+def record_tool_permissions_updated(
+    store,
+    org_id: str,
+    actor_id: str,
+    changes: list[dict],
+    *,
+    actor_surface: str = "web",
+    origin: str = "web",
+    tool: str | None = None,
+    integration_key: str | None = None,
+    policy_applied: str | None = None,
+    credential_used: str | None = None,
+    time: datetime | None = None,
+) -> dict | None:
+    """Persist a `tool_permissions_updated` audit row if at least one field changed."""
+    event = tool_permissions_updated_event(
+        org_id,
+        actor_id,
+        changes,
+        actor_surface=actor_surface,
+        origin=origin,
+        tool=tool,
+        integration_key=integration_key,
+        policy_applied=policy_applied,
+        credential_used=credential_used,
+        time=time,
+    )
+    if event is None:
+        return None
+    row = event.to_row()
+    store_audit.insert_audit_events(store, [row])
+    return row
 
 
 def legacy_event_id(org_id: str, ts, incident_id, type_, line_number: int) -> str:
