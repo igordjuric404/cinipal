@@ -23,7 +23,21 @@ function IntegrationsPage() {
   const [activeAdapter, setActiveAdapter] = useState<VendorAdapter | null>(null);
   const [selectedConnectionId, setSelectedConnectionId] = useState<string | null>(null);
   const [healthFilter, setHealthFilter] = useState<HealthFilter>("all");
+  const [categoryFilter, setCategoryFilter] = useState<string>("All");
+  const [adapterSearch, setAdapterSearch] = useState("");
   const [bannerMessage, setBannerMessage] = useState<string | null>(null);
+
+  const adapterCategories = ["All", ...Array.from(new Set(VENDOR_ADAPTERS.map((a) => a.category)))];
+  const visibleAdapters = VENDOR_ADAPTERS.filter((adapter) => {
+    if (categoryFilter !== "All" && adapter.category !== categoryFilter) return false;
+    const q = adapterSearch.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      adapter.label.toLowerCase().includes(q) ||
+      adapter.category.toLowerCase().includes(q) ||
+      adapter.description.toLowerCase().includes(q)
+    );
+  });
 
   const query = useQuery({
     queryKey: ["connections"],
@@ -161,14 +175,37 @@ function IntegrationsPage() {
       {canManage && (
         <section className="integrations-catalog" aria-labelledby="adapters-heading">
           <div>
-            <h2 id="adapters-heading">Available adapters</h2>
+            <h2 id="adapters-heading">Available adapters ({VENDOR_ADAPTERS.length})</h2>
             <p className="integrations-lead">
-              Connect observability, incident paging, cloud, container, and ChatOps providers with scoped read-only
-              verification.
+              Connect monitoring, observability, tracing, incident paging, cloud, container, ChatOps, and code/ticketing
+              providers with scoped read-only verification.
             </p>
           </div>
+          <div className="integrations-catalog-controls">
+            <div className="integrations-filters" role="group" aria-label="Filter adapters by category">
+              {adapterCategories.map((cat) => (
+                <button
+                  key={cat}
+                  type="button"
+                  className="integrations-filter-btn"
+                  aria-pressed={categoryFilter === cat}
+                  onClick={() => setCategoryFilter(cat)}
+                >
+                  <span>{cat}</span>
+                </button>
+              ))}
+            </div>
+            <input
+              type="search"
+              className="integrations-catalog-search"
+              aria-label="Search adapters"
+              placeholder="Search connectors (Prometheus, Teams, Datadog, Jira...)"
+              value={adapterSearch}
+              onChange={(event) => setAdapterSearch(event.target.value)}
+            />
+          </div>
           <div className="integrations-catalog-grid">
-            {VENDOR_ADAPTERS.map((adapter) => (
+            {visibleAdapters.map((adapter) => (
               <div key={adapter.id} className="integrations-adapter-card">
                 <div>
                   <div className="integrations-adapter-head">
