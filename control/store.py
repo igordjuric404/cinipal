@@ -29,6 +29,9 @@ class Org:
     oidc_enabled: bool = True
     slack_allowed_email_domains: tuple[str, ...] = ()
     timezone: str = "UTC"
+    block_manual_work: bool = False
+    cap_notify_channel: str | None = None
+    cap_thresholds: tuple[int, ...] = (80, 100)
     created_at: datetime | None = None
 
 
@@ -153,6 +156,15 @@ class AuthStore(Protocol):
     def set_org_slack_email_domains(self, org_id: str, domains: Sequence[str]) -> Org | None: ...
 
     def set_org_timezone(self, org_id: str, tz_name: str) -> Org | None: ...
+
+    def set_org_cap_settings(
+        self,
+        org_id: str,
+        *,
+        block_manual_work: bool | None = None,
+        cap_notify_channel: object = ...,
+        cap_thresholds: Sequence[int] | None = None,
+    ) -> Org | None: ...
 
     def get_slack_identity(self, org_id: str, slack_team_id: str, slack_user_id: str) -> SlackIdentity | None: ...
 
@@ -319,6 +331,39 @@ class MemoryAuthStore:
                 db_org = self.db.db.orgs.get(org_id)
                 if db_org is not None:
                     db_org["timezone"] = tz_name
+            return org
+
+    def set_org_cap_settings(
+        self,
+        org_id: str,
+        *,
+        block_manual_work: bool | None = None,
+        cap_notify_channel: object = ...,
+        cap_thresholds: Sequence[int] | None = None,
+    ) -> Org | None:
+        with self.lock:
+            org = self.orgs.get(org_id)
+            if not org:
+                return None
+            updates: dict = {}
+            if block_manual_work is not None:
+                updates["block_manual_work"] = block_manual_work
+            if cap_notify_channel is not ...:
+                updates["cap_notify_channel"] = cap_notify_channel
+            if cap_thresholds is not None:
+                updates["cap_thresholds"] = tuple(int(x) for x in cap_thresholds)
+            if updates:
+                org = replace(org, **updates)
+                self.orgs[org_id] = org
+                with self.db.db.lock:
+                    db_org = self.db.db.orgs.get(org_id)
+                    if db_org is not None:
+                        if block_manual_work is not None:
+                            db_org["block_manual_work"] = block_manual_work
+                        if cap_notify_channel is not ...:
+                            db_org["cap_notify_channel"] = cap_notify_channel
+                        if cap_thresholds is not None:
+                            db_org["cap_thresholds"] = [int(x) for x in cap_thresholds]
             return org
 
     def get_slack_identity(self, org_id: str, slack_team_id: str, slack_user_id: str) -> SlackIdentity | None:
@@ -668,13 +713,18 @@ API_SESSION_COLUMNS = ("id", "org_id", "investigation_id", "api_version", "statu
 INVESTIGATION_COLUMNS = ("id", "org_id", "owner_id", "status", "slack_channel_id",
                          "thread_ts", "alert_record_id", "created_at", "updated_at", "closed_at")
 USER_COLUMNS = "id, org_id, email, oidc_issuer, oidc_subject, status, role, password_hash, last_sign_in_at"
-ORG_COLUMNS = "id, org_id, name, local_sign_in_enabled, oidc_enabled, slack_allowed_email_domains, timezone, created_at"
+ORG_COLUMNS = (
+    "id, org_id, name, local_sign_in_enabled, oidc_enabled, slack_allowed_email_domains, "
+    "timezone, block_manual_work, cap_notify_channel, cap_thresholds, created_at"
+)
 SLACK_IDENTITY_COLUMNS = "org_id, slack_team_id, slack_user_id, user_id, linked_by, linked_at, verified_email"
 SLACK_LINK_CODE_COLUMNS = "code_hash, org_id, user_id, created_at, expires_at, used_at"
 
 
 def _org(row: dict) -> Org:
     domains = row.get("slack_allowed_email_domains") or ()
+    raw_thresholds = row.get("cap_thresholds")
+    thresholds = tuple(int(x) for x in raw_thresholds) if raw_thresholds is not None else (80, 100)
     return Org(
         id=str(row["id"]),
         org_id=str(row["org_id"]),
@@ -683,6 +733,9 @@ def _org(row: dict) -> Org:
         oidc_enabled=bool(row["oidc_enabled"]),
         slack_allowed_email_domains=tuple(str(d) for d in domains),
         timezone=str(row.get("timezone") or "UTC"),
+        block_manual_work=bool(row.get("block_manual_work", False)),
+        cap_notify_channel=row.get("cap_notify_channel"),
+        cap_thresholds=thresholds,
         created_at=row.get("created_at"),
     )
 
@@ -828,6 +881,35 @@ class PostgresAuthStore:
             row = conn.execute(
                 f"UPDATE orgs SET timezone = %s WHERE org_id = %s RETURNING {ORG_COLUMNS}",
                 (tz_name, org_id),
+            ).fetchone()
+        return _org(row) if row else None
+
+    def set_org_cap_settings(
+        self,
+        org_id: str,
+        *,
+        block_manual_work: bool | None = None,
+        cap_notify_channel: object = ...,
+        cap_thresholds: Sequence[int] | None = None,
+    ) -> Org | None:
+        sets: list[str] = []
+        params: list = []
+        if block_manual_work is not None:
+            sets.append("block_manual_work = %s")
+            params.append(block_manual_work)
+        if cap_notify_channel is not ...:
+            sets.append("cap_notify_channel = %s")
+            params.append(cap_notify_channel)
+        if cap_thresholds is not None:
+            sets.append("cap_thresholds = %s")
+            params.append([int(x) for x in cap_thresholds])
+        if not sets:
+            return self.get_org(org_id)
+        params.append(org_id)
+        with self.db.connection() as conn:
+            row = conn.execute(
+                f"UPDATE orgs SET {', '.join(sets)} WHERE org_id = %s RETURNING {ORG_COLUMNS}",
+                tuple(params),
             ).fetchone()
         return _org(row) if row else None
 

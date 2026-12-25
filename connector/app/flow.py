@@ -19,7 +19,7 @@ from typing import Callable
 
 from slack_sdk import WebClient
 
-from . import kb, metering
+from . import caps, kb, metering
 from . import messages as M
 from .actor import ActorResult
 from .agent import TIMEOUT, container_name, run_turn
@@ -88,6 +88,7 @@ class Flow:
         # Set by main.py (judge.starter_for_channel): returns Slack user id if the channel
         # was started by a Judge button press (D16: counted as human-triggered).
         self.get_judge_starter: Callable[[str], str | None] | None = None
+        self.cap_notifier = caps.CapNotifier(self.store, post_fn=self.post)
         self.restore()
         self.runbooks = Runbooks(self)  # feature B: the runbook draft after "Recovered"
 
@@ -448,6 +449,40 @@ class Flow:
             trigger_class = metering.classify_trigger(trigger_source, None)
             starter_id = None
 
+        cap_surface = "incident" if trigger_class == "human" else trigger_source
+        cap_decision = caps.check_cap(
+            self.store,
+            self.org_id,
+            trigger_class,
+            surface=cap_surface,
+            starter_id=starter_id,
+        )
+        if not cap_decision.allowed:
+            resets_iso = (
+                cap_decision.resets_at.astimezone(timezone.utc).isoformat(timespec="seconds")
+                if cap_decision.resets_at is not None
+                else None
+            )
+            self.events.add(cid, "investigation_refused", {
+                "reason": cap_decision.reason,
+                "scope_type": cap_decision.scope_type,
+                "scope_id": cap_decision.scope_id,
+                "window": cap_decision.window,
+                "resets_at": resets_iso,
+                "trigger_class": trigger_class,
+                "trigger_source": trigger_source,
+            })
+            try:
+                self.join(cid)
+                self.post(cid, M.cap_refused_message(
+                    reason=cap_decision.reason or "cap_monthly",
+                    resets_at_iso=resets_iso,
+                    manual=(trigger_class == "human"),
+                ))
+            except Exception as e:
+                print(f"could not post cap refusal in {cid}: {M.redact(e)}", flush=True)
+            return
+
         inv_id = self.ensure_investigation(
             cid,
             "",
@@ -464,6 +499,7 @@ class Flow:
                 trigger_class=trigger_class,
                 trigger_source=trigger_source,
                 starter_id=starter_id,
+                cap_notifier=self.cap_notifier,
             )
         except metering.DuplicateInvestigationUnitError:
             pass
@@ -937,13 +973,6 @@ class Flow:
                 self.session_owners[cid] = requester_id
                 self.session_owner_labels[cid] = requester_label
 
-        try:
-            reply_ts = self.reply(cid, thread_ts, M.ask_looking_message())
-        except Exception as e:
-            self.events.add(cid, "ask_failed", {"ts": ts, "error": f"could not post Looking...: {M.redact(e)}"[:500]})
-            return
-        with self.lock:
-            self.asked.add((cid, ts))
         trigger_source = "slack_dm" if event.get("channel_type") == "im" else "slack_mention"
         trigger_class = metering.classify_trigger(trigger_source, actor)
         starter_id = metering.resolve_starter_id(
@@ -962,6 +991,50 @@ class Flow:
             existing_thread = store_investigations.get_by_slack_thread(self.store, self.org_id, cid, thread_ts)
             if existing_thread:
                 parent_inv_id = existing_thread.get("parent_investigation_id") or existing_thread["id"]
+
+        if parent_inv_id is None:
+            cap_decision = caps.check_manual_work(
+                self.store,
+                self.org_id,
+                "investigation",
+                starter_id=starter_id,
+            )
+            if not cap_decision.allowed:
+                resets_iso = (
+                    cap_decision.resets_at.astimezone(timezone.utc).isoformat(timespec="seconds")
+                    if cap_decision.resets_at is not None
+                    else None
+                )
+                with self.lock:
+                    self.asked.add((cid, ts))
+                self.events.add(cid, "investigation_refused", {
+                    "reason": cap_decision.reason,
+                    "scope_type": cap_decision.scope_type,
+                    "scope_id": cap_decision.scope_id,
+                    "window": cap_decision.window,
+                    "resets_at": resets_iso,
+                    "trigger_class": trigger_class,
+                    "trigger_source": trigger_source,
+                })
+                if user:
+                    self.ephemeral(
+                        cid,
+                        user,
+                        M.cap_refused_message(
+                            reason=cap_decision.reason or "cap_monthly",
+                            resets_at_iso=resets_iso,
+                            manual=True,
+                        )[0],
+                    )
+                return
+
+        try:
+            reply_ts = self.reply(cid, thread_ts, M.ask_looking_message())
+        except Exception as e:
+            self.events.add(cid, "ask_failed", {"ts": ts, "error": f"could not post Looking...: {M.redact(e)}"[:500]})
+            return
+        with self.lock:
+            self.asked.add((cid, ts))
 
         if parent_inv_id is not None:
             thread_inv_id = self.ensure_investigation(
@@ -993,6 +1066,7 @@ class Flow:
                     trigger_source=trigger_source,
                     starter_id=starter_id,
                     parent_investigation_id=None,
+                    cap_notifier=self.cap_notifier,
                 )
             except metering.DuplicateInvestigationUnitError:
                 pass

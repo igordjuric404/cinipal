@@ -879,11 +879,13 @@ def record_investigation_unit(
     parent_investigation_id: str | None = None,
     unit_id: str | None = None,
     at: datetime | None = None,
+    cap_notifier: Any = None,
 ) -> dict[str, Any] | None:
     """Record exactly one usage unit for a new investigation and increment usage_counters atomically.
 
     Follow-ups (parent_investigation_id is not None) write no unit and return None.
     A second unit for the same investigation raises DuplicateInvestigationUnitError.
+    When `cap_notifier` is provided, threshold notifications are evaluated after the unit insert commits.
     """
     if parent_investigation_id is not None:
         return None
@@ -931,7 +933,10 @@ def record_investigation_unit(
                 trigger_class,
                 now,
             )
-            return _norm_unit_row(row)
+            result = _norm_unit_row(row)
+        if cap_notifier is not None:
+            cap_notifier.check_and_notify(org_id, trigger_class=trigger_class, scopes=scopes, at=now)
+        return result
 
     try:
         with store.connection() as conn:
@@ -966,7 +971,10 @@ def record_investigation_unit(
                 f"usage unit already recorded for investigation {investigation_id}"
             ) from exc
         raise
-    return _norm_unit_row(row)
+    result = _norm_unit_row(row)
+    if cap_notifier is not None:
+        cap_notifier.check_and_notify(org_id, trigger_class=trigger_class, scopes=scopes, at=now)
+    return result
 
 
 def get_investigation_unit(store, org_id: str, investigation_id: str) -> dict[str, Any] | None:

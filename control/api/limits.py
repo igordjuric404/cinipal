@@ -1,4 +1,4 @@
-"""Admin-only usage limit management routes under /admin/limits (M12-05).
+"""Admin-only usage limit and cap notification management routes under /admin/limits (M12-05, M12-08).
 
 Move to /api/v1/limits when M11 lands.
 """
@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, ConfigDict
 
 from api.errors import ApiError, ErrorCode
+from app import caps as app_caps
 from app.store import limits as store_limits
 
 from ..authz import require
@@ -34,7 +35,7 @@ class LimitEntry(BaseModel):
 class PutLimitsRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    # Single-limit fields (optional when `limits` list or `timezone` is provided).
+    # Single-limit fields (optional when `limits`, `timezone`, or cap settings are provided).
     scope_type: str | None = None
     scope_id: str | None = None
     trigger_class: str | None = None
@@ -44,6 +45,12 @@ class PutLimitsRequest(BaseModel):
     # Batch form and/or org timezone update.
     limits: list[LimitEntry] | None = None
     timezone: str | None = None
+
+    # M12-08 org cap & notification settings.
+    auto_monthly_cap: int | None = None
+    block_manual_work: bool | None = None
+    cap_notify_channel: str | None = None
+    cap_thresholds: list[int] | None = None
 
 
 def _resolve_scope_id(org_id: str, scope_type: str, scope_id: str | None) -> str:
@@ -97,10 +104,15 @@ def list_admin_limits(
     except ValueError as exc:
         raise ApiError(ErrorCode.invalid_argument, str(exc)) from exc
     tz_name = store_limits.get_org_timezone(limit_store, user.org_id)
+    cap_settings = app_caps.get_org_cap_settings(limit_store, user.org_id)
     warnings = [item["warning"] for item in items if item.get("warning")]
     return {
         "org_id": user.org_id,
         "timezone": tz_name,
+        "auto_monthly_cap": cap_settings.auto_monthly_cap,
+        "block_manual_work": cap_settings.block_manual_work,
+        "cap_notify_channel": cap_settings.cap_notify_channel,
+        "cap_thresholds": list(cap_settings.cap_thresholds),
         "items": items,
         "warnings": warnings,
     }
@@ -114,6 +126,7 @@ def put_admin_limits(
 ) -> dict[str, Any]:
     limit_store = request.app.state.limit_store
     now = request.app.state.sessions.clock()
+    fields = body.model_fields_set
 
     has_single = any(
         field is not None for field in (body.scope_type, body.scope_id, body.trigger_class, body.window)
@@ -140,10 +153,38 @@ def put_admin_limits(
             )
         ]
 
-    if not entries and body.timezone is None:
-        raise ApiError(ErrorCode.invalid_argument, "Provide at least one limit or a timezone to update.")
+    has_cap_settings = bool(
+        fields.intersection({"auto_monthly_cap", "block_manual_work", "cap_notify_channel", "cap_thresholds"})
+    )
+
+    if not entries and body.timezone is None and not has_cap_settings:
+        raise ApiError(
+            ErrorCode.invalid_argument,
+            "Provide at least one limit, timezone, or cap setting to update.",
+        )
 
     validated = [_validate_entry(user.org_id, entry) for entry in entries]
+
+    # Validate M12-08 cap settings before mutating any state.
+    if "auto_monthly_cap" in fields:
+        try:
+            store_limits.validate_limit_value(body.auto_monthly_cap)
+        except ValueError as exc:
+            raise ApiError(ErrorCode.invalid_argument, str(exc)) from exc
+    if "block_manual_work" in fields and not isinstance(body.block_manual_work, bool):
+        raise ApiError(ErrorCode.invalid_argument, "block_manual_work must be a boolean.")
+    if "cap_notify_channel" in fields:
+        try:
+            app_caps.validate_cap_notify_channel(body.cap_notify_channel)
+        except ValueError as exc:
+            raise ApiError(ErrorCode.invalid_argument, str(exc)) from exc
+    if "cap_thresholds" in fields:
+        if body.cap_thresholds is None:
+            raise ApiError(ErrorCode.invalid_argument, "cap_thresholds must be a list of integers between 1 and 100.")
+        try:
+            app_caps.validate_cap_thresholds(body.cap_thresholds)
+        except ValueError as exc:
+            raise ApiError(ErrorCode.invalid_argument, str(exc)) from exc
 
     tz_name = store_limits.get_org_timezone(limit_store, user.org_id)
     if body.timezone is not None:
@@ -183,10 +224,57 @@ def put_admin_limits(
             user.id,
         )
 
+    if has_cap_settings:
+        cap_kwargs: dict[str, Any] = {}
+        store_sync_kwargs: dict[str, Any] = {}
+        if "auto_monthly_cap" in fields:
+            cap_kwargs["auto_monthly_cap"] = body.auto_monthly_cap
+        if "block_manual_work" in fields:
+            cap_kwargs["block_manual_work"] = body.block_manual_work
+            store_sync_kwargs["block_manual_work"] = body.block_manual_work
+        if "cap_notify_channel" in fields:
+            clean_channel = app_caps.validate_cap_notify_channel(body.cap_notify_channel)
+            cap_kwargs["cap_notify_channel"] = clean_channel
+            store_sync_kwargs["cap_notify_channel"] = clean_channel
+        if "cap_thresholds" in fields and body.cap_thresholds is not None:
+            clean_thresholds = app_caps.validate_cap_thresholds(body.cap_thresholds)
+            cap_kwargs["cap_thresholds"] = clean_thresholds
+            store_sync_kwargs["cap_thresholds"] = clean_thresholds
+
+        app_caps.set_org_cap_settings(
+            limit_store,
+            user.org_id,
+            updated_by=user.id,
+            at=now,
+            **cap_kwargs,
+        )
+        if store_sync_kwargs:
+            request.app.state.store.set_org_cap_settings(user.org_id, **store_sync_kwargs)
+        if "auto_monthly_cap" in fields:
+            auto_item = store_limits.list_limits(
+                limit_store,
+                user.org_id,
+                scope_type="org",
+                scope_id=user.org_id,
+                trigger_class="auto",
+                window="month",
+                at=now,
+            )
+            if auto_item and not any(
+                i["scope_type"] == "org" and i["trigger_class"] == "auto" and i["window"] == "month"
+                for i in updated
+            ):
+                updated.append(auto_item[0])
+
+    cap_settings = app_caps.get_org_cap_settings(limit_store, user.org_id)
     warnings = [item["warning"] for item in updated if item.get("warning")]
     result: dict[str, Any] = {
         "org_id": user.org_id,
         "timezone": tz_name,
+        "auto_monthly_cap": cap_settings.auto_monthly_cap,
+        "block_manual_work": cap_settings.block_manual_work,
+        "cap_notify_channel": cap_settings.cap_notify_channel,
+        "cap_thresholds": list(cap_settings.cap_thresholds),
         "items": updated,
         "warnings": warnings,
     }
