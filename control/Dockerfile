@@ -31,6 +31,7 @@ COPY db/migrations /opt/cinipal/migrations
 COPY analytics ./analytics
 COPY api ./api
 COPY common ./common
+COPY connectors ./connectors
 COPY gateway ./gateway
 COPY secrets_store ./secrets_store
 COPY tools ./tools

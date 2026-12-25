@@ -4,6 +4,7 @@
 !api
 !common
 !connector/app
+!connectors
 !control
 !db/migrations
 !gateway
