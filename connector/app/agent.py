@@ -8,6 +8,7 @@ from collections import deque
 from typing import Callable
 
 from .backends import DailyTurnCounter, normalize_backend
+from .injection import wrap_turn_input
 from .messages import redact
 
 IMAGE = os.environ.get("AGENT_IMAGE", "cinipal-agent:latest")
@@ -35,7 +36,9 @@ def docker_command(incident_id: str, turn: str, name: str) -> list[str]:
         "--network", NETWORK,
         "--cap-drop=ALL",
         "--security-opt=no-new-privileges",
-        "-e", "CLAUDE_CODE_OAUTH_TOKEN", "-e", "AGENT_BACKEND", "-e", "AGENT_MODEL", "-e", "AGENT_MODE",
+        "--read-only",
+        "--tmpfs", "/tmp:rw,noexec,nosuid,size=64m",
+        "-e", "CLAUDE_CODE_OAUTH_TOKEN", "-e", "CURSOR_API_KEY", "-e", "AGENT_BACKEND", "-e", "AGENT_MODEL", "-e", "AGENT_MODE",
         "-e", "LOKI_URL", "-e", "PROM_URL", "-e", "GRAFANA_URL",
         "-v", f"cinipal-agent-state-{incident_id}:/state",
         # Feature B: the knowledge base volume, read-only for every turn (only a click writes to it).
@@ -92,7 +95,7 @@ def run_turn(incident_id: str, turn: str, input_obj: dict, on_line: Callable[[di
 
     result = None
     try:
-        proc.stdin.write(json.dumps(input_obj) + "\n")
+        proc.stdin.write(json.dumps(wrap_turn_input(input_obj)) + "\n")
         proc.stdin.close()
         for raw in proc.stdout:
             raw = raw.strip()

@@ -1,0 +1,24 @@
+{
+  "permissions": {
+    "allow": [
+      "Shell(cinipal-logs)",
+      "Shell(cinipal-metrics)",
+      "Read(/kb/**)"
+    ],
+    "deny": [
+      "Write(**)",
+      "Edit(**)",
+      "Delete(**)",
+      "Shell(*)",
+      "Read(/proc/**)",
+      "Read(/state/**)",
+      "Shell(env *)",
+      "Shell(printenv *)",
+      "Shell(curl *)",
+      "Shell(wget *)",
+      "Shell(python*)",
+      "Shell(perl*)",
+      "Shell(base64 *)"
+    ]
+  }
+}
