@@ -626,7 +626,12 @@ def seed_builtin_tools(registry, org_id: str = DEFAULT_ORG_ID) -> list[ToolRecor
 def demo_fix_action_view() -> dict[str, dict]:
     """The connector-facing endpoint metadata generated from the canonical demo tool records."""
     return {
-        tool.name: {"path": tool.path, "param": tool.param, "service": tool.service}
+        tool.name: {
+            "path": tool.path,
+            "param": tool.param,
+            "service": tool.service,
+            "policy": ToolPermission.NEEDS_APPROVAL.value,
+        }
         for tool in DEMO_FIX_TOOLS
     }
 
