@@ -1,0 +1,177 @@
+import { screen, waitFor, within } from "@testing-library/react";
+import { http, HttpResponse } from "msw";
+import { describe, expect, it } from "vitest";
+import { type ActionActivity, type ActionPolicy, listActivity, listPolicies } from "../../api/actions";
+import { ApiError } from "../../api/client";
+import { ACCOUNTS, signInAs } from "../../mocks/accounts";
+import { db } from "../../mocks/db";
+import { renderApp } from "../../test/render";
+import { server } from "../../test/setup";
+
+const statusOf = (call: Promise<unknown>) =>
+  call.then(
+    () => 200,
+    (error: ApiError) => error.status,
+  );
+
+describe("Actions page (M04-13)", () => {
+  it("shows both tabs to an admin and blocks a member from the page, nav and API", async () => {
+    renderApp("/actions", "admin");
+    expect(await screen.findByRole("heading", { name: "Actions" })).toBeVisible();
+    const tabs = screen.getAllByRole("tab");
+    expect(tabs.map((tab) => tab.textContent)).toEqual(["Policies", "Activity"]);
+    expect(tabs[0]).toHaveAttribute("aria-selected", "true");
+    expect(tabs[1]).toHaveAttribute("aria-selected", "false");
+
+    const nav = within(screen.getByRole("navigation", { name: "Main" }));
+    expect(nav.getByRole("link", { name: "Actions" })).toBeVisible();
+
+    signInAs("member");
+    expect(await statusOf(listPolicies())).toBe(403);
+    expect(await statusOf(listActivity())).toBe(403);
+  });
+
+  it("hides Actions from a member and blocks /actions", async () => {
+    renderApp("/actions", "member");
+    expect(await screen.findByText("You do not have access to this page")).toBeVisible();
+    const nav = within(screen.getByRole("navigation", { name: "Main" }));
+    expect(nav.queryByRole("link", { name: "Actions" })).not.toBeInTheDocument();
+  });
+
+  it("lists every action from the catalog and no hard-coded entries outside it", async () => {
+    renderApp("/actions", "admin");
+    const table = await screen.findByRole("table");
+    const rows = within(table).getAllByRole("row").slice(1);
+    expect(rows).toHaveLength(db.policies.length);
+
+    const renderedCodes = rows.map((row) => row.querySelector("code.actions-code")?.textContent);
+    expect(renderedCodes).toEqual(db.policies.map((policy) => policy.action));
+
+    for (const policy of db.policies) {
+      const select = screen.getByLabelText(`Policy for ${policy.title}`) as HTMLSelectElement;
+      expect(select.value).toBe(policy.policy);
+    }
+  });
+
+  it("renders only actions returned by the catalog API when overridden", async () => {
+    const customCatalog: ActionPolicy[] = [
+      {
+        action: "flush_dns_cache",
+        title: "Flush DNS cache",
+        connection: "edge-proxy",
+        access: "write",
+        policy: "blocked",
+        required_permissions: ["actions.policy"],
+      },
+    ];
+    server.use(
+      http.get("/api/v1/actions/policies", () => HttpResponse.json({ items: customCatalog, next_cursor: null })),
+    );
+
+    renderApp("/actions", "admin");
+    const table = await screen.findByRole("table");
+    const rows = within(table).getAllByRole("row").slice(1);
+    expect(rows).toHaveLength(1);
+    expect(within(rows[0]!).getByText("Flush DNS cache")).toBeVisible();
+    expect(within(rows[0]!).getByText("flush_dns_cache")).toBeVisible();
+    expect(within(rows[0]!).getByText("edge-proxy")).toBeVisible();
+    expect(within(rows[0]!).getByText("actions.policy")).toBeVisible();
+    expect(screen.queryByText("rebuild_price_cache")).not.toBeInTheDocument();
+  });
+
+  it("edits an action policy and surfaces save errors without faking success", async () => {
+    const { user } = renderApp("/actions", "admin");
+    const select = (await screen.findByLabelText("Policy for Turn off a feature flag")) as HTMLSelectElement;
+    expect(select.value).toBe("blocked");
+
+    await user.selectOptions(select, "needs_approval");
+    await waitFor(() => expect(select.value).toBe("needs_approval"));
+    expect(await screen.findByText("Saved")).toBeVisible();
+    expect(db.policies.find((row) => row.action === "disable_flag")?.policy).toBe("needs_approval");
+
+    server.use(
+      http.put("/api/v1/actions/policies/:action", () =>
+        HttpResponse.json({ error: { code: "internal", message: "Policy store unavailable." } }, { status: 500 }),
+      ),
+    );
+    await user.selectOptions(select, "always_allow");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Policy store unavailable.");
+    expect(select.value).toBe("needs_approval");
+  });
+
+  it("switches to the Activity tab and shows status, approver and denial reason", async () => {
+    const { user } = renderApp("/actions", "admin");
+    await screen.findByRole("table");
+    await user.click(screen.getByRole("tab", { name: "Activity" }));
+
+    const table = await screen.findByRole("table");
+    const rows = within(table).getAllByRole("row").slice(1);
+    expect(rows).toHaveLength(db.activity.length);
+
+    expect(within(table).getAllByText(ACCOUNTS.admin.email).length).toBeGreaterThan(0);
+    expect(within(table).getByText("Missing required action rights")).toBeVisible();
+    expect(within(table).getByRole("link", { name: "inv-1007" })).toHaveAttribute("href", "/investigations/inv-1007");
+  });
+
+  it("filters Activity by action, connection and status and clears filters", async () => {
+    const { user } = renderApp("/actions?tab=activity", "admin");
+    await screen.findByRole("table");
+
+    await user.selectOptions(screen.getByLabelText("Filter by status"), "denied");
+    await waitFor(() => {
+      const rows = within(screen.getByRole("table")).getAllByRole("row").slice(1);
+      expect(rows).toHaveLength(1);
+      expect(within(rows[0]!).getByText("Missing required action rights")).toBeVisible();
+    });
+
+    await user.selectOptions(screen.getByLabelText("Filter by connection"), "payment-webhook");
+    expect(await screen.findByText("No matching action activity")).toBeVisible();
+
+    await user.click(screen.getByRole("button", { name: "Clear filters" }));
+    await waitFor(() => {
+      const rows = within(screen.getByRole("table")).getAllByRole("row").slice(1);
+      expect(rows).toHaveLength(db.activity.length);
+    });
+
+    await user.selectOptions(screen.getByLabelText("Filter by action"), "reload_signing_key");
+    await waitFor(() => {
+      const rows = within(screen.getByRole("table")).getAllByRole("row").slice(1);
+      expect(rows).toHaveLength(1);
+      expect(within(rows[0]!).getByText("Expired")).toBeVisible();
+    });
+  });
+
+  it("never leaks raw tool arguments or planted secrets in Activity responses or DOM", async () => {
+    const secret = "planted-secret-value-9f8e7d";
+    const poisoned = {
+      ...db.activity[0]!,
+      raw_args: { token: secret, command: "restart --password=" + secret },
+      secret,
+    } as ActionActivity & Record<string, unknown>;
+    db.activity[0] = poisoned;
+
+    signInAs("admin");
+    const response = await listActivity();
+    expect(JSON.stringify(response)).not.toContain(secret);
+    expect(JSON.stringify(response)).not.toContain("raw_args");
+
+    renderApp("/actions?tab=activity", "admin");
+    await screen.findByRole("table");
+    expect(document.body.textContent).not.toContain(secret);
+  });
+
+  it("shows error notice with retry and empty states", async () => {
+    server.use(
+      http.get("/api/v1/actions/policies", () =>
+        HttpResponse.json({ error: { code: "internal", message: "Backend down." } }, { status: 500 }),
+      ),
+    );
+    const { user } = renderApp("/actions", "admin");
+    const retry = await screen.findByRole("button", { name: "Try again" }, { timeout: 4000 });
+    expect(screen.getByRole("alert")).toHaveTextContent("Backend down.");
+
+    server.use(http.get("/api/v1/actions/policies", () => HttpResponse.json({ items: [], next_cursor: null })));
+    await user.click(retry);
+    expect(await screen.findByText("No actions in the catalog")).toBeVisible();
+  });
+});

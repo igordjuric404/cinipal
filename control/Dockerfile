@@ -1,0 +1,36 @@
+# The web app and its API: React + Vite built to static files, served by FastAPI on port 3100.
+# Stages web-dev and web-test are used by the compose services web-mock and web-unit.
+FROM node:24-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202 AS web-deps
+WORKDIR /web
+COPY control/web/package.json control/web/package-lock.json ./
+RUN npm ci --ignore-scripts --no-audit --no-fund
+COPY control/web ./
+
+FROM web-deps AS web-dev
+CMD ["npm", "run", "dev"]
+
+FROM web-deps AS web-test
+CMD ["npm", "test"]
+
+FROM web-deps AS web-build
+RUN npm run build
+# The mock API must never ship.
+RUN ! grep -rlE "mockServiceWorker|identity-provider|cinipal-mock" dist
+
+FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+WORKDIR /srv
+COPY control/requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+# The store package is shared with the connector and keeps its import name, app.store.
+COPY connector/app/__init__.py ./app/__init__.py
+COPY connector/app/store ./app/store
+COPY db/migrations /opt/cinipal/migrations
+COPY api ./api
+COPY gateway ./gateway
+COPY control/*.py ./control/
+COPY control/api ./control/api
+COPY --from=web-build /web/dist ./control/web/dist
+ENV PYTHONUNBUFFERED=1
+USER 1000
+EXPOSE 3100
+CMD ["python", "-m", "control.main"]

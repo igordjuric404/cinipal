@@ -1,10 +1,11 @@
 """Cinipal Slack connector: Bolt in Socket Mode plus a small HTTP API on 8070."""
 
+import hmac
 import os
 import sys
 
 import uvicorn
-from fastapi import Body, FastAPI, HTTPException
+from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from slack_bolt import App
 from slack_bolt.adapter.socket_mode import SocketModeHandler
@@ -12,6 +13,7 @@ from slack_bolt.request import BoltRequest
 from slack_sdk import WebClient
 
 from . import kb
+from .actor import actor_client_from_env
 from .eventlog import EventLog
 from .flow import Flow
 from .judge import START_ACTION, JudgeButton
@@ -35,15 +37,20 @@ def domain_guard(token: str) -> dict:
     return auth
 
 
-def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID):
+def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=None):
     bot_token = os.environ["SLACK_BOT_TOKEN"]
     app = App(token=bot_token)
     if store is None:
         database_url = database_url_from_env()
         migrate.apply_migrations(database_url)
         store = PostgresStore(database_url)
+    if actor_client is None:
+        actor_client = actor_client_from_env()
     events = EventLog(os.environ.get("EVENT_LOG_PATH", "/data/events.jsonl"), store=store, org_id=org_id)
-    flow = Flow(app.client, auth["user_id"], auth.get("bot_id", ""), events, store=store, org_id=org_id)
+    flow = Flow(
+        app.client, auth["user_id"], auth.get("bot_id", ""), events,
+        store=store, org_id=org_id, actor_client=actor_client,
+    )
     # Feature D2: the judge button in #incidents (connector/app/judge.py).
     # At every end of a judge incident, the fix buttons of its channel stop working; a failed
     # investigate turn ends the judge incident at once.
@@ -107,6 +114,11 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID):
     def on_runbook_submit(ack, body, view):
         flow.runbooks.on_submit(ack, body, view)
 
+    @app.command("/cinipal")
+    def on_cinipal_command(ack, command, respond):
+        ack()
+        flow.start(flow.on_slash_command, command or {}, respond)
+
     # Feature D2: the judge button.
     @app.action(START_ACTION)
     def on_start_fake_incident(ack, body):
@@ -132,9 +144,14 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID):
         return events.get(channel)
 
     @api.post("/test/slack-action")
-    def test_slack_action(payload: dict = Body(...)):
+    def test_slack_action(request: Request, payload: dict = Body(...)):
         if os.environ.get("E2E_TEST_HOOKS", "0") != "1":
             raise HTTPException(status_code=404, detail="test hooks are off")
+        expected_token = os.environ.get("E2E_TEST_TOKEN", "").strip()
+        if expected_token:
+            provided = request.headers.get("X-Cinipal-Test-Token", "")
+            if not provided or not hmac.compare_digest(provided.encode(), expected_token.encode()):
+                raise HTTPException(status_code=404, detail="test hooks are off")
         kind = payload.get("type")
         if kind == "block_actions":
             payload["_cinipal_click_source"] = "test-hook"

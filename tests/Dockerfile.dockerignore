@@ -1,5 +1,6 @@
-# The build context is the repo root. Send only the three requirement files (never .env).
+# The build context is the repo root. Send only the requirement files (never .env).
 *
 !connector/requirements.txt
+!control/requirements.txt
 !demo/requirements.txt
 !tests/requirements.txt

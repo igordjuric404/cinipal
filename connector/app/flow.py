@@ -21,6 +21,7 @@ from slack_sdk import WebClient
 
 from . import kb
 from . import messages as M
+from .actor import ActorResult
 from .agent import TIMEOUT, container_name, run_turn
 from .eventlog import EventLog
 from .runbook import Runbooks
@@ -57,6 +58,7 @@ class Flow:
         events: EventLog,
         store=None,
         org_id: str = DEFAULT_ORG_ID,
+        actor_client=None,
     ):
         self.client = client
         self.bot_user_id = bot_user_id
@@ -64,11 +66,14 @@ class Flow:
         self.events = events
         self.store = store if store is not None else events.store
         self.org_id = org_id
+        self.actor_client = actor_client
         self.lock = threading.Lock()
         self.seen_channels: set[str] = set()
         self.investigations: dict[tuple[str, str], str] = {}  # (channel id, thread_ts) -> investigation id
         self.session_rows: dict[str, str] = {}  # investigation id -> sessions.id
         self.sessions: dict[str, str] = {}  # channel id -> agent session id
+        self.session_owners: dict[str, str] = {}  # channel id -> owner_user_id
+        self.session_owner_labels: dict[str, str] = {}  # channel id -> human-readable owner label
         self.proposals: dict[str, dict] = {}  # proposal id -> {state, channel, ts, fix, plan, investigation_id}
         self.queues: dict[str, ThreadPoolExecutor] = {}  # channel id -> its turn queue (one worker)
         self.turn_numbers: dict[str, int] = {}  # channel id -> number of the last agent container
@@ -142,11 +147,14 @@ class Flow:
             if inv_id not in self.session_rows:
                 self.session_rows[inv_id] = sess["id"]
             agent_sid = sess.get("agent_session_id")
+            owner_uid = sess.get("owner_user_id")
             slack_key = inv_to_slack.get(inv_id)
-            if agent_sid and slack_key:
+            if slack_key:
                 cid, tts = slack_key
-                if tts == "" or cid not in self.sessions:
+                if agent_sid and (tts == "" or cid not in self.sessions):
                     self.sessions[cid] = agent_sid
+                if owner_uid and (tts == "" or cid not in self.session_owners):
+                    self.session_owners[cid] = owner_uid
 
         for prop in store_proposals.list_proposals(self.store, self.org_id):
             self.proposals[prop["id"]] = self._proposal_entry(prop)
@@ -174,6 +182,69 @@ class Flow:
     def update(self, channel: str, ts: str, msg: tuple[str, list]) -> None:
         text, blocks = M.redact_all(msg)
         self.client.chat_update(channel=channel, ts=ts, text=text, blocks=blocks)
+
+    def ephemeral(self, channel: str, user_id: str, text: str) -> None:
+        try:
+            self.client.chat_postEphemeral(channel=channel, user=user_id, text=M.redact(text))
+        except Exception as e:
+            print(f"ephemeral post failed: {M.redact(e)}", flush=True)
+
+    def _not_linked_message(self, reason: str) -> str:
+        if reason == "account_disabled":
+            return "Your Cinipal account is disabled. Sign in or contact an admin to approve actions."
+        return (
+            "Your Slack account is not linked to a Cinipal user. "
+            "Sign in to the web app to get a link code, then run `/cinipal link <code>` to approve actions."
+        )
+
+    def resolve_slack_actor(
+        self, user_id: str, *, team_id: str = ""
+    ) -> tuple[dict | None, ActorResult | None, str]:
+        """Verify the Slack user is human and (when configured) resolve them via the control API."""
+        if not user_id:
+            return None, None, "no user id"
+        try:
+            user = self.client.users_info(user=user_id)["user"]
+        except Exception as e:
+            return None, None, f"users.info failed: {M.redact(e)}"[:300]
+        if user.get("is_bot") or user_id == "USLACKBOT":
+            return None, ActorResult(mapped=False, is_bot=True, reason="bot"), "the user is a bot"
+        if self.actor_client is None:
+            return user, None, ""
+        resolved_team = team_id or str(user.get("team_id") or "")
+        profile = user.get("profile") or {}
+        email = profile.get("email") or None
+        actor = self.actor_client.resolve(
+            user_id, slack_team_id=resolved_team, is_bot=False, email=email
+        )
+        return user, actor, ""
+
+    def on_slash_command(self, command: dict, respond) -> None:
+        """Handle `/cinipal link <code>` to bind a Slack user to their signed-in org account."""
+        text = (command.get("text") or "").strip()
+        parts = text.split()
+        if len(parts) != 2 or parts[0].lower() != "link":
+            respond(text="Usage: `/cinipal link <code>`", response_type="ephemeral")
+            return
+        if self.actor_client is None:
+            respond(text="Account linking is not configured on this connector.", response_type="ephemeral")
+            return
+        user_id = command.get("user_id") or ""
+        team_id = command.get("team_id") or ""
+        try:
+            user = self.client.users_info(user=user_id)["user"]
+        except Exception as e:
+            respond(text=f"Could not verify your Slack user: {M.redact(e)}", response_type="ephemeral")
+            return
+        if user.get("is_bot") or user_id == "USLACKBOT":
+            respond(text="Bots cannot link a Slack account.", response_type="ephemeral")
+            return
+        email = (user.get("profile") or {}).get("email") or None
+        resolved_team = team_id or str(user.get("team_id") or "")
+        _ok, msg = self.actor_client.redeem_link_code(
+            parts[1], user_id, slack_team_id=resolved_team, is_bot=False, email=email
+        )
+        respond(text=msg, response_type="ephemeral")
 
     def fail(self, channel: str, what: str, detail: str) -> None:
         self.events.add(channel, "error", {"what": what, "detail": M.redact(detail)[:1000]})
@@ -465,14 +536,29 @@ class Flow:
                 return
         if ended:
             return self.ended_click(p, proposal_id, user_id, approve, source, ended)
-        try:
-            user = self.client.users_info(user=user_id)["user"]
-        except Exception as e:
-            print(f"click ignored: users.info failed: {M.redact(e)}", flush=True)
+        team_id = (body.get("team") or {}).get("id") or (body.get("user") or {}).get("team_id") or ""
+        user, actor, why = self.resolve_slack_actor(user_id, team_id=team_id)
+        if user is None:
+            print(f"click ignored: {why}", flush=True)
             return
-        if user.get("is_bot") or user_id == "USLACKBOT":
-            print(f"click ignored: {user_id} is a bot", flush=True)
-            return
+        if actor is not None:
+            if actor.is_bot:
+                print("click ignored: bot actor refused", flush=True)
+                return
+            if not actor.mapped or not actor.can_approve:
+                self.ephemeral(p["channel"], user_id, self._not_linked_message(actor.reason))
+                self.events.add(
+                    p["channel"],
+                    "fix_click_rejected",
+                    {
+                        "proposal_id": proposal_id,
+                        "approve": approve,
+                        "reason": actor.reason or "not_linked",
+                        "source": source,
+                    },
+                    investigation_id=p.get("investigation_id"),
+                )
+                return
         with self.lock:  # check again: a second click, or the end of a judge incident, may have come in
             ended = self._ended_text(p)
             if not ended and p["state"] != "pending":
@@ -648,6 +734,56 @@ class Flow:
             self.events.add(cid, "ask_outside", {"ts": ts, "user": user, "source": source, "channel_name": name})
             return
         question = self.question_text(event.get("text", ""))
+        requester_id = user
+        requester_label = f"<@{user}>" if user else "another user"
+        if self.actor_client is not None and user:
+            slack_user, actor, _why = self.resolve_slack_actor(user, team_id=event.get("team") or "")
+            if slack_user is not None and actor is not None and actor.mapped and actor.user_id:
+                requester_id = actor.user_id
+                requester_label = actor.email or requester_label
+
+        channel_inv_id = self.investigations.get((cid, ""))
+        sess_row = None
+        if channel_inv_id:
+            sess_row = store_sessions.get_latest_session(self.store, self.org_id, channel_inv_id)
+        with self.lock:
+            owner_id = (sess_row or {}).get("owner_user_id") or self.session_owners.get(cid)
+            owner_label = self.session_owner_labels.get(cid)
+        if owner_id and requester_id and owner_id != requester_id:
+            display_owner = owner_label or (f"<@{owner_id}>" if owner_id.startswith("U") else owner_id)
+            try:
+                self.reply(
+                    cid,
+                    thread_ts,
+                    M.ask_problem_message(
+                        f"This session belongs to {display_owner}. "
+                        "Another account cannot continue it — start a new session to ask a follow-up."
+                    ),
+                )
+            except Exception as e:
+                print(f"could not reply with session ownership notice: {M.redact(e)}", flush=True)
+                return
+            with self.lock:
+                self.asked.add((cid, ts))
+            self.events.add(
+                cid,
+                "ask_rejected",
+                {"ts": ts, "thread_ts": thread_ts, "reason": "not_session_owner", "source": source},
+                investigation_id=channel_inv_id,
+            )
+            return
+        if owner_id is None and requester_id and sess_row is not None:
+            updated_sess = store_sessions.set_owner_user_id(self.store, self.org_id, sess_row["id"], requester_id)
+            claimed_owner = (updated_sess or {}).get("owner_user_id") or requester_id
+            with self.lock:
+                self.session_owners[cid] = claimed_owner
+                if claimed_owner == requester_id:
+                    self.session_owner_labels[cid] = requester_label
+        elif owner_id is None and requester_id:
+            with self.lock:
+                self.session_owners[cid] = requester_id
+                self.session_owner_labels[cid] = requester_label
+
         try:
             reply_ts = self.reply(cid, thread_ts, M.ask_looking_message())
         except Exception as e:

@@ -21,6 +21,9 @@ services:
       # Spec 4.3.1: per-run settings.
       AGENT_MODE: ${AGENT_MODE:-real}
       E2E_TEST_HOOKS: ${E2E_TEST_HOOKS:-0}
+      E2E_TEST_TOKEN: ${E2E_TEST_TOKEN:-}
+      CINIPAL_CONTROL_URL: ${CINIPAL_CONTROL_URL:-}
+      CINIPAL_CONNECTOR_SERVICE_KEY: ${CINIPAL_CONNECTOR_SERVICE_KEY:-}
       LOKI_URL: ${LOKI_URL:-http://lgtm:3100}
       PROM_URL: ${PROM_URL:-http://lgtm:9090}
       GRAFANA_URL: ${GRAFANA_URL:-http://lgtm:3000}

@@ -31,7 +31,14 @@ GRAFANA_PUBLIC_URL = (os.environ.get("GRAFANA_PUBLIC_URL") or "http://localhost:
 DASHBOARD_PATH = "/d/acme-overview"
 
 _TOKEN_RE = re.compile(r"(xox[abpre]-[A-Za-z0-9-]+|xapp-[A-Za-z0-9-]+|sk-ant-[A-Za-z0-9_-]+)")
-_SECRET_KEYS = ("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "STANDIN_SLACK_BOT_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN")
+_SECRET_KEYS = (
+    "SLACK_BOT_TOKEN",
+    "SLACK_APP_TOKEN",
+    "STANDIN_SLACK_BOT_TOKEN",
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "CINIPAL_CONNECTOR_SERVICE_KEY",
+    "E2E_TEST_TOKEN",
+)
 
 
 def redact(text: str) -> str:
