@@ -460,8 +460,22 @@ def write_escalation_bundle(
     bundle_dir = run_dir / "escalations" / tid
     bundle_dir.mkdir(parents=True, exist_ok=True)
 
-    patch_res = _git(worktree_path, "diff", f"{config.main_branch}..{branch}", check=False)
-    (bundle_dir / "diff.patch").write_text(patch_res.stdout, encoding="utf-8")
+    ok_paths, changed_paths, _ = _diff_raw_paths(worktree_path, config.main_branch, branch)
+    safe_paths = [p for p in changed_paths if not is_credential_path(p)] if ok_paths else []
+    omitted_cred_paths = [p for p in changed_paths if is_credential_path(p)] if ok_paths else []
+    if safe_paths:
+        patch_res = _git(worktree_path, "diff", f"{config.main_branch}..{branch}", "--", *safe_paths, check=False)
+        patch_text = patch_res.stdout
+    else:
+        patch_text = ""
+    if omitted_cred_paths:
+        header = (
+            "# Omitted forbidden credential/env file(s) from escalation diff: "
+            + ", ".join(omitted_cred_paths)
+            + "\n"
+        )
+        patch_text = header + patch_text
+    (bundle_dir / "diff.patch").write_text(patch_text, encoding="utf-8")
     (bundle_dir / "last-error.log").write_text(error, encoding="utf-8")
 
     can_cloud = state.can_escalate_to_cloud()

@@ -30,6 +30,7 @@ from orchestrator.config import (  # noqa: E402
 from orchestrator.integrator import (  # noqa: E402
     check_diff_guardrails,
     verify_lock_sha256,
+    write_escalation_bundle,
 )
 from orchestrator.scheduler import (  # noqa: E402
     blocking_checkpoint_for_ticket,
@@ -556,6 +557,29 @@ def test_integration_diff_guardrails_reject_env_tracker_and_locked_files(tmp_pat
         ticket={"_text": "Regular ticket without lock auth"},
     )
     assert any("Locked file" in v and "e2e/café.txt" in v for v in unicode_violations)
+
+    # Verify escalation bundle omits committed credential files from diff.patch
+    _git(repo, "checkout", "main")
+    _git(repo, "checkout", "-b", "work/cred-bundle-test")
+    (repo / "secret.pem").write_text("TOP_SECRET_KEY_MATERIAL\n", encoding="utf-8")
+    (repo / "safe.txt").write_text("safe change\n", encoding="utf-8")
+    _git(repo, "add", "secret.pem", "safe.txt")
+    _git(repo, "commit", "-m", "worker committed secret and safe file")
+    bundle_dir = write_escalation_bundle(
+        config=cfg,
+        state=orch.state,
+        ticket={"id": "M02-01", "title": "Bad env edit", "epic": "M02", "_path": "M02-tool-layer/M02-01-env-leak.md"},
+        model="swe-2.1-medium",
+        ticket_class="standard",
+        worktree_path=repo,
+        branch="work/cred-bundle-test",
+        error="Forbidden secret/env file in diff: secret.pem",
+        run_dir=tmp_path / "run-cred",
+    )
+    patch_text = (bundle_dir / "diff.patch").read_text(encoding="utf-8")
+    assert "TOP_SECRET_KEY_MATERIAL" not in patch_text
+    assert "Omitted forbidden credential/env file(s)" in patch_text
+    assert "safe change" in patch_text
 
 
 def test_integration_worker_timeout_kills_process_group(tmp_path):
