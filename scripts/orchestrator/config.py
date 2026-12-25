@@ -40,13 +40,13 @@ class OrchestratorConfig:
     repo_root: Path
     max_workers: int = 3
     devin_bin: str = "devin"
-    standard_model: str = "swe-2.1-medium"
-    large_model: str = "swe-2.1-high"
-    risky_model: str = "swe-2.1-max"
+    standard_model: str = "swe-2-1-medium"
+    large_model: str = "swe-2-1-high"
+    risky_model: str = "swe-2-1-max"
     max_attempts: int = 2
     attempt_timeout_s: int = 1500
     review_enabled: bool = True
-    review_model: str = "swe-2.1-max"
+    review_model: str = "swe-2-1-max"
     review_batch_size: int = 3
     review_timeout_s: int = 1200
     weekly_cloud_acu_cap: float = 100.0

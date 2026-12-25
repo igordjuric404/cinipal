@@ -255,12 +255,12 @@ def test_model_routing_risky_core_uses_local_swe21_max(tmp_path):
         t = {"id": tid, "epic": epic, "size": "M"}
         assert is_risky_core_ticket(t)
         model, tclass = select_model(t, cfg)
-        assert model == "swe-2.1-max"
+        assert model == "swe-2-1-max"
         assert tclass == "risky-core"
 
     # Standard S/M -> medium; standard L/XL -> high
-    assert select_model({"id": "M02-01", "epic": "M02", "size": "M"}, cfg) == ("swe-2.1-medium", "standard")
-    assert select_model({"id": "M04-01", "epic": "M04", "size": "L"}, cfg) == ("swe-2.1-high", "standard-large")
+    assert select_model({"id": "M02-01", "epic": "M02", "size": "M"}, cfg) == ("swe-2-1-medium", "standard")
+    assert select_model({"id": "M04-01", "epic": "M04", "size": "L"}, cfg) == ("swe-2-1-high", "standard-large")
 
 
 def test_scheduler_enforces_epic_and_directory_disjointness(tmp_path):
@@ -288,9 +288,9 @@ def test_scheduler_enforces_epic_and_directory_disjointness(tmp_path):
 def test_state_crash_recovery_and_weekly_acu_cap(tmp_path):
     state_file = tmp_path / "state.json"
     st = StateStore(state_file, weekly_cloud_acu_cap=100.0)
-    st.start_attempt("M01-02", model="swe-2.1-max", ticket_class="risky-core", worktree_path=tmp_path / "wt1", branch="work/M01-02", pid=999999)
-    st.start_attempt("M06-01", model="swe-2.1-max", ticket_class="risky-core", worktree_path=tmp_path / "wt2", branch="work/M06-01", pid=999998)
-    st.start_attempt("M06-01", model="swe-2.1-max", ticket_class="risky-core", worktree_path=tmp_path / "wt2", branch="work/M06-01", pid=999998)
+    st.start_attempt("M01-02", model="swe-2-1-max", ticket_class="risky-core", worktree_path=tmp_path / "wt1", branch="work/M01-02", pid=999999)
+    st.start_attempt("M06-01", model="swe-2-1-max", ticket_class="risky-core", worktree_path=tmp_path / "wt2", branch="work/M06-01", pid=999998)
+    st.start_attempt("M06-01", model="swe-2-1-max", ticket_class="risky-core", worktree_path=tmp_path / "wt2", branch="work/M06-01", pid=999998)
 
     # Reload in a fresh StateStore simulating restart after crash
     st2 = StateStore(state_file, weekly_cloud_acu_cap=100.0)
@@ -374,9 +374,9 @@ def test_integration_parallel_workers_serialized_integrator_and_epic_push(tmp_pa
     calls = [json.loads(line) for line in calls_log.read_text(encoding="utf-8").splitlines()]
     worker_calls = [c for c in calls if not c.get("is_review")]
     by_tid = {c["ticket"]: c for c in worker_calls}
-    assert by_tid["M01-02"]["model"] == "swe-2.1-max"
-    assert by_tid["M01-03"]["model"] == "swe-2.1-max"
-    assert by_tid["M02-01"]["model"] == "swe-2.1-medium"
+    assert by_tid["M01-02"]["model"] == "swe-2-1-max"
+    assert by_tid["M01-03"]["model"] == "swe-2-1-max"
+    assert by_tid["M02-01"]["model"] == "swe-2-1-medium"
     for c in calls:
         assert c["permission_mode"] == "bypass"
         assert c["respect_workspace_trust"] == "false"
@@ -446,7 +446,7 @@ def test_integration_retry_then_succeed_and_escalation_after_two_failures(tmp_pa
     m01_calls = [c for c in calls if c["ticket"] == "M01-02"]
     m06_calls = [c for c in calls if c["ticket"] == "M06-01"]
     assert len(m01_calls) == 2 and m01_calls[1]["has_prev_failure"] is True
-    assert len(m06_calls) == 2 and all(c["model"] == "swe-2.1-max" for c in m06_calls)
+    assert len(m06_calls) == 2 and all(c["model"] == "swe-2-1-max" for c in m06_calls)
 
     # Escalation bundle & preserved worktree exist for M06-01
     m06_rec = orch.state.get_ticket("M06-01")
@@ -540,7 +540,7 @@ def test_integration_diff_guardrails_reject_env_tracker_and_locked_files(tmp_pat
         config=cfg,
         state=orch.state,
         ticket={"id": "M02-01", "title": "Bad env edit", "epic": "M02", "_path": "M02-tool-layer/M02-01-env-leak.md"},
-        model="swe-2.1-medium",
+        model="swe-2-1-medium",
         ticket_class="standard",
         worktree_path=repo,
         branch="work/cred-bundle-test",
@@ -622,7 +622,7 @@ def test_cli_status_dry_run_and_report(tmp_path, capsys):
 
     assert cli.main(["--repo", str(repo), "status"]) == 0
     out = capsys.readouterr().out
-    assert "M01-02" in out and "swe-2.1-max" in out
+    assert "M01-02" in out and "swe-2-1-max" in out
 
     assert cli.main(["--repo", str(repo), "run", "--dry-run"]) == 0
     out = capsys.readouterr().out
@@ -661,7 +661,7 @@ def test_review_trigger_policy_big_risky_vs_small_batch(tmp_path):
         review_id="r1",
         tickets=["M02-01", "M04-01", "M05-01"],
         outcome="clean",
-        model="swe-2.1-max",
+        model="swe-2-1-max",
         report_path=None,
     )
     assert st.pending_review_tickets() == []
@@ -701,7 +701,7 @@ def test_integration_review_pass_batches_small_and_triggers_immediately_on_big(t
         max_workers=1,
         devin_bin=str(fake_devin),
         review_enabled=True,
-        review_model="swe-2.1-max",
+        review_model="swe-2-1-max",
         review_batch_size=3,
         push_cadence="never",
         check_commands=[[sys.executable, "-c", "print('checks ok')"]],
@@ -724,11 +724,11 @@ def test_integration_review_pass_batches_small_and_triggers_immediately_on_big(t
     assert r2.outcome == "clean"
     assert r2.fix_commit_sha == ""
 
-    # Both reviews ran on swe-2.1-max
+    # Both reviews ran on swe-2-1-max
     calls = [json.loads(line) for line in calls_log.read_text(encoding="utf-8").splitlines()]
     rev_calls = [c for c in calls if c.get("is_review")]
     assert len(rev_calls) == 2
-    assert all(c["model"] == "swe-2.1-max" for c in rev_calls)
+    assert all(c["model"] == "swe-2-1-max" for c in rev_calls)
 
     # Review fix commit message is on main and report includes Local Review Passes
     log_out = _git(repo, "log", "--format=%s", "-n", "6").stdout.splitlines()

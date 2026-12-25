@@ -41,13 +41,13 @@ def _build_config(args: argparse.Namespace) -> OrchestratorConfig:
         repo_root=Path(args.repo).resolve(),
         max_workers=getattr(args, "workers", 3),
         devin_bin=getattr(args, "devin_bin", "devin"),
-        standard_model=getattr(args, "standard_model", "swe-2.1-medium"),
-        large_model=getattr(args, "large_model", "swe-2.1-high"),
-        risky_model=getattr(args, "risky_model", "swe-2.1-max"),
+        standard_model=getattr(args, "standard_model", "swe-2-1-medium"),
+        large_model=getattr(args, "large_model", "swe-2-1-high"),
+        risky_model=getattr(args, "risky_model", "swe-2-1-max"),
         max_attempts=getattr(args, "max_attempts", 2),
         attempt_timeout_s=getattr(args, "timeout", 1500),
         review_enabled=not getattr(args, "no_review", False),
-        review_model=getattr(args, "review_model", "swe-2.1-max"),
+        review_model=getattr(args, "review_model", "swe-2-1-max"),
         review_batch_size=getattr(args, "review_every", 3),
         review_timeout_s=getattr(args, "review_timeout", 1200),
         weekly_cloud_acu_cap=getattr(args, "cloud_acu_cap", 100.0),
@@ -236,16 +236,16 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_run = sub.add_parser("run", help="Run the parallel worktree worker pool and serialized integrator")
     p_run.add_argument("--workers", type=int, default=3, help="Number of parallel git worktree workers (default: 3)")
-    p_run.add_argument("--standard-model", default="swe-2.1-medium", help="SWE-2.1 model slug for standard S/M tickets")
-    p_run.add_argument("--large-model", default="swe-2.1-high", help="SWE-2.1 model slug for standard L/XL tickets")
+    p_run.add_argument("--standard-model", default="swe-2-1-medium", help="SWE-2.1 model slug for standard S/M tickets")
+    p_run.add_argument("--large-model", default="swe-2-1-high", help="SWE-2.1 model slug for standard L/XL tickets")
     p_run.add_argument(
         "--risky-model",
-        default="swe-2.1-max",
+        default="swe-2-1-max",
         help="SWE-2.1 model slug for risky core tickets (M01 queue/recovery, M06 redaction, M03 write gate)",
     )
     p_run.add_argument("--max-attempts", type=int, default=2, help="Hard retry cap per ticket (default: 2)")
     p_run.add_argument("--timeout", type=int, default=1500, help="Wall-clock timeout per attempt in seconds (default: 1500)")
-    p_run.add_argument("--review-model", default="swe-2.1-max", help="SWE-2.1 model slug for automated local review passes")
+    p_run.add_argument("--review-model", default="swe-2-1-max", help="SWE-2.1 model slug for automated local review passes")
     p_run.add_argument(
         "--review-every",
         type=int,
@@ -269,15 +269,15 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_status = sub.add_parser("status", help="Show ready tickets, ACU budget, and failed tickets")
     p_status.add_argument("--workers", type=int, default=3)
-    p_status.add_argument("--standard-model", default="swe-2.1-medium")
-    p_status.add_argument("--large-model", default="swe-2.1-high")
-    p_status.add_argument("--risky-model", default="swe-2.1-max")
-    p_status.add_argument("--review-model", default="swe-2.1-max")
+    p_status.add_argument("--standard-model", default="swe-2-1-medium")
+    p_status.add_argument("--large-model", default="swe-2-1-high")
+    p_status.add_argument("--risky-model", default="swe-2-1-max")
+    p_status.add_argument("--review-model", default="swe-2-1-max")
     p_status.add_argument("--review-every", type=int, default=3)
     p_status.set_defaults(func=cmd_status)
 
     p_rev = sub.add_parser("review", help="Run a local SWE-2.1 Max review pass on all pending unreviewed tickets")
-    p_rev.add_argument("--review-model", default="swe-2.1-max", help="SWE-2.1 model slug for review pass")
+    p_rev.add_argument("--review-model", default="swe-2-1-max", help="SWE-2.1 model slug for review pass")
     p_rev.add_argument("--review-timeout", type=int, default=1200, help="Wall-clock timeout in seconds (default: 1200)")
     p_rev.set_defaults(func=cmd_review)
 

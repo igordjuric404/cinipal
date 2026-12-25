@@ -13,7 +13,7 @@ Run `docs/plan/TRACKER.md` tickets locally on your machine using **Devin CLI + f
    ```bash
    python3 scripts/local_orchestrator.py discover-models
    ```
-   Pass the exact slugs via `--standard-model`, `--large-model`, and `--risky-model` if they differ from the defaults (`swe-2.1-medium`, `swe-2.1-high`, `swe-2.1-max`).
+   Pass the exact slugs via `--standard-model`, `--large-model`, and `--risky-model` if they differ from the defaults (`swe-2-1-medium`, `swe-2-1-high`, `swe-2-1-max`).
 4. **No host pip installs needed:** `scripts/local_orchestrator.py` uses Python 3.12 standard library only.
 
 ## 2. Quickstart
@@ -65,7 +65,7 @@ python3 scripts/local_orchestrator.py run --workers 3 --push-cadence epic
 
 ## 5. Automated Local Review Pass (SWE-2.1 Max)
 
-After tickets land on `main`, the orchestrator automatically runs a local `devin -p` code review pass on free **SWE-2.1 Max** (`--review-model swe-2.1-max`):
+After tickets land on `main`, the orchestrator automatically runs a local `devin -p` code review pass on free **SWE-2.1 Max** (`--review-model swe-2-1-max`):
 
 - **When it triggers:**
   - **Immediately** after any **big** (`size: L` / `XL`) or **risky-core** (`M01` queue/recovery, `M03` write gate, `M06` redaction) ticket integrates.
