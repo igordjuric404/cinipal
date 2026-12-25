@@ -7,7 +7,9 @@ import { PageHeader } from "../../ui/PageHeader";
 import { EmptyState, ErrorNotice, Loading } from "../../ui/states";
 import { ConnectForm } from "./ConnectForm";
 import { ConnectionCard } from "./ConnectionCard";
-import { getVendorAdapter, HEALTH_META, VENDOR_ADAPTERS } from "./vendors";
+import { IntegrationDetailDrawer } from "./IntegrationDetailDrawer";
+import { OpsPanels } from "./OpsPanels";
+import { getVendorAdapter, HEALTH_META, VENDOR_ADAPTERS, type VendorAdapter } from "./vendors";
 import "./integrations.css";
 
 type HealthFilter = "all" | ConnectionHealth;
@@ -18,7 +20,8 @@ function IntegrationsPage() {
   const me = useMe();
   const canManage = can(me, "connections.manage");
 
-  const [showConnectForm, setShowConnectForm] = useState(false);
+  const [activeAdapter, setActiveAdapter] = useState<VendorAdapter | null>(null);
+  const [selectedConnectionId, setSelectedConnectionId] = useState<string | null>(null);
   const [healthFilter, setHealthFilter] = useState<HealthFilter>("all");
   const [bannerMessage, setBannerMessage] = useState<string | null>(null);
 
@@ -42,8 +45,12 @@ function IntegrationsPage() {
   const visibleConnections =
     healthFilter === "all" ? connections : connections.filter((row) => row.health === healthFilter);
 
+  const selectedConnection = selectedConnectionId
+    ? connections.find((row) => row.id === selectedConnectionId) ?? null
+    : null;
+
   const handleCreated = (created: Connection) => {
-    setShowConnectForm(false);
+    setActiveAdapter(null);
     setHealthFilter("all");
     setBannerMessage(`Connected ${created.name} (read-only) — health check passed. Saved credentials are not shown.`);
   };
@@ -53,13 +60,13 @@ function IntegrationsPage() {
       <PageHeader
         title="Integrations"
         actions={
-          canManage && !showConnectForm ? (
+          canManage && !activeAdapter ? (
             <button
               type="button"
               className="button primary"
               onClick={() => {
                 setBannerMessage(null);
-                setShowConnectForm(true);
+                setActiveAdapter(grafanaAdapter);
               }}
             >
               Connect Grafana
@@ -88,11 +95,11 @@ function IntegrationsPage() {
         </div>
       )}
 
-      {canManage && showConnectForm && (
+      {canManage && activeAdapter && (
         <ConnectForm
-          adapter={grafanaAdapter}
+          adapter={activeAdapter}
           onSuccess={handleCreated}
-          onCancel={() => setShowConnectForm(false)}
+          onCancel={() => setActiveAdapter(null)}
         />
       )}
 
@@ -139,7 +146,12 @@ function IntegrationsPage() {
           ) : (
             <section className="integrations-list" aria-label="Connected integrations">
               {visibleConnections.map((connection) => (
-                <ConnectionCard key={connection.id} connection={connection} canManage={canManage} />
+                <ConnectionCard
+                  key={connection.id}
+                  connection={connection}
+                  canManage={canManage}
+                  onInspect={(conn) => setSelectedConnectionId(conn.id)}
+                />
               ))}
             </section>
           )}
@@ -151,7 +163,8 @@ function IntegrationsPage() {
           <div>
             <h2 id="adapters-heading">Available adapters</h2>
             <p className="integrations-lead">
-              Grafana is ready to connect now. Additional vendor adapters reuse this setup flow as they land.
+              Connect observability, incident paging, cloud, container, and ChatOps providers with scoped read-only
+              verification.
             </p>
           </div>
           <div className="integrations-catalog-grid">
@@ -165,25 +178,31 @@ function IntegrationsPage() {
                   <p className="integrations-hint">{adapter.description}</p>
                 </div>
                 <div>
-                  {adapter.setupSupported ? (
-                    <button
-                      type="button"
-                      className="button"
-                      onClick={() => {
-                        setBannerMessage(null);
-                        setShowConnectForm(true);
-                      }}
-                    >
-                      Configure {adapter.label}
-                    </button>
-                  ) : (
-                    <span className="integrations-pill integrations-pill-soon">Coming soon</span>
-                  )}
+                  <button
+                    type="button"
+                    className="button"
+                    onClick={() => {
+                      setBannerMessage(null);
+                      setActiveAdapter(adapter);
+                    }}
+                  >
+                    Configure {adapter.label}
+                  </button>
                 </div>
               </div>
             ))}
           </div>
         </section>
+      )}
+
+      {canManage && <OpsPanels />}
+
+      {selectedConnection && (
+        <IntegrationDetailDrawer
+          connection={selectedConnection}
+          canManage={canManage}
+          onClose={() => setSelectedConnectionId(null)}
+        />
       )}
     </div>
   );

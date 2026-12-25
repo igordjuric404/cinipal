@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { useMemo } from "react";
+import { Fragment, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import {
   type ActionActivity,
@@ -8,6 +8,7 @@ import {
   type ProposalStatus,
 } from "../../api/actions";
 import { EmptyState, ErrorNotice, Loading } from "../../ui/states";
+import { getActivityAudit } from "./opsApi";
 import { POLICIES_QUERY_KEY } from "./PoliciesTab";
 
 const STATUS_LABELS: Record<ProposalStatus, string> = {
@@ -39,8 +40,66 @@ function formatTimestamp(iso: string): string {
   }).format(date);
 }
 
+function ActivityAuditPanel({ activityId }: { activityId: string }) {
+  const auditQuery = useQuery({
+    queryKey: ["actions", "activity", activityId, "audit"],
+    queryFn: () => getActivityAudit(activityId),
+  });
+
+  if (auditQuery.isPending) return <Loading label="Loading audit trail" />;
+  if (auditQuery.isError) return <ErrorNotice error={auditQuery.error} />;
+
+  const detail = auditQuery.data;
+  return (
+    <div className="actions-audit-panel" role="region" aria-label={`Audit trail for ${activityId}`}>
+      <div className="actions-audit-meta">
+        <div>
+          <span className="muted">Runs as:</span> <strong>{detail.runs_as}</strong>
+        </div>
+        <div>
+          <span className="muted">Policy snapshot:</span> <code>{detail.policy_snapshot}</code>
+        </div>
+        <div>
+          <span className="muted">Scrubbed fields:</span>{" "}
+          {detail.redacted_fields.map((field) => (
+            <code key={field} className="actions-perm">
+              {field}
+            </code>
+          ))}
+        </div>
+      </div>
+
+      <div className="actions-audit-grid">
+        <div className="actions-audit-block">
+          <h4>Redacted arguments</h4>
+          <pre className="actions-audit-pre">{JSON.stringify(detail.redacted_arguments, null, 2)}</pre>
+        </div>
+
+        <div className="actions-audit-block">
+          <h4>Audit trail</h4>
+          <ol className="actions-audit-timeline">
+            {detail.audit_trail.map((step, idx) => (
+              <li key={`${step.stage}-${idx}`} className="actions-audit-step">
+                <div className="actions-audit-step-head">
+                  <strong>{step.stage}</strong>
+                  <span className="muted">{step.actor}</span>
+                  <time className="actions-time" dateTime={step.timestamp}>
+                    {formatTimestamp(step.timestamp)}
+                  </time>
+                </div>
+                <p>{step.detail}</p>
+              </li>
+            ))}
+          </ol>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function ActivityTab() {
   const [searchParams, setSearchParams] = useSearchParams();
+  const [expandedId, setExpandedId] = useState<string | null>(null);
   const actionFilter = searchParams.get("action") ?? "";
   const connectionFilter = searchParams.get("connection") ?? "";
   const rawStatus = searchParams.get("status") ?? "";
@@ -90,6 +149,7 @@ export function ActivityTab() {
     if (value) next.set(key, value);
     else next.delete(key);
     setSearchParams(next, { replace: true });
+    setExpandedId(null);
   };
 
   const clearFilters = () => {
@@ -98,6 +158,7 @@ export function ActivityTab() {
     next.delete("connection");
     next.delete("status");
     setSearchParams(next, { replace: true });
+    setExpandedId(null);
   };
 
   const hasFilters = Boolean(actionFilter || connectionFilter || statusFilter);
@@ -189,54 +250,76 @@ export function ActivityTab() {
                 <th scope="col">Investigation</th>
                 <th scope="col">Proposed</th>
                 <th scope="col">Decided</th>
+                <th scope="col">Audit</th>
               </tr>
             </thead>
             <tbody>
               {activityQuery.data.items.map((row) => {
                 const title = policyTitleByAction.get(row.action);
+                const isExpanded = expandedId === row.id;
                 return (
-                  <tr key={row.id}>
-                    <td>
-                      <div className="actions-name">
-                        {title && <span className="actions-title">{title}</span>}
-                        <code className="actions-code">{row.action}</code>
-                      </div>
-                    </td>
-                    <td>{row.connection}</td>
-                    <td>
-                      <span className={`actions-badge actions-badge-${row.status}`}>
-                        {STATUS_LABELS[row.status]}
-                      </span>
-                    </td>
-                    <td>
-                      <div className="actions-decision">
-                        {row.approved_by && <span title={row.approved_by.id}>{row.approved_by.email}</span>}
-                        {row.denial_reason && (
-                          <span className="actions-denial" title={row.denial_reason}>
-                            {DENIAL_LABELS[row.denial_reason]}
-                          </span>
-                        )}
-                        {!row.approved_by && !row.denial_reason && <span className="muted">—</span>}
-                      </div>
-                    </td>
-                    <td>
-                      <Link to={`/investigations/${row.investigation_id}`}>{row.investigation_id}</Link>
-                    </td>
-                    <td className="actions-time">
-                      <time dateTime={row.proposed_at} title={row.proposed_at}>
-                        {formatTimestamp(row.proposed_at)}
-                      </time>
-                    </td>
-                    <td className="actions-time">
-                      {row.decided_at ? (
-                        <time dateTime={row.decided_at} title={row.decided_at}>
-                          {formatTimestamp(row.decided_at)}
+                  <Fragment key={row.id}>
+                    <tr>
+                      <td>
+                        <div className="actions-name">
+                          {title && <span className="actions-title">{title}</span>}
+                          <code className="actions-code">{row.action}</code>
+                        </div>
+                      </td>
+                      <td>{row.connection}</td>
+                      <td>
+                        <span className={`actions-badge actions-badge-${row.status}`}>
+                          {STATUS_LABELS[row.status]}
+                        </span>
+                      </td>
+                      <td>
+                        <div className="actions-decision">
+                          {row.approved_by && <span title={row.approved_by.id}>{row.approved_by.email}</span>}
+                          {row.denial_reason && (
+                            <span className="actions-denial" title={row.denial_reason}>
+                              {DENIAL_LABELS[row.denial_reason]}
+                            </span>
+                          )}
+                          {!row.approved_by && !row.denial_reason && <span className="muted">—</span>}
+                        </div>
+                      </td>
+                      <td>
+                        <Link to={`/investigations/${row.investigation_id}`}>{row.investigation_id}</Link>
+                      </td>
+                      <td className="actions-time">
+                        <time dateTime={row.proposed_at} title={row.proposed_at}>
+                          {formatTimestamp(row.proposed_at)}
                         </time>
-                      ) : (
-                        "—"
-                      )}
-                    </td>
-                  </tr>
+                      </td>
+                      <td className="actions-time">
+                        {row.decided_at ? (
+                          <time dateTime={row.decided_at} title={row.decided_at}>
+                            {formatTimestamp(row.decided_at)}
+                          </time>
+                        ) : (
+                          "—"
+                        )}
+                      </td>
+                      <td>
+                        <button
+                          type="button"
+                          className="button actions-expand-btn"
+                          aria-expanded={isExpanded}
+                          aria-label={`${isExpanded ? "Hide" : "Inspect"} audit for ${row.id}`}
+                          onClick={() => setExpandedId(isExpanded ? null : row.id)}
+                        >
+                          {isExpanded ? "Hide" : "Inspect"}
+                        </button>
+                      </td>
+                    </tr>
+                    {isExpanded && (
+                      <tr className="actions-audit-row">
+                        <td colSpan={8}>
+                          <ActivityAuditPanel activityId={row.id} />
+                        </td>
+                      </tr>
+                    )}
+                  </Fragment>
                 );
               })}
             </tbody>

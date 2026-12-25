@@ -12,6 +12,7 @@ import { formatExactTime, formatRelativeTime, getVendorAdapter, HEALTH_META } fr
 interface ConnectionCardProps {
   connection: Connection;
   canManage: boolean;
+  onInspect?: (connection: Connection) => void;
 }
 
 interface CardFeedback {
@@ -19,7 +20,7 @@ interface CardFeedback {
   message: string;
 }
 
-export function ConnectionCard({ connection, canManage }: ConnectionCardProps) {
+export function ConnectionCard({ connection, canManage, onInspect }: ConnectionCardProps) {
   const queryClient = useQueryClient();
   const adapter = getVendorAdapter(connection.vendor);
   const healthMeta = HEALTH_META[connection.health];
@@ -172,47 +173,60 @@ export function ConnectionCard({ connection, canManage }: ConnectionCardProps) {
         </div>
       )}
 
-      {canManage && (
+      {(canManage || onInspect) && (
         <div className="integrations-card-actions">
-          <button
-            type="button"
-            className="button"
-            onClick={() => {
-              setFeedback(null);
-              testMutation.mutate();
-            }}
-            disabled={isRevoked || busy}
-            title={isRevoked ? "Revoked connections cannot run queries" : adapter.testSummary}
-          >
-            {testMutation.isPending ? "Testing…" : "Test"}
-          </button>
-
-          <button
-            type="button"
-            className="button"
-            onClick={() => {
-              setShowRevokeConfirm(false);
-              setRotateError(null);
-              setShowRotate((open) => !open);
-            }}
-            disabled={isRevoked || busy}
-          >
-            Rotate token
-          </button>
-
-          {!isRevoked && (
+          {onInspect && (
             <button
               type="button"
-              className="button integrations-button-danger"
-              onClick={() => {
-                setShowRotate(false);
-                setRotateError(null);
-                setShowRevokeConfirm((open) => !open);
-              }}
-              disabled={busy}
+              className="button"
+              onClick={() => onInspect(connection)}
             >
-              Revoke
+              Details
             </button>
+          )}
+          {canManage && (
+            <>
+              <button
+                type="button"
+                className="button"
+                onClick={() => {
+                  setFeedback(null);
+                  testMutation.mutate();
+                }}
+                disabled={isRevoked || busy}
+                title={isRevoked ? "Revoked connections cannot run queries" : adapter.testSummary}
+              >
+                {testMutation.isPending ? "Testing…" : "Test"}
+              </button>
+
+              <button
+                type="button"
+                className="button"
+                onClick={() => {
+                  setShowRevokeConfirm(false);
+                  setRotateError(null);
+                  setShowRotate((open) => !open);
+                }}
+                disabled={isRevoked || busy}
+              >
+                Rotate token
+              </button>
+
+              {!isRevoked && (
+                <button
+                  type="button"
+                  className="button integrations-button-danger"
+                  onClick={() => {
+                    setShowRotate(false);
+                    setRotateError(null);
+                    setShowRevokeConfirm((open) => !open);
+                  }}
+                  disabled={busy}
+                >
+                  Revoke
+                </button>
+              )}
+            </>
           )}
         </div>
       )}

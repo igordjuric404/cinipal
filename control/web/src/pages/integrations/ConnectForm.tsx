@@ -1,7 +1,8 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useEffect, useState } from "react";
 import { ApiError } from "../../api/client";
-import { type Connection, createConnection } from "../../api/connections";
+import type { Connection } from "../../api/connections";
+import { createCatalogConnection } from "./opsApi";
 import type { VendorAdapter } from "./vendors";
 
 interface ConnectFormProps {
@@ -17,10 +18,17 @@ export function ConnectForm({ adapter, onSuccess, onCancel }: ConnectFormProps) 
   const [token, setToken] = useState("");
   const [validationError, setValidationError] = useState<string | null>(null);
 
+  useEffect(() => {
+    setName(adapter.defaultName);
+    setUrl(adapter.urlPlaceholder);
+    setToken("");
+    setValidationError(null);
+  }, [adapter.id, adapter.defaultName, adapter.urlPlaceholder]);
+
   const mutation = useMutation({
     mutationFn: () =>
-      createConnection({
-        vendor: "grafana",
+      createCatalogConnection({
+        vendor: adapter.id,
         name: name.trim(),
         url: url.trim(),
         token,
@@ -71,6 +79,15 @@ export function ConnectForm({ adapter, onSuccess, onCancel }: ConnectFormProps) 
         <span className="integrations-pill integrations-pill-access">Read-only by default</span>
       </div>
 
+      <div className="integrations-scopes-row" aria-label="Requested scopes">
+        <span className="integrations-hint">Requested scopes:</span>
+        {adapter.scopes.map((scope) => (
+          <code key={scope} className="integrations-scope-chip">
+            {scope}
+          </code>
+        ))}
+      </div>
+
       <form className="integrations-form" onSubmit={handleSubmit} noValidate>
         <div className="integrations-field-grid">
           <div className="integrations-field">
@@ -112,7 +129,7 @@ export function ConnectForm({ adapter, onSuccess, onCancel }: ConnectFormProps) 
             value={token}
             onChange={(event) => setToken(event.target.value)}
             autoComplete="off"
-            placeholder="glsa_••••••••••••"
+            placeholder={adapter.tokenPlaceholder}
             disabled={mutation.isPending}
             required
           />

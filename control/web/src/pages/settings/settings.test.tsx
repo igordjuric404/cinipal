@@ -203,4 +203,23 @@ describe("Settings page (M04-14)", () => {
     await user.click(within(accountSection).getByRole("button", { name: "Sign out" }));
     expect(await screen.findByRole("heading", { name: "Sign in" })).toBeVisible();
   });
+
+  it("renders mock usage burndown preview, fleshed-out Channel management, and Infrastructure (Connectors)", async () => {
+    const { user } = renderApp("/settings/usage", "admin");
+    expect(await screen.findByRole("region", { name: "Mock usage breakdown and monthly burndown preview" })).toBeVisible();
+    expect(screen.getByRole("img", { name: "Settings monthly credit burndown preview chart" })).toBeVisible();
+    expect(screen.getByText("Automated alert investigations")).toBeVisible();
+
+    const nav = within(screen.getByRole("navigation", { name: "Settings sections" }));
+    await user.click(nav.getByRole("link", { name: "Channel management" }));
+    expect(await screen.findByLabelText("Channel naming prefix")).toBeVisible();
+    expect(screen.getByText("#orders-sync-alerts")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Save channel defaults" }));
+    expect(await screen.findByText("Channel settings saved")).toBeVisible();
+
+    await user.click(nav.getByRole("link", { name: "Infrastructure (Connectors)" }));
+    expect(await screen.findByText("Connector runtime & security posture")).toBeVisible();
+    expect(await screen.findByText("local-demo-lgtm")).toBeVisible();
+    expect(await screen.findByText("Connected infrastructure tools")).toBeVisible();
+  });
 });
