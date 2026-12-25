@@ -141,8 +141,9 @@ M10, M12 and M13 fill in when their dependencies are done.
 ### Definition of done
 - Every acceptance criterion is checked off in the ticket file.
 - Unit tests in `tests/` cover the new code; `make test` and `make lint` pass.
-- Locked files (`e2e/`, `agent/fixtures/`, `deploy/sim/`) are unchanged. New end-to-end checks go in new,
-  unlocked files.
+- Locked files (`e2e/`, `agent/fixtures/`, `deploy/sim/`) are unchanged unless the ticket needs a change
+  (in which case run `make lock` and log which file changed and why in the tracker, decision D5). New end-to-end
+  checks go in new, unlocked files.
 - `CLAUDE.md`, `README.md` and the docs say how the new part works when that changes (commands, state, gotchas).
 - No secrets in code, logs or tickets. Only synthetic data and the test Slack workspace.
 - The ticket's status is `done`, `make plan` passes, and the activity log has a line.
@@ -153,8 +154,11 @@ M10, M12 and M13 fill in when their dependencies are done.
 log). Change the `status:` line in the ticket file, then run `make plan`.
 
 ### Repository rules that apply to all plan work
-- Agents never commit, push, open pull requests or deploy. The owner does that.
-- Never run `make lock`.
+- The build agent commits one ticket per commit on `main` after its tests pass, with message
+  `<ticket id>: <title>` (decision D6; see `CLAUDE.md` and `HANDOVER.md`). Never commit `.env` or other secrets.
+- Locked files (`e2e/`, `agent/fixtures/`, `deploy/sim/`) may change when a ticket needs it: prefer additive,
+  backward-compatible changes, run `make lock`, and add a line to the tracker's activity log saying which file
+  changed and why (decision D5).
 - The agent stays read-only. Writes happen only in plain code, after the policy engine allows them.
 - No incident kind id in `connector/` or `agent/prompt-*.md` (`tests/test_consistency.py`).
 
