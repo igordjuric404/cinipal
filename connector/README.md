@@ -28,6 +28,13 @@ Channels named `inc-preflight-...` get a one-button message instead (preflight s
 | `GET /healthz` | `{ok, socket_mode, bot_user_id, team_domain}`. 503 while Socket Mode is not connected. |
 | `GET /events?channel=<id>` | Event log of one incident. Without `channel`: all events. |
 | `POST /test/slack-action` | Only with `E2E_TEST_HOOKS=1`. Body: a `block_actions` payload. The event `fix_approved` then has `click_source: "test-hook"`. |
+| `POST /skills` | Create a skill. Body: the bytes of a `SKILL.md`. Any upload file name is ignored. |
+| `PUT /skills/<name>/SKILL.md` | The same; 400 when the front matter `name` is not `<name>`. |
+| `PUT /skills/<name>/<path>` | Store one supporting file. 409 before the skill exists. |
+| `GET /skills`, `GET /skills/<name>` | Name and description of every published skill; one skill with its body. |
+
+The `/skills` routes are internal until the public API has them. They need `Authorization: Bearer $SKILLS_API_KEY`, because
+agent containers can reach this port; without the setting they return 404. Rules: `docs/knowledge-base.md`.
 
 Event log: Postgres table `events`, read at `GET /events` as `{id, ts, incident_id, type, data}`. Each event also writes one
 append-only row to `audit_events` (`app/audit.py`): the same id, identity fields and references only, no results or parameters. The parameters,
@@ -47,6 +54,7 @@ first start.
 | `app/outbound.py` | HTTP client for integration calls (`orders-sync`). Each call writes one `integration_call` row to `audit_events`. |
 | `app/eventlog.py` | JSON-lines event log with an index in memory. |
 | `app/kb.py` | Knowledge base: seeding the volume, front matter, "seen before" count, runbook and note writes. |
+| `app/skills.py`, `app/skills_api.py` | Skill store: the `SKILL.md` rules, saving and reading; the internal `/skills` routes. |
 | `app/runbook.py` | Feature B: the runbook draft turn, its buttons, the edit modal, saved drafts. |
 | `app/issues.py`, `app/issue_match.py` | After the root cause: link the investigation to a known issue (same component, similar cause text), or propose a new issue. Only a click creates an issue or removes a link. |
 | `app/judge.py` | Demo only: the pinned judge button in `#incidents` and its guards. |
