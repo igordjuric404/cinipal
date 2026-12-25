@@ -1,0 +1,11 @@
+# M13-04 Change-gate thresholds (D17 proposed defaults).
+quality:
+  min_pass_rate: 0.80
+  max_pass_rate_drop: 0.05
+
+cost:
+  max_increase_pct: 15.0
+
+latency:
+  max_p50_increase_pct: 20.0
+  max_p90_increase_pct: 20.0

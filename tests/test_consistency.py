@@ -12,6 +12,11 @@ import json
 import re
 
 import faults
+from app import kb
+from app import messages as M
+from app import metering
+from app.store import CANDIDATE_COMPONENTS, HYPOTHESIS_STATUSES
+from conftest import ROOT, load_oracle
 from tools.registry import (
     AGENT_READ_TOOLS,
     DEFAULT_ORG_ID,
@@ -21,10 +26,6 @@ from tools.registry import (
     seed_builtin_tools,
     seed_demo_tools,
 )
-from app import messages as M
-from app import metering
-from app.store import CANDIDATE_COMPONENTS, HYPOTHESIS_STATUSES
-from conftest import ROOT, load_oracle
 
 ORACLE = load_oracle()
 SCHEMA = json.loads((ROOT / "agent" / "schema-investigate.json").read_text())
@@ -139,3 +140,18 @@ def test_flow_runs_fixes_through_the_action_executor_only():
     source = ast.unparse(execute)
     assert "executor.execute(" in source
     assert "urllib" not in source and "self.outbound" not in source and "/admin/fix" not in source
+
+
+def test_kb_alert_front_matter_names_only_grafana_rules():
+    titles = set()
+    for path in sorted((ROOT / "demo" / "grafana" / "alerting").glob("*.yaml")):
+        for line in path.read_text().splitlines():
+            stripped = line.strip()
+            if stripped.startswith("title: "):
+                titles.add(stripped.removeprefix("title: ").strip())
+    assert {"StalePrices", "OrdersSyncErrors", "OrderQueueBacklog", "PaymentWebhookFailures"} == titles
+    used = set()
+    for path in sorted((ROOT / "kb" / "runbooks").glob("*.md")):
+        used.update(kb.front_matter_alerts(path.read_text()))
+    assert used
+    assert used <= titles

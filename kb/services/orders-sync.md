@@ -1,3 +1,7 @@
+---
+summary: orders-sync service card with components, alert rules StalePrices OrdersSyncErrors OrderQueueBacklog, metrics, log queries and fix actions.
+---
+
 # Service card: orders-sync
 
 Company: Acme (fictional). Team: Pricing and Orders. On-call engineer: Ana.
