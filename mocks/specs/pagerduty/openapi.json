@@ -1,0 +1,151 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "PagerDuty REST API v2 (Cinipal pinned subset)",
+    "version": "2.0.0",
+    "x-source-url": "https://raw.githubusercontent.com/PagerDuty/api-schema/main/reference/REST/openapiv3.json",
+    "x-pinned-date": "2026-12-25"
+  },
+  "components": {
+    "securitySchemes": {
+      "tokenAuth": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "Authorization"
+      }
+    },
+    "schemas": {
+      "ErrorResponse": {
+        "type": "object",
+        "required": ["error"],
+        "properties": {
+          "error": {
+            "type": "object",
+            "required": ["message", "code"],
+            "properties": {
+              "message": {"type": "string"},
+              "code": {"type": "integer"},
+              "errors": {"type": "array", "items": {"type": "string"}}
+            }
+          }
+        }
+      },
+      "Incident": {
+        "type": "object",
+        "required": ["id", "incident_number", "title", "status", "urgency", "created_at", "service"],
+        "properties": {
+          "id": {"type": "string"},
+          "incident_number": {"type": "integer"},
+          "title": {"type": "string"},
+          "status": {"type": "string", "enum": ["triggered", "acknowledged", "resolved"]},
+          "urgency": {"type": "string", "enum": ["high", "low"]},
+          "created_at": {"type": "string"},
+          "service": {
+            "type": "object",
+            "required": ["id", "summary"],
+            "properties": {
+              "id": {"type": "string"},
+              "summary": {"type": "string"}
+            }
+          }
+        }
+      },
+      "IncidentList": {
+        "type": "object",
+        "required": ["incidents", "limit", "offset", "more"],
+        "properties": {
+          "incidents": {"type": "array", "items": {"$ref": "#/components/schemas/Incident"}},
+          "limit": {"type": "integer"},
+          "offset": {"type": "integer"},
+          "more": {"type": "boolean"},
+          "total": {"type": "integer"}
+        }
+      },
+      "IncidentEnvelope": {
+        "type": "object",
+        "required": ["incident"],
+        "properties": {
+          "incident": {"$ref": "#/components/schemas/Incident"}
+        }
+      },
+      "UpdateIncidentRequest": {
+        "type": "object",
+        "required": ["incident"],
+        "properties": {
+          "incident": {
+            "type": "object",
+            "required": ["type", "status"],
+            "properties": {
+              "type": {"type": "string", "enum": ["incident_reference", "incident"]},
+              "status": {"type": "string", "enum": ["acknowledged", "resolved"]},
+              "resolution": {"type": "string"}
+            }
+          }
+        }
+      },
+      "Service": {
+        "type": "object",
+        "required": ["id", "name", "status"],
+        "properties": {
+          "id": {"type": "string"},
+          "name": {"type": "string"},
+          "status": {"type": "string"}
+        }
+      },
+      "ServiceList": {
+        "type": "object",
+        "required": ["services", "limit", "offset", "more"],
+        "properties": {
+          "services": {"type": "array", "items": {"$ref": "#/components/schemas/Service"}},
+          "limit": {"type": "integer"},
+          "offset": {"type": "integer"},
+          "more": {"type": "boolean"}
+        }
+      }
+    }
+  },
+  "paths": {
+    "/incidents": {
+      "get": {
+        "operationId": "listIncidents",
+        "responses": {
+          "200": {"description": "OK", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/IncidentList"}}}},
+          "401": {"description": "Unauthorized", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorResponse"}}}},
+          "429": {"description": "Rate limited", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorResponse"}}}}
+        }
+      }
+    },
+    "/incidents/{id}": {
+      "get": {
+        "operationId": "getIncident",
+        "responses": {
+          "200": {"description": "OK", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/IncidentEnvelope"}}}},
+          "401": {"description": "Unauthorized", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorResponse"}}}},
+          "404": {"description": "Not Found", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorResponse"}}}}
+        }
+      },
+      "put": {
+        "operationId": "updateIncident",
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/UpdateIncidentRequest"}}}
+        },
+        "responses": {
+          "200": {"description": "OK", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/IncidentEnvelope"}}}},
+          "400": {"description": "Bad Request", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorResponse"}}}},
+          "401": {"description": "Unauthorized", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorResponse"}}}},
+          "404": {"description": "Not Found", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorResponse"}}}}
+        }
+      }
+    },
+    "/services": {
+      "get": {
+        "operationId": "listServices",
+        "responses": {
+          "200": {"description": "OK", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ServiceList"}}}},
+          "401": {"description": "Unauthorized", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorResponse"}}}}
+        }
+      }
+    }
+  }
+}

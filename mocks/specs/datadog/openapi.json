@@ -1,0 +1,199 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "Datadog API v1/v2 (Cinipal pinned subset)",
+    "version": "1.0.0",
+    "x-source-url": "https://raw.githubusercontent.com/DataDog/datadog-api-client-python/master/.generator/schemas/v1/openapi.yaml",
+    "x-pinned-date": "2026-12-25"
+  },
+  "components": {
+    "securitySchemes": {
+      "apiKeyAuth": {"type": "apiKey", "in": "header", "name": "DD-API-KEY"},
+      "appKeyAuth": {"type": "apiKey", "in": "header", "name": "DD-APPLICATION-KEY"}
+    },
+    "schemas": {
+      "APIErrorResponse": {
+        "type": "object",
+        "required": ["errors"],
+        "properties": {
+          "errors": {"type": "array", "items": {"type": "string"}}
+        }
+      },
+      "Monitor": {
+        "type": "object",
+        "required": ["id", "name", "type", "query", "overall_state", "muted"],
+        "properties": {
+          "id": {"type": "integer"},
+          "name": {"type": "string"},
+          "type": {"type": "string"},
+          "query": {"type": "string"},
+          "overall_state": {"type": "string", "enum": ["OK", "Alert", "Warn", "No Data"]},
+          "muted": {"type": "boolean"},
+          "tags": {"type": "array", "items": {"type": "string"}}
+        }
+      },
+      "CreateEventRequest": {
+        "type": "object",
+        "required": ["title", "text"],
+        "properties": {
+          "title": {"type": "string"},
+          "text": {"type": "string"},
+          "tags": {"type": "array", "items": {"type": "string"}},
+          "alert_type": {"type": "string", "enum": ["error", "warning", "info", "success"]}
+        }
+      },
+      "Event": {
+        "type": "object",
+        "required": ["id", "title", "text", "date_happened"],
+        "properties": {
+          "id": {"type": "integer"},
+          "title": {"type": "string"},
+          "text": {"type": "string"},
+          "date_happened": {"type": "integer"},
+          "tags": {"type": "array", "items": {"type": "string"}}
+        }
+      },
+      "EventCreateResponse": {
+        "type": "object",
+        "required": ["status", "event"],
+        "properties": {
+          "status": {"type": "string"},
+          "event": {"$ref": "#/components/schemas/Event"}
+        }
+      },
+      "EventListResponse": {
+        "type": "object",
+        "required": ["events"],
+        "properties": {
+          "events": {"type": "array", "items": {"$ref": "#/components/schemas/Event"}}
+        }
+      },
+      "LogsSearchRequest": {
+        "type": "object",
+        "properties": {
+          "filter": {
+            "type": "object",
+            "properties": {
+              "query": {"type": "string"},
+              "from": {"type": "string"},
+              "to": {"type": "string"}
+            }
+          },
+          "page": {
+            "type": "object",
+            "properties": {
+              "limit": {"type": "integer"},
+              "cursor": {"type": "string"}
+            }
+          }
+        }
+      },
+      "LogsSearchResponse": {
+        "type": "object",
+        "required": ["data", "meta"],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["id", "type", "attributes"],
+              "properties": {
+                "id": {"type": "string"},
+                "type": {"type": "string"},
+                "attributes": {
+                  "type": "object",
+                  "required": ["service", "message", "status", "timestamp"],
+                  "properties": {
+                    "service": {"type": "string"},
+                    "message": {"type": "string"},
+                    "status": {"type": "string"},
+                    "timestamp": {"type": "string"}
+                  }
+                }
+              }
+            }
+          },
+          "meta": {
+            "type": "object",
+            "properties": {
+              "page": {
+                "type": "object",
+                "properties": {
+                  "after": {"type": "string", "nullable": true}
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "paths": {
+    "/api/v1/monitor": {
+      "get": {
+        "operationId": "ListMonitors",
+        "responses": {
+          "200": {"description": "OK", "content": {"application/json": {"schema": {"type": "array", "items": {"$ref": "#/components/schemas/Monitor"}}}}},
+          "403": {"description": "Forbidden", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/APIErrorResponse"}}}},
+          "429": {"description": "Rate limited", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/APIErrorResponse"}}}}
+        }
+      }
+    },
+    "/api/v1/monitor/{monitor_id}": {
+      "get": {
+        "operationId": "GetMonitor",
+        "responses": {
+          "200": {"description": "OK", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Monitor"}}}},
+          "403": {"description": "Forbidden", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/APIErrorResponse"}}}},
+          "404": {"description": "Not Found", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/APIErrorResponse"}}}}
+        }
+      }
+    },
+    "/api/v1/monitor/{monitor_id}/mute": {
+      "post": {
+        "operationId": "MuteMonitor",
+        "responses": {
+          "200": {"description": "OK", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Monitor"}}}},
+          "403": {"description": "Forbidden", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/APIErrorResponse"}}}},
+          "404": {"description": "Not Found", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/APIErrorResponse"}}}}
+        }
+      }
+    },
+    "/api/v1/events": {
+      "get": {
+        "operationId": "ListEvents",
+        "responses": {
+          "200": {"description": "OK", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/EventListResponse"}}}},
+          "403": {"description": "Forbidden", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/APIErrorResponse"}}}}
+        }
+      },
+      "post": {
+        "operationId": "CreateEvent",
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/CreateEventRequest"}}}
+        },
+        "responses": {
+          "202": {"description": "Accepted", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/EventCreateResponse"}}}},
+          "400": {"description": "Bad Request", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/APIErrorResponse"}}}},
+          "403": {"description": "Forbidden", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/APIErrorResponse"}}}}
+        }
+      }
+    },
+    "/api/v2/logs/events/search": {
+      "post": {
+        "operationId": "ListLogs",
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/LogsSearchRequest"}}}
+        },
+        "responses": {
+          "200": {"description": "OK", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/LogsSearchResponse"}}}},
+          "400": {"description": "Bad Request", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/APIErrorResponse"}}}},
+          "403": {"description": "Forbidden", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/APIErrorResponse"}}}},
+          "429": {"description": "Rate limited", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/APIErrorResponse"}}}}
+        }
+      }
+    }
+  }
+}
