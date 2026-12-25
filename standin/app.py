@@ -135,6 +135,35 @@ def _hhmmss(ts: str) -> str:
 CONNECTOR_URL = os.environ.get("CONNECTOR_URL", "http://connector:8070")
 
 
+def forward_to_control_ingest(body: dict) -> dict | None:
+    """Forward a Grafana alert payload to the control-plane alert webhook when configured.
+
+    Best-effort so the demo Slack channel flow and locked e2e continue uninterrupted when
+    the control plane or alert connection token is not configured.
+    """
+    control_url = os.environ.get("CINIPAL_CONTROL_URL", "").strip().rstrip("/")
+    conn_id = os.environ.get("STANDIN_ALERT_CONNECTION_ID", "").strip()
+    token = os.environ.get("STANDIN_ALERT_TOKEN", "").strip()
+    if not (control_url and conn_id and token):
+        return None
+    url = f"{control_url}/hooks/alerts/{urllib.parse.quote(conn_id, safe='')}"
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(body).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {token}",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except Exception as e:  # noqa: BLE001 - demo channel flow must not break
+        print(f"standin: control alert ingest call failed: {type(e).__name__}", flush=True)
+        return None
+
+
 def _esc(text: str) -> str:
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
@@ -340,6 +369,7 @@ def resolve_incident(inc: dict) -> None:
 @api.post("/alert")
 async def alert(request: Request):
     body = await request.json()
+    forward_to_control_ingest(body)
     with LOCK:
         items = load()
         for a in body.get("alerts", []):

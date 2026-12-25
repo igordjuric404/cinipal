@@ -3,6 +3,7 @@
     "allow": [
       "Shell(cinipal-logs)",
       "Shell(cinipal-metrics)",
+      "Shell(cinipal-knowledge)",
       "Read(/kb/**)"
     ],
     "deny": [

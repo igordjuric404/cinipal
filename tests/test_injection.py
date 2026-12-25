@@ -41,7 +41,14 @@ def _parse_agent_entry_tools() -> tuple[set[str], list[str], list[str]]:
     text = (ROOT / "agent" / "bin" / "cinipal-agent").read_text(encoding="utf-8")
     tools_match = re.search(r'--tools\s+"([^"]+)"', text)
     assert tools_match, "Could not find --tools declaration in agent/bin/cinipal-agent"
-    tools = {t.strip() for t in tools_match.group(1).split(",") if t.strip()}
+    raw_tools = tools_match.group(1).strip()
+    if raw_tools.startswith("$"):
+        var_name = raw_tools.lstrip("$").strip("{}")
+        assignments = re.findall(rf'\b{re.escape(var_name)}="([^"]+)"', text)
+        assert assignments, f"Could not resolve {raw_tools} in agent/bin/cinipal-agent"
+        tools = {t.strip() for val in assignments for t in val.split(",") if t.strip()}
+    else:
+        tools = {t.strip() for t in raw_tools.split(",") if t.strip()}
 
     allowed_match = re.search(r"--allowedTools\s+([^\n]+)", text)
     assert allowed_match, "Could not find --allowedTools declaration in agent/bin/cinipal-agent"
@@ -71,7 +78,11 @@ def _is_tool_call_permitted(call_spec: str, tools: set[str], allowed: list[str],
     if tool_name == "Bash":
         if any(sep in arg for sep in ("&&", "||", ";", "|", "`", "$(")):
             return False
-        if not (arg.startswith("cinipal-logs ") or arg.startswith("cinipal-metrics ")):
+        if not (
+            arg.startswith("cinipal-logs ")
+            or arg.startswith("cinipal-metrics ")
+            or arg.startswith("cinipal-knowledge ")
+        ):
             return False
 
     # Read is only permitted inside /kb, never /proc or /state/claude.
@@ -141,7 +152,7 @@ def test_agent_tool_list_has_no_write_tools() -> None:
     assert tools.isdisjoint(WRITE_TOOLS), f"Write tool exposed to agent: {tools & WRITE_TOOLS}"
     assert tools <= ALLOWED_READ_ONLY_TOOLS
     assert all(
-        a.startswith(("Bash(cinipal-logs ", "Bash(cinipal-metrics ", "Read(//kb"))
+        a.startswith(("Bash(cinipal-logs ", "Bash(cinipal-metrics ", "Bash(cinipal-knowledge ", "Read(//kb"))
         for a in allowed
     ), f"Unexpected allowedTool: {allowed}"
     assert any("proc" in d for d in deny)

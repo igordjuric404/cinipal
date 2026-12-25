@@ -40,11 +40,11 @@ RUN set -eu; \
 # /kb stays empty in the image: the connector mounts the volume cinipal-kb there, read-only.
 USER root
 RUN mkdir -p /kb
-COPY agent/bin/cinipal-agent agent/bin/cinipal-logs agent/bin/cinipal-metrics agent/bin/cinipal-cursor-validate /usr/local/bin/
+COPY agent/bin/cinipal-agent agent/bin/cinipal-logs agent/bin/cinipal-metrics agent/bin/cinipal-knowledge agent/bin/cinipal-cursor-validate /usr/local/bin/
 COPY agent/prompt-*.md agent/schema-*.json agent/cursor-cli-config.json /opt/cinipal/
 COPY agent/cursor-cli-config.json /home/agent/.cursor/cli-config.json
 COPY agent/fixtures/ /opt/cinipal/fixtures/
-RUN chmod 755 /usr/local/bin/cinipal-agent /usr/local/bin/cinipal-logs /usr/local/bin/cinipal-metrics /usr/local/bin/cinipal-cursor-validate \
+RUN chmod 755 /usr/local/bin/cinipal-agent /usr/local/bin/cinipal-logs /usr/local/bin/cinipal-metrics /usr/local/bin/cinipal-knowledge /usr/local/bin/cinipal-cursor-validate \
  && chmod 444 /home/agent/.cursor/cli-config.json \
  && chmod -R a+rX,go-w /kb /opt/cinipal
 
