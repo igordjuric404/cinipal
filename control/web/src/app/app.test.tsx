@@ -46,7 +46,7 @@ describe("shell", () => {
   it("opens Investigations and shows an admin every page", async () => {
     const { router } = renderApp("/", "admin");
     const links = (await nav()).getAllByRole("link").map((link) => link.textContent);
-    expect(links).toEqual(["Investigations", "Actions", "Integrations", "Settings"]);
+    expect(links).toEqual(["Investigations", "Actions", "Knowledge", "Integrations", "Settings"]);
     expect(router.state.location.pathname).toBe("/investigations");
     await waitFor(() => expect(document.title).toBe("Investigations · Cinipal"));
   });

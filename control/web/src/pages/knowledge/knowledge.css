@@ -1,0 +1,279 @@
+.knowledge-rights {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--bg-side);
+  color: var(--text-muted);
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.knowledge-rights-admin {
+  border-color: light-dark(#b7dfd6, #28564c);
+  background: light-dark(#e6f4f1, #193832);
+  color: light-dark(#0f574a, #8ad8c7);
+}
+
+.knowledge-tabs {
+  display: flex;
+  gap: 4px;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 20px;
+}
+
+.knowledge-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 9px 16px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.knowledge-tab:hover {
+  color: var(--text);
+  background: var(--bg-hover);
+  border-radius: var(--radius) var(--radius) 0 0;
+}
+
+.knowledge-tab[aria-selected="true"] {
+  color: var(--text);
+  font-weight: 600;
+  border-bottom-color: var(--accent);
+}
+
+.knowledge-tab-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: light-dark(#fef5dc, #3a3014);
+  color: light-dark(#855c06, #f5d074);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.knowledge-section {
+  display: grid;
+  gap: 16px;
+}
+
+.knowledge-lead {
+  color: var(--text-muted);
+  font-size: 14px;
+}
+
+.knowledge-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 12px;
+}
+
+.knowledge-filter {
+  display: grid;
+  gap: 4px;
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+.knowledge-select,
+.knowledge-input {
+  min-height: 36px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+}
+
+.knowledge-input {
+  min-width: 240px;
+}
+
+.knowledge-table-wrap {
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.knowledge-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+  text-align: left;
+}
+
+.knowledge-table th {
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--bg-side);
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+
+.knowledge-table td {
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--line);
+  vertical-align: middle;
+}
+
+.knowledge-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.knowledge-table tbody tr:hover {
+  background: var(--bg-hover);
+}
+
+.knowledge-file-name {
+  display: grid;
+  gap: 2px;
+}
+
+.knowledge-file-title {
+  font-weight: 550;
+}
+
+.knowledge-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.knowledge-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 550;
+  white-space: nowrap;
+}
+
+.knowledge-badge-service {
+  background: light-dark(#e6f4f1, #193832);
+  color: light-dark(#0f574a, #8ad8c7);
+}
+
+.knowledge-badge-runbook {
+  background: light-dark(#e8f0fe, #1b2c47);
+  color: light-dark(#1a52a3, #93bef8);
+}
+
+.knowledge-badge-incident {
+  background: light-dark(#fdf1e3, #3c2a17);
+  color: light-dark(#8a4b08, #f4be7e);
+}
+
+.knowledge-badge-pending {
+  background: light-dark(#fef5dc, #3a3014);
+  color: light-dark(#855c06, #f5d074);
+}
+
+.knowledge-badge-approved,
+.knowledge-badge-enabled {
+  background: light-dark(#e5f5ec, #173827);
+  color: light-dark(#15623a, #83d9a8);
+}
+
+.knowledge-badge-rejected {
+  background: light-dark(#fce9e7, #3e1d1a);
+  color: light-dark(#9e2318, #f5a39b);
+}
+
+.knowledge-badge-disabled {
+  background: var(--bg-side);
+  color: var(--text-muted);
+  border: 1px solid var(--line);
+}
+
+.knowledge-time {
+  white-space: nowrap;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.knowledge-proposal-list {
+  display: grid;
+  gap: 12px;
+}
+
+.knowledge-proposal-card {
+  display: grid;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg);
+}
+
+.knowledge-proposal-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.knowledge-proposal-text {
+  max-width: 72ch;
+  font-size: 15px;
+  line-height: 1.5;
+}
+
+.knowledge-proposal-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.knowledge-proposal-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+.knowledge-proposal-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.knowledge-source-control {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.knowledge-save-note {
+  font-size: 12px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
