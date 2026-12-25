@@ -222,17 +222,30 @@ class Runbooks:
     # ---------- the runbook turn ----------
 
     def incident_facts(self, cid: str) -> dict:
-        """What the event log knows about the incident: the seen-before runbook and the results."""
+        """What the event log (and analysis ledger) knows about the incident."""
         facts = {"seen": {}, "result": {}, "recovery": {}, "approved": {}}
         for ev in self.flow.events.get(cid):
             data = ev.get("data") or {}
             if ev.get("type") == "root_cause_posted":
                 facts["seen"] = data.get("seen_before") or {}
-                facts["result"] = data.get("result") or {}
+                if data.get("result"):
+                    facts["result"] = data.get("result") or {}
             elif ev.get("type") == "recovery_posted":
                 facts["recovery"] = data.get("result") or {}
             elif ev.get("type") == "fix_approved":
                 facts["approved"] = data
+        if not facts["result"] and hasattr(self.flow, "store"):
+            from .store import ledger as store_ledger
+            inv_id = self.flow.investigations.get((cid, "")) if hasattr(self.flow, "investigations") else None
+            if inv_id:
+                entries = store_ledger.list_ledger_entries(
+                    self.flow.store, self.flow.org_id, inv_id, kind="analysis"
+                )
+                for entry in reversed(entries):
+                    payload = entry.get("payload") or {}
+                    if payload.get("turn") == "investigate" and isinstance(payload.get("result"), dict):
+                        facts["result"] = payload["result"]
+                        break
         return facts
 
     def draft(self, cid: str, fix: dict, approver: str) -> None:

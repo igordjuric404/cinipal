@@ -7,6 +7,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
+from . import audit_redact
 from .store import audit as store_audit
 from .store import investigations as store_investigations
 from .store import proposals as store_proposals
@@ -124,6 +125,15 @@ class AuditEvent:
             value = getattr(self, name)
             if value not in allowed and (value is not None or name == "actor_type"):
                 raise ValueError(f"invalid {name}: {value!r}")
+        for col in ("actor_id", "tool", "integration_key", "permission", "source_id", "task_id", "credential_used"):
+            val = getattr(self, col)
+            if isinstance(val, str):
+                object.__setattr__(self, col, audit_redact.redact_secrets(val.replace("\x00", "")))
+        object.__setattr__(
+            self,
+            "payload",
+            audit_redact.redact_payload(self.category, self.activity_type, self.payload),
+        )
 
     def to_row(self) -> dict:
         return asdict(self)
@@ -134,13 +144,11 @@ def _text(value) -> str | None:
     return (str(value).replace("\x00", "") or None) if value is not None else None
 
 
-def _payload(type_: str, data: dict) -> dict:
-    kept = {
-        k: _text(v) if isinstance(v, str) else v
-        for k, v in data.items()
-        if k in PAYLOAD_KEYS and isinstance(v, (str, int, float, bool))
-    }
-    return {"type": _text(type_), **kept}
+def _payload(category: str, activity_type: str, type_: str, data: dict) -> dict:
+    raw = {"type": _text(type_), **data}
+    if type_ == "fix_executed" and "param_names" not in raw and isinstance(data.get("params"), dict):
+        raw["param_names"] = sorted(str(k) for k in data["params"].keys())
+    return audit_redact.redact_payload(category, activity_type, raw)
 
 
 def _outcome(type_: str, data: dict) -> str | None:
@@ -199,7 +207,7 @@ def from_legacy(
         credential_used=_text(data.get("credential_used")),
         outcome=_outcome(type_, data),
         incident_id=_text(incident_id) or "",
-        payload=_payload(type_, data),
+        payload=_payload(category, activity_type, type_, data),
     )
 
 

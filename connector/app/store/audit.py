@@ -5,6 +5,7 @@ from collections.abc import Iterable
 
 from psycopg.types.json import Jsonb
 
+from .. import audit_redact
 from .db import now_utc, str_uuid, to_iso
 
 APP_ROLE = "cinipal_app"
@@ -35,17 +36,41 @@ def _norm_audit(row: dict) -> dict:
     return out
 
 
+_REDACT_TEXT_COLS = (
+    "actor_id", "tool", "integration_key", "permission", "source_id", "task_id", "credential_used",
+)
+
+
+def _prepare_row(row: dict) -> dict:
+    """Redact and allow-list a row's payload and text columns fail-closed before any write."""
+    prepared = dict(row)
+    for col in _REDACT_TEXT_COLS:
+        val = prepared.get(col)
+        if isinstance(val, str):
+            prepared[col] = audit_redact.redact_secrets(val.replace("\x00", ""))
+    prepared["payload"] = audit_redact.redact_payload(
+        row["category"],
+        row["activity_type"],
+        row.get("payload"),
+    )
+    return prepared
+
+
 def insert_in_transaction(conn, rows: Iterable[dict]) -> None:
     """Insert as the app role inside the caller's transaction. An event_id already stored is skipped."""
+    prepared = [_prepare_row(r) for r in rows]
+    if not prepared:
+        return
     conn.execute(f"SET LOCAL ROLE {APP_ROLE}")
     with conn.cursor() as cur:
-        cur.executemany(_INSERT_SQL, (_params(r) for r in rows))
+        cur.executemany(_INSERT_SQL, (_params(r) for r in prepared))
     conn.execute("RESET ROLE")
 
 
 def insert_in_memory(db, rows: Iterable[dict]) -> None:
     """Call with db.lock held."""
-    for row in rows:
+    prepared = [_prepare_row(r) for r in rows]
+    for row in prepared:
         db.audit_events.setdefault(row["event_id"], copy.deepcopy(row))
 
 
