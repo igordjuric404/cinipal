@@ -44,6 +44,8 @@ class MemoryDatabase:
         self.hypotheses: dict[str, dict] = {}
         self.hypothesis_evidence: dict[tuple[str, str, str], dict] = {}
         self.hypothesis_status_history: list[dict] = []
+        self.feedback: dict[str, dict] = {}
+        self.investigation_lineage: dict[tuple[str, str, str], dict] = {}
         self.issues: dict[str, dict] = {}
         self.issue_links: dict[tuple[str, str], dict] = {}
         self.issue_proposals: dict[str, dict] = {}
