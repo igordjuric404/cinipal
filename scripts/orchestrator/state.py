@@ -341,18 +341,27 @@ class StateStore:
             self.save()
             return new_status
 
-    def reset_ticket(self, ticket_id: str) -> bool:
+    def reset_ticket(self, ticket_id: str, reason: str = "") -> bool:
         with self._lock:
             if ticket_id not in self.data["tickets"]:
                 return False
             rec = self.data["tickets"][ticket_id]
+            cleared_error = rec.get("last_error", "")
             rec["status"] = "reset"
             rec["attempts"] = 0
             rec["pid"] = None
             rec["last_error"] = ""
             rec["updated_at"] = utc_now_iso()
+            rec["reset_reason"] = reason
+            rec["reset_at"] = rec["updated_at"]
+            rec.setdefault("reset_history", []).append({
+                "at": rec["updated_at"],
+                "reason": reason,
+                "cleared_error": cleared_error[:500],
+            })
             self.save()
-            return True
+        self.record_event("reset", ticket_id, reason or "manual reset")
+        return True
 
     def can_escalate_to_cloud(self) -> bool:
         with self._lock:
