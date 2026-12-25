@@ -10,7 +10,7 @@ from .config import (
     OrchestratorConfig,
     select_model,
 )
-from .state import StateStore
+from .state import StateStore, _pid_alive
 
 
 def load_plan_module(repo_root: Path) -> ModuleType:
@@ -77,13 +77,25 @@ def select_batch(
     Returns (selected_list, skipped_reasons) where selected_list has tuples of
     (ticket_dict, model_slug, ticket_class).
     """
-    slots = config.max_workers - len(active_ticket_ids)
+    # A worker can outlive the supervisor that started it (for example when a manual
+    # reconciliation stops scheduling but deliberately leaves workers detached). Never
+    # duplicate those tickets. While their recorded process is alive, also count them
+    # against the worker cap and the epic/directory disjointness rules.
+    externally_running: set[str] = set()
+    for tid in tickets:
+        if tid in active_ticket_ids:
+            continue
+        rec = state.get_ticket(tid)
+        if rec.get("status") in ("running", "retrying-transient") and _pid_alive(rec.get("pid")):
+            externally_running.add(tid)
+
+    slots = config.max_workers - len(active_ticket_ids) - len(externally_running)
     if slots <= 0:
         return [], {}
 
     active_epics: set[str] = set()
     active_dirs: set[str] = set()
-    for aid in active_ticket_ids:
+    for aid in set(active_ticket_ids) | externally_running:
         if aid in tickets:
             active_epics.add(tickets[aid]["epic"])
             active_dirs |= extract_shared_core_dirs(tickets[aid])
@@ -96,6 +108,9 @@ def select_batch(
         if tid in active_ticket_ids:
             continue
         rec = state.get_ticket(tid)
+        if rec.get("status") in ("running", "retrying-transient"):
+            skipped[tid] = "worker is already running outside this supervisor"
+            continue
         if rec.get("status") in ("needs-attention", "escalated", "completed"):
             skipped[tid] = f"local state is {rec.get('status')}"
             continue
