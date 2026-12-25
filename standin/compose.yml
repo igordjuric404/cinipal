@@ -2,6 +2,14 @@ services:
   standin:
     build: .
     image: cinipal-standin:latest
+    user: "1000:1000"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
     # Only the keys the stand-in reads (app.py). Values come from the root .env
     # (compose interpolation). Never the connector's tokens or the Claude token.
     environment:

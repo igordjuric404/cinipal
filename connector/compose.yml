@@ -4,6 +4,14 @@ services:
       context: ..
       dockerfile: connector/Dockerfile
     image: cinipal-connector:latest
+    # Exception documented in docs/deploy.md: runs with Docker socket access to spawn per-turn agent containers.
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
     # Only the keys the connector reads (app/*.py). Values come from the root .env
     # (compose interpolation); the shell (make e2e) can override the per-run settings.
     # Never the stand-in's token: the connector is a different Slack app.

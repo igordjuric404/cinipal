@@ -32,6 +32,8 @@ def docker_command(incident_id: str, turn: str, name: str) -> list[str]:
         "docker", "run", "--rm", "-i",
         "--name", name,
         "--network", NETWORK,
+        "--cap-drop=ALL",
+        "--security-opt=no-new-privileges",
         "-e", "CLAUDE_CODE_OAUTH_TOKEN", "-e", "AGENT_MODEL", "-e", "AGENT_MODE",
         "-e", "LOKI_URL", "-e", "PROM_URL", "-e", "GRAFANA_URL",
         "-v", f"cinipal-agent-state-{incident_id}:/state",
