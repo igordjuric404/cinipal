@@ -200,7 +200,7 @@ def _commit_dirty_worktree(worktree_path: Path, ticket_id: str) -> str | None:
 
 
 def diff_summary(repo_dir: Path, base_branch: str, head_branch: str) -> str:
-    res = _git(repo_dir, "diff", "--stat", f"{base_branch}..{head_branch}", check=False)
+    res = _git(repo_dir, "diff", "--stat", f"{base_branch}...{head_branch}", check=False)
     return res.stdout.strip()
 
 
@@ -329,7 +329,7 @@ def run_worker_attempt(
                 error=commit_err,
                 diff_summary="",
             )
-        changed = _git(worktree_path, "diff", "--name-only", f"{config.main_branch}..{branch}", check=False)
+        changed = _git(worktree_path, "diff", "--name-only", f"{config.main_branch}...{branch}", check=False)
         summary = diff_summary(worktree_path, config.main_branch, branch)
         if not changed.stdout.strip():
             return WorkerResult(

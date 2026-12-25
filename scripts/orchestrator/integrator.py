@@ -69,14 +69,14 @@ def ticket_allows_lock_update(ticket: dict) -> bool:
 
 
 def _diff_raw_paths(worktree_path: Path, main_branch: str, branch: str) -> tuple[bool, list[str], str]:
-    """Return raw unquoted changed paths between main_branch and branch (NUL-delimited, no renames)."""
+    """Return raw unquoted paths changed on branch since its merge-base with main_branch."""
     res = _git(
         worktree_path,
         "diff",
         "-z",
         "--no-renames",
         "--name-only",
-        f"{main_branch}..{branch}",
+        f"{main_branch}...{branch}",
         check=False,
     )
     if res.returncode != 0:
@@ -464,7 +464,7 @@ def write_escalation_bundle(
     safe_paths = [p for p in changed_paths if not is_credential_path(p)] if ok_paths else []
     omitted_cred_paths = [p for p in changed_paths if is_credential_path(p)] if ok_paths else []
     if safe_paths:
-        patch_res = _git(worktree_path, "diff", f"{config.main_branch}..{branch}", "--", *safe_paths, check=False)
+        patch_res = _git(worktree_path, "diff", f"{config.main_branch}...{branch}", "--", *safe_paths, check=False)
         patch_text = patch_res.stdout
     else:
         patch_text = ""

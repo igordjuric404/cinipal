@@ -337,7 +337,7 @@ def test_integration_parallel_workers_serialized_integrator_and_epic_push(tmp_pa
     scenario_path.write_text(json.dumps({
         "M01-02": {"action": "succeed", "file": "db/workflow.py"},
         "M01-03": {"action": "succeed", "file": "db/retry.py"},
-        "M02-01": {"action": "succeed", "file": "tools/registry.py"},
+        "M02-01": {"action": "succeed", "file": "tools/registry.py", "sleep": 0.25},
     }), encoding="utf-8")
     fake_devin = _create_fake_devin(tmp_path, scenario_path, calls_log)
 
