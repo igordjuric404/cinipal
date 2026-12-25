@@ -11,12 +11,24 @@ from connectors.store import PostgresConnectionStore
 from secrets_store import SecretStore, redact_text
 
 from .app import create_app
+from .ingest.alerts import RedactingAccessLogFormatter
+from .ingest.store import PostgresAlertStore
 from .settings import Settings
 from .store import PostgresAuthStore
 
 
+def _configure_access_logger() -> None:
+    access_logger = logging.getLogger("cinipal.control.access")
+    if not access_logger.handlers:
+        handler = logging.StreamHandler()
+        handler.setFormatter(RedactingAccessLogFormatter("%(levelname)s:%(name)s:%(message)s"))
+        access_logger.addHandler(handler)
+        access_logger.propagate = False
+
+
 def main() -> None:
     logging.basicConfig(level=logging.INFO)
+    _configure_access_logger()
     settings = Settings.from_env()
     if settings.sign_in_problem:
         logging.getLogger("cinipal.control").warning("sign-in is off: %s", settings.sign_in_problem)
@@ -35,7 +47,8 @@ def main() -> None:
     connection_service = ConnectionService(connection_store, secret_store) if secret_store is not None else None
     app = create_app(settings, PostgresAuthStore(pg_store), DEFAULT_ORG_ID,
                      secret_store=secret_store, connection_store=connection_store,
-                     connection_service=connection_service)
+                     connection_service=connection_service,
+                     alert_store=PostgresAlertStore(pg_store))
     # The access log would hold the OIDC code and state from the callback URL.
     uvicorn.run(app, host="0.0.0.0", port=3100, access_log=False)
 
