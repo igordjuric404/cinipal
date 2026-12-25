@@ -30,6 +30,14 @@ EVENT_MAP: dict[str, tuple[str, str, str]] = {
     "fix_click_rejected": ("action", "action_click_refused", "system"),
     "proposal_after_end": ("action", "action_proposed_after_end", "agent"),
     "proposals_ended": ("action", "actions_ended", "system"),
+    "fix_blocked": ("action", "action_blocked", "system"),
+    "issue_create_proposed": ("action", "issue_create_proposed", "agent"),
+    "issue_create_approved": ("action", "issue_create_approved", "user"),
+    "issue_create_denied": ("action", "issue_create_rejected", "user"),
+    "issue_created": ("issue", "issue_created", "system"),
+    "issue_linked": ("issue", "issue_linked", "agent"),
+    "issue_unlinked": ("issue", "issue_unlinked", "user"),
+    "issue_unlink_rejected": ("issue", "issue_unlink_refused", "system"),
     "agent_started": ("investigation", "agent_started", "agent"),
     "agent_resumed": ("investigation", "agent_resumed", "agent"),
     "agent_retry": ("investigation", "agent_retried", "system"),
@@ -37,6 +45,7 @@ EVENT_MAP: dict[str, tuple[str, str, str]] = {
     "root_cause_posted": ("investigation", "root_cause_posted", "agent"),
     "recovery_posted": ("investigation", "recovery_posted", "agent"),
     "investigation_refused": ("investigation", "investigation_refused", "system"),
+    "investigate_input": ("investigation", "investigate_input_recorded", "system"),
     "escalation_triggered": ("investigation", "escalation_triggered", "system"),
     "limit_check_unavailable": ("investigation", "limit_check_unavailable", "system"),
     "ask_received": ("chat", "question_received", "user"),
@@ -77,6 +86,7 @@ PAYLOAD_KEYS = frozenset({
     "message_ts", "reply_ts", "ts", "thread_ts", "session_id", "container", "http_status",
     "allowed", "approve", "click_source", "ok", "turn", "retry", "runbook_id", "draft_id",
     "trigger_class", "trigger_source", "origin", "reset", "pending_proposals",
+    "issue_id", "investigation_id", "linked_by",
 })
 
 _NO_CHANGE_TYPES = frozenset({"fix_denied", "fix_click_after_end", "fix_click_rejected", "proposal_after_end"})

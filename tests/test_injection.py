@@ -41,7 +41,12 @@ def _parse_agent_entry_tools() -> tuple[set[str], list[str], list[str]]:
     text = (ROOT / "agent" / "bin" / "cinipal-agent").read_text(encoding="utf-8")
     tools_match = re.search(r'--tools\s+"([^"]+)"', text)
     assert tools_match, "Could not find --tools declaration in agent/bin/cinipal-agent"
-    tools = {t.strip() for t in tools_match.group(1).split(",") if t.strip()}
+    if tools_match.group(1) == "$file_tools":
+        values = re.findall(r'file_tools="([^"]+)"', text)
+        assert values, "Could not find file_tools assignments in agent/bin/cinipal-agent"
+        tools = {t.strip() for value in values for t in value.split(",") if t.strip()}
+    else:
+        tools = {t.strip() for t in tools_match.group(1).split(",") if t.strip()}
 
     allowed_match = re.search(r"--allowedTools\s+([^\n]+)", text)
     assert allowed_match, "Could not find --allowedTools declaration in agent/bin/cinipal-agent"

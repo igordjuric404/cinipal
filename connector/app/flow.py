@@ -1020,8 +1020,10 @@ class Flow:
         decision = f"*{word} by <@{user_id}>*" + ("" if approve else refusal)
         self.update_quiet(cid, ts, self._proposal_message(p, proposal_id, decision))
         if not approve:
-            event_type = "issue_create_denied" if is_issue_create else "fix_denied"
-            self.events.add(cid, event_type, {"user_id": user_id, "proposal_id": proposal_id})
+            if is_issue_create:
+                self.events.add(cid, "issue_create_denied", {"user_id": user_id, "proposal_id": proposal_id})
+            else:
+                self.events.add(cid, "fix_denied", {"user_id": user_id, "proposal_id": proposal_id})
             return
         if is_issue_create:
             self.events.add(cid, "issue_create_approved", {
