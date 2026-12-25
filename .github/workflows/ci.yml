@@ -52,6 +52,8 @@ jobs:
         run: docker compose config -q
       - name: Build every image
         run: make build
+      - name: Control image smoke test (imports and /healthz)
+        run: make smoke-control
       - name: Demo test (fault, alert, direct fix, alert clears)
         run: make e2e-demo
       - name: Service logs
