@@ -3,6 +3,7 @@
 import uuid
 
 from .db import now_utc, str_uuid
+from .encrypted import decrypt_text_field, encrypt_text_field
 
 ORIGINS: tuple[str, ...] = ("slack", "web", "api", "mcp")
 TRIGGER_CLASSES: tuple[str, ...] = ("human", "auto", "worker")
@@ -53,7 +54,12 @@ def _validate_classification(
         raise ValueError("starter_id is only allowed for human-triggered investigations")
 
 
-def _norm_investigation(row: dict) -> dict:
+def _norm_investigation(row: dict, store=None) -> dict:
+    name = row.get("name") or ""
+    if store is not None:
+        name = decrypt_text_field(
+            store, str(row["org_id"]), "investigations.name", name, expected_record_id=str(row["id"])
+        )
     return {
         "id": str(row["id"]),
         "org_id": str(row["org_id"]),
@@ -68,7 +74,7 @@ def _norm_investigation(row: dict) -> dict:
         "parent_investigation_id": str_uuid(row.get("parent_investigation_id")),
         "metered": bool(row.get("metered", False)),
         "origin": row.get("origin") or "slack",
-        "name": row.get("name") or "",
+        "name": name,
         "started_at": row.get("started_at") or row["created_at"],
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
@@ -107,6 +113,7 @@ def create_investigation(
     _validate_classification(trigger_class, trigger_source, starter_id)
     _validate_origin(origin)
     inv_id = str(uuid.uuid4())
+    stored_name = encrypt_text_field(store, org_id, "investigations.name", inv_id, str(name or ""))
     if store.is_memory:
         now = now_utc()
         effective_started_at = started_at if started_at is not None else now
@@ -137,14 +144,14 @@ def create_investigation(
                 "parent_investigation_id": parent_investigation_id,
                 "metered": bool(metered),
                 "origin": origin,
-                "name": name,
+                "name": stored_name,
                 "started_at": effective_started_at,
                 "created_at": now,
                 "updated_at": now,
                 "closed_at": None,
             }
             store.db.investigations[inv_id] = row
-            return dict(row)
+            return _norm_investigation(row, store)
 
     with store.connection() as conn:
         row = conn.execute(
@@ -159,10 +166,10 @@ def create_investigation(
             (
                 inv_id, org_id, owner_id, status, slack_channel_id, thread_ts, alert_record_id,
                 trigger_class, trigger_source, starter_id, parent_investigation_id, bool(metered),
-                origin, name, started_at,
+                origin, stored_name, started_at,
             ),
         ).fetchone()
-    return _norm_investigation(row)
+    return _norm_investigation(row, store)
 
 
 def get_investigation(store, org_id: str, investigation_id: str) -> dict | None:
@@ -171,7 +178,7 @@ def get_investigation(store, org_id: str, investigation_id: str) -> dict | None:
             row = store.db.investigations.get(investigation_id)
             if not row or row["org_id"] != org_id:
                 return None
-            return dict(row)
+            return _norm_investigation(row, store)
     with store.connection() as conn:
         row = conn.execute(
             f"""
@@ -181,7 +188,7 @@ def get_investigation(store, org_id: str, investigation_id: str) -> dict | None:
             """,
             (org_id, investigation_id),
         ).fetchone()
-    return _norm_investigation(row) if row else None
+    return _norm_investigation(row, store) if row else None
 
 
 def get_by_slack_thread(store, org_id: str, slack_channel_id: str, thread_ts: str) -> dict | None:
@@ -193,7 +200,7 @@ def get_by_slack_thread(store, org_id: str, slack_channel_id: str, thread_ts: st
                     and row["slack_channel_id"] == slack_channel_id
                     and row["thread_ts"] == thread_ts
                 ):
-                    return dict(row)
+                    return _norm_investigation(row, store)
             return None
     with store.connection() as conn:
         row = conn.execute(
@@ -204,7 +211,7 @@ def get_by_slack_thread(store, org_id: str, slack_channel_id: str, thread_ts: st
             """,
             (org_id, slack_channel_id, thread_ts),
         ).fetchone()
-    return _norm_investigation(row) if row else None
+    return _norm_investigation(row, store) if row else None
 
 
 def get_or_create_by_slack_thread(
@@ -262,10 +269,10 @@ def get_or_create_by_slack_thread(
             (
                 inv_id, org_id, owner_id, slack_channel_id, thread_ts,
                 trigger_class, trigger_source, starter_id, parent_investigation_id, bool(metered),
-                origin, name, started_at,
+                origin, encrypt_text_field(store, org_id, "investigations.name", inv_id, str(name or "")), started_at,
             ),
         ).fetchone()
-    return _norm_investigation(row)
+    return _norm_investigation(row, store)
 
 
 def get_by_alert(store, org_id: str, alert_record_id: str) -> dict | None:
@@ -273,7 +280,7 @@ def get_by_alert(store, org_id: str, alert_record_id: str) -> dict | None:
         with store.db.lock:
             for row in store.db.investigations.values():
                 if row["org_id"] == org_id and row["alert_record_id"] == alert_record_id:
-                    return dict(row)
+                    return _norm_investigation(row, store)
             return None
     with store.connection() as conn:
         row = conn.execute(
@@ -284,7 +291,7 @@ def get_by_alert(store, org_id: str, alert_record_id: str) -> dict | None:
             """,
             (org_id, alert_record_id),
         ).fetchone()
-    return _norm_investigation(row) if row else None
+    return _norm_investigation(row, store) if row else None
 
 
 def get_or_create_by_alert(
@@ -340,10 +347,10 @@ def get_or_create_by_alert(
             (
                 inv_id, org_id, owner_id, alert_record_id,
                 trigger_class, trigger_source, starter_id, parent_investigation_id, bool(metered),
-                origin, name, started_at,
+                origin, encrypt_text_field(store, org_id, "investigations.name", inv_id, str(name or "")), started_at,
             ),
         ).fetchone()
-    return _norm_investigation(row)
+    return _norm_investigation(row, store)
 
 
 def list_investigations(
@@ -359,7 +366,7 @@ def list_investigations(
     if store.is_memory:
         with store.db.lock:
             rows = [
-                _norm_investigation(r)
+                _norm_investigation(r, store)
                 for r in store.db.investigations.values()
                 if r["org_id"] == org_id
                 and (slack_channel_id is None or r["slack_channel_id"] == slack_channel_id)
@@ -394,7 +401,7 @@ def list_investigations(
     )
     with store.connection() as conn:
         rows = conn.execute(sql, params).fetchall()
-    return [_norm_investigation(r) for r in rows]
+    return [_norm_investigation(r, store) for r in rows]
 
 
 _UNSET = object()
@@ -447,11 +454,11 @@ def update_investigation(
             if origin is not _UNSET:
                 row["origin"] = origin
             if name is not _UNSET:
-                row["name"] = name
+                row["name"] = encrypt_text_field(store, org_id, "investigations.name", investigation_id, str(name or ""))
             if started_at is not _UNSET:
                 row["started_at"] = started_at
             row["updated_at"] = now_utc()
-            return _norm_investigation(row)
+            return _norm_investigation(row, store)
 
     sets = ["updated_at = now()"]
     params: list = []
@@ -489,7 +496,7 @@ def update_investigation(
         params.append(origin)
     if name is not _UNSET:
         sets.append("name = %s")
-        params.append(name)
+        params.append(encrypt_text_field(store, org_id, "investigations.name", investigation_id, str(name or "")))
     if started_at is not _UNSET:
         sets.append("started_at = %s")
         params.append(started_at)
@@ -500,7 +507,7 @@ def update_investigation(
     )
     with store.connection() as conn:
         row = conn.execute(sql, params).fetchone()
-    return _norm_investigation(row) if row else None
+    return _norm_investigation(row, store) if row else None
 
 
 def assign_sandbox(store, org_id: str, investigation_id: str, volume_name: str) -> dict:

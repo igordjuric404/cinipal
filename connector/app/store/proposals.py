@@ -5,9 +5,17 @@ import copy
 from psycopg.types.json import Jsonb
 
 from .db import now_utc
+from .encrypted import decrypt_json_field, decrypt_text_field, encrypt_json_field, encrypt_text_field
 
 
-def _norm_proposal(row: dict) -> dict:
+def _norm_proposal(row: dict, store=None) -> dict:
+    params = copy.deepcopy(row["params"]) if row["params"] is not None else {}
+    reason = row["reason"]
+    if store is not None:
+        org_id = str(row["org_id"])
+        record_id = str(row["id"])
+        params = decrypt_json_field(store, org_id, "proposals.params", params, expected_record_id=record_id)
+        reason = decrypt_text_field(store, org_id, "proposals.reason", reason, expected_record_id=record_id)
     return {
         "id": row["id"],
         "org_id": str(row["org_id"]),
@@ -16,8 +24,8 @@ def _norm_proposal(row: dict) -> dict:
         "slack_ts": row["slack_ts"],
         "action": row["action"],
         "target": row["target"],
-        "params": copy.deepcopy(row["params"]) if row["params"] is not None else {},
-        "reason": row["reason"],
+        "params": params,
+        "reason": reason,
         "state": row["state"],
         "created_at": row["created_at"],
         "decided_by": row["decided_by"],
@@ -40,6 +48,8 @@ def create_proposal(
     state: str = "pending",
 ) -> dict:
     params_val = copy.deepcopy(params) if params is not None else {}
+    stored_params = encrypt_json_field(store, org_id, "proposals.params", proposal_id, params_val)
+    stored_reason = encrypt_text_field(store, org_id, "proposals.reason", proposal_id, reason)
     if store.is_memory:
         with store.db.lock:
             row = {
@@ -50,15 +60,15 @@ def create_proposal(
                 "slack_ts": slack_ts,
                 "action": action,
                 "target": target,
-                "params": params_val,
-                "reason": reason,
+                "params": stored_params,
+                "reason": stored_reason,
                 "state": state,
                 "created_at": now_utc(),
                 "decided_by": None,
                 "decided_at": None,
             }
             store.db.proposals[proposal_id] = row
-            return _norm_proposal(row)
+            return _norm_proposal(row, store)
 
     with store.connection() as conn:
         row = conn.execute(
@@ -79,12 +89,12 @@ def create_proposal(
                 slack_ts,
                 action,
                 target,
-                Jsonb(params_val),
-                reason,
+                Jsonb(stored_params),
+                stored_reason,
                 state,
             ),
         ).fetchone()
-    return _norm_proposal(row)
+    return _norm_proposal(row, store)
 
 
 def get_proposal(store, org_id: str, proposal_id: str) -> dict | None:
@@ -93,7 +103,7 @@ def get_proposal(store, org_id: str, proposal_id: str) -> dict | None:
             row = store.db.proposals.get(proposal_id)
             if not row or row["org_id"] != org_id:
                 return None
-            return _norm_proposal(row)
+            return _norm_proposal(row, store)
     with store.connection() as conn:
         row = conn.execute(
             """
@@ -104,7 +114,7 @@ def get_proposal(store, org_id: str, proposal_id: str) -> dict | None:
             """,
             (org_id, proposal_id),
         ).fetchone()
-    return _norm_proposal(row) if row else None
+    return _norm_proposal(row, store) if row else None
 
 
 def list_proposals(
@@ -118,7 +128,7 @@ def list_proposals(
     if store.is_memory:
         with store.db.lock:
             rows = [
-                _norm_proposal(r)
+                _norm_proposal(r, store)
                 for r in store.db.proposals.values()
                 if r["org_id"] == org_id
                 and (state is None or r["state"] == state)
@@ -146,7 +156,7 @@ def list_proposals(
     )
     with store.connection() as conn:
         rows = conn.execute(sql, params).fetchall()
-    return [_norm_proposal(r) for r in rows]
+    return [_norm_proposal(r, store) for r in rows]
 
 
 def update_proposal_state(
@@ -169,7 +179,7 @@ def update_proposal_state(
                 row["decided_at"] = decided_at or now_utc()
             elif decided_at is not None:
                 row["decided_at"] = decided_at
-            return _norm_proposal(row)
+            return _norm_proposal(row, store)
 
     effective_decided_at = decided_at if decided_at is not None else (now_utc() if decided_by is not None else None)
     with store.connection() as conn:
@@ -185,7 +195,7 @@ def update_proposal_state(
             """,
             (state, decided_by, effective_decided_at, org_id, proposal_id),
         ).fetchone()
-    return _norm_proposal(row) if row else None
+    return _norm_proposal(row, store) if row else None
 
 
 def claim_proposal(
@@ -209,7 +219,7 @@ def claim_proposal(
                 row["decided_at"] = decided_at or now_utc()
             elif decided_at is not None:
                 row["decided_at"] = decided_at
-            return _norm_proposal(row)
+            return _norm_proposal(row, store)
 
     effective_decided_at = decided_at if decided_at is not None else (now_utc() if decided_by is not None else None)
     with store.connection() as conn:
@@ -225,7 +235,7 @@ def claim_proposal(
             """,
             (state, decided_by, effective_decided_at, org_id, proposal_id),
         ).fetchone()
-    return _norm_proposal(row) if row else None
+    return _norm_proposal(row, store) if row else None
 
 
 def end_pending_for_channel(store, org_id: str, slack_channel_id: str) -> list[dict]:
@@ -239,7 +249,7 @@ def end_pending_for_channel(store, org_id: str, slack_channel_id: str) -> list[d
                     and row["state"] == "pending"
                 ):
                     row["state"] = "ended"
-                    ended.append(_norm_proposal(row))
+                    ended.append(_norm_proposal(row, store))
             return ended
 
     with store.connection() as conn:
@@ -253,4 +263,4 @@ def end_pending_for_channel(store, org_id: str, slack_channel_id: str) -> list[d
             """,
             (org_id, slack_channel_id),
         ).fetchall()
-    return [_norm_proposal(r) for r in rows]
+    return [_norm_proposal(r, store) for r in rows]

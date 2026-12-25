@@ -48,6 +48,9 @@ services:
       CINIPAL_ADMIN_SLACK_IDS: ${CINIPAL_ADMIN_SLACK_IDS:-}
       # M01-01: Postgres state store.
       DATABASE_URL: ${DATABASE_URL:-postgresql://${POSTGRES_USER:-cinipal}:${POSTGRES_PASSWORD:-cinipal}@postgres:5432/${POSTGRES_DB:-cinipal}}
+      CINIPAL_KEK_PATH: /run/secrets/cinipal_kek
+      CINIPAL_KEK_FILE: /run/secrets/cinipal_kek
+      CINIPAL_KMS_KEY_ID: ${CINIPAL_KMS_KEY_ID:-}
     depends_on:
       postgres:
         condition: service_healthy
@@ -61,6 +64,7 @@ services:
       - cinipal-kb:/kb
       - ../kb:/opt/cinipal/kb-seed:ro
       - ../db/migrations:/opt/cinipal/migrations:ro
+      - ${CINIPAL_KEK_FILE:-/dev/null}:/run/secrets/cinipal_kek:ro
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8070/healthz', timeout=3)"]

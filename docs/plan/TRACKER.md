@@ -47,7 +47,7 @@ then run `make plan`. Tickets that wait on an open decision are not listed as re
 
 ## Board
 
-**167 live tickets in 18 epics** (10 dropped). Requirements done: 23 of 632. todo: 158 · in-progress: 0 · review: 0 · blocked: 0 · needs-attention: 0 · done: 9 · dropped: 10
+**167 live tickets in 18 epics** (10 dropped). Requirements done: 24 of 632. todo: 157 · in-progress: 0 · review: 0 · blocked: 0 · needs-attention: 0 · done: 10 · dropped: 10
 
 | Epic | Title | Phase | Status | Tickets | todo | in progress | review | blocked | attention | done |
 |---|---|---|---|---|---|---|---|---|---|---|
@@ -66,7 +66,7 @@ then run `make plan`. Tickets that wait on an open decision are not listed as re
 | [M13](tickets/M13-evals-models/EPIC.md) | Evals and models | 2 | todo | 8 | 7 | 0 | 0 | 0 | 0 | 0 |
 | [M14](tickets/M14-world-model/EPIC.md) | World model | 3 | todo | 2 | 2 | 0 | 0 | 0 | 0 | 0 |
 | [M15](tickets/M15-workers-tasks/EPIC.md) | Workers, tasks, issues | 3 | todo | 5 | 4 | 0 | 0 | 0 | 0 | 0 |
-| [M17](tickets/M17-gateway-hardening/EPIC.md) | Deployment hardening | 3 | todo | 12 | 8 | 0 | 0 | 0 | 0 | 1 |
+| [M17](tickets/M17-gateway-hardening/EPIC.md) | Deployment hardening | 3 | todo | 12 | 7 | 0 | 0 | 0 | 0 | 2 |
 | [M18](tickets/M18-more-surfaces/EPIC.md) | More surfaces and sources | 3 | todo | 1 | 1 | 0 | 0 | 0 | 0 | 0 |
 | [M19](tickets/M19-enterprise-identity/EPIC.md) | Enterprise identity | 4 | dropped | 2 | 0 | 0 | 0 | 0 | 0 | 0 |
 
@@ -80,7 +80,7 @@ See "Needs your attention" above and [DECISIONS.md](DECISIONS.md).
 
 - none
 
-### Ready to start (15: todo, every dependency done)
+### Ready to start (14: todo, every dependency done)
 
 - [M01-02](tickets/M01-state-store/M01-02-durable-workflow-steps.md) P0 Durable investigation workflow and step records
 - [M02-03](tickets/M02-tool-layer/M02-03-connection-model-verify.md) P0 Connection model, save-verify-rollback and health status
@@ -88,7 +88,6 @@ See "Needs your attention" above and [DECISIONS.md](DECISIONS.md).
 - [M04-01](tickets/M04-web-app/M04-01-web-shell-browser-sign-in.md) P0 Web app shell and browser sign-in (OIDC PKCE, secure cookies, CSRF)
 - [M06-01](tickets/M06-audit-redaction/M06-01-audit-event-model.md) P0 Audit event model and append-only store
 - [M13-08](tickets/M13-evals-models/M13-08-codex-verify-backend.md) P0 Agent backend layer and Codex backend for verification only (enforced)
-- [M17-01](tickets/M17-gateway-hardening/M17-01-encryption-at-rest.md) P0 AES-256 encryption at rest
 - [M07-01](tickets/M07-investigation-core/M07-01-hypothesis-ledger.md) P1 Hypothesis ledger: candidates, status, ruled-out evidence
 - [M10-06](tickets/M10-knowledge/M10-06-skill-store-format-validation.md) P1 Skill store, SKILL.md format and validation
 - [M10-13](tickets/M10-knowledge/M10-13-feedback-capture-thumbs.md) P1 Thumbs feedback capture on investigations
@@ -339,7 +338,7 @@ See "Needs your attention" above and [DECISIONS.md](DECISIONS.md).
 
 | Ticket | Title | Prio | Size | Status | Depends on | Reqs |
 |---|---|---|---|---|---|---|
-| [M17-01](tickets/M17-gateway-hardening/M17-01-encryption-at-rest.md) | AES-256 encryption at rest | P0 | M | todo | M01-01, M02-02 | 1 |
+| [M17-01](tickets/M17-gateway-hardening/M17-01-encryption-at-rest.md) | AES-256 encryption at rest | P0 | M | done | M01-01, M02-02 | 1 |
 | [M17-02](tickets/M17-gateway-hardening/M17-02-tls-at-the-edge.md) | TLS at the edge (1.2 or later) | P0 | M | todo | M04-01 | 1 |
 | [M17-03](tickets/M17-gateway-hardening/M17-03-worker-identity-and-credentials.md) | Per-worker identity, isolated credentials, read-only by default | P0 | M | todo | M01-01, M02-04, M02-05, M03-03 | 2 |
 | [M17-04](tickets/M17-gateway-hardening/M17-04-container-hardening.md) | Container hardening - non-root, no escalation, dropped capabilities | P1 | M | todo | — | 1 |
@@ -395,3 +394,4 @@ Newest last. One line per change: date, who, what. Never delete lines.
 | 2026-12-25 | local-orchestrator | M02-02 done (Encrypted secret store) |
 | 2026-12-25 | local-orchestrator | M10-12 done (Link investigations to Issues) |
 | 2026-12-25 | local-orchestrator | M10-02 done (Alert-linked runbooks and relevance retrieval) |
+| 2026-12-25 | local-orchestrator | M17-01 done (AES-256 encryption at rest) |

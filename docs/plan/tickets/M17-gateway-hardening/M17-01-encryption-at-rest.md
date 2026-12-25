@@ -3,7 +3,7 @@ id: M17-01
 title: AES-256 encryption at rest
 epic: M17
 priority: P0
-status: todo
+status: done
 size: M
 depends_on: [M01-01, M02-02]
 reqs: [REQ-DEP-160]

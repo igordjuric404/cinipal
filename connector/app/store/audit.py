@@ -12,6 +12,8 @@ from psycopg import sql
 from psycopg.types.json import Jsonb
 
 from .db import now_utc, str_uuid, to_iso
+from .encrypted import decrypt_json_field, encrypt_json_field
+from common.crypto import is_encrypted_json
 
 APP_ROLE = "cinipal_app"
 RETENTION_ROLE = "audit_retention"
@@ -47,11 +49,29 @@ def _params(row: dict) -> list:
     return [Jsonb(row[c]) if c == "payload" else row[c] for c in COLUMNS]
 
 
-def _norm_audit(row: dict) -> dict:
+def encrypt_rows_for_storage(store, rows: Iterable[dict]) -> list[dict]:
+    """Return copies whose free-form payload is ciphertext unless the store has no cipher (memory tests)."""
+    out = []
+    for row in rows:
+        stored = copy.deepcopy(row)
+        payload = stored.get("payload") if stored.get("payload") is not None else {}
+        if not is_encrypted_json(payload):
+            stored["payload"] = encrypt_json_field(
+                store, str(stored["org_id"]), "audit_events.payload", str(stored["event_id"]), payload
+            )
+        out.append(stored)
+    return out
+
+
+def _norm_audit(row: dict, store=None) -> dict:
     out = {c: copy.deepcopy(row[c]) for c in COLUMNS}
     out["event_id"] = str_uuid(row["event_id"])
     out["org_id"] = str_uuid(row["org_id"])
     out["time"] = to_iso(row["time"], timespec="milliseconds")
+    if store is not None:
+        out["payload"] = decrypt_json_field(
+            store, str(out["org_id"]), "audit_events.payload", out["payload"], expected_record_id=str(out["event_id"])
+        )
     return out
 
 
@@ -75,21 +95,23 @@ def insert_in_memory(db, rows: Iterable[dict]) -> None:
 
 
 def insert_audit_events(store, rows: Iterable[dict]) -> None:
+    stored_rows = encrypt_rows_for_storage(store, rows)
     if store.is_memory:
         with store.db.lock:
-            insert_in_memory(store.db, rows)
+            insert_in_memory(store.db, stored_rows)
         return
     with store.connection() as conn:
-        insert_in_transaction(conn, rows)
+        insert_in_transaction(conn, stored_rows)
 
 
 def import_once(store, org_id: str, source: str, rows: Iterable[dict]) -> bool:
     """Insert `rows` and mark `source` as imported, in one transaction. False if it was imported before."""
+    stored_rows = encrypt_rows_for_storage(store, rows)
     if store.is_memory:
         with store.db.lock:
             if (org_id, source) in store.db.audit_imports:
                 return False
-            insert_in_memory(store.db, list(rows))
+            insert_in_memory(store.db, stored_rows)
             store.db.audit_imports[(org_id, source)] = now_utc()
             return True
     with store.connection() as conn:
@@ -99,7 +121,7 @@ def import_once(store, org_id: str, source: str, rows: Iterable[dict]) -> bool:
         ).fetchone()
         if marked is None:
             return False
-        insert_in_transaction(conn, rows)
+        insert_in_transaction(conn, stored_rows)
     return True
 
 
@@ -123,14 +145,14 @@ def list_audit_events(
                 r for r in store.db.audit_events.values()
                 if r["org_id"] == org_id and all(r[k] == v for k, v in wanted.items())
             ]
-            return [_norm_audit(r) for r in sorted(rows, key=lambda r: r["time"])]
+            return [_norm_audit(r, store) for r in sorted(rows, key=lambda r: r["time"])]
     where = " AND ".join(["org_id = %s", *(f"{k} = %s" for k in wanted)])
     with store.connection() as conn:
         rows = conn.execute(
             f"SELECT {_COLUMN_SQL} FROM audit_events WHERE {where} ORDER BY time, event_id",
             [org_id, *wanted.values()],
         ).fetchall()
-    return [_norm_audit(r) for r in rows]
+    return [_norm_audit(r, store) for r in rows]
 
 
 def _partition_day(name: str) -> date | None:

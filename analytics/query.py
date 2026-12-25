@@ -17,6 +17,8 @@ from dataclasses import is_dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from app.store.encrypted import decrypt_text_field
+
 ORIGINS: tuple[str, ...] = ("slack", "web", "api", "mcp")
 DEFAULT_TOP_LIMIT = 10
 VALID_SORTS: frozenset[str] = frozenset({"-started_at", "started_at", "+started_at"})
@@ -161,7 +163,14 @@ def _load_memory_rows(store: Any, org_id: str) -> list[dict[str, Any]]:
 
     if getattr(store, "is_memory", False) and hasattr(store, "db"):
         with store.db.lock:
-            raw_rows = list(store.db.investigations.values())
+            raw_rows = []
+            for row in store.db.investigations.values():
+                copied = dict(row)
+                copied["name"] = decrypt_text_field(
+                    store, str(copied["org_id"]), "investigations.name", copied.get("name") or "",
+                    expected_record_id=str(copied["id"]),
+                )
+                raw_rows.append(copied)
     elif hasattr(store, "investigations") and isinstance(store.investigations, Mapping):
         lock = getattr(store, "lock", None)
         if lock is not None:
@@ -631,7 +640,15 @@ def list_metric_sessions(
         )
         with pg.connection() as conn:
             rows = conn.execute(sql, tuple(params)).fetchall()
-        return [_format_session_item(_normalize_row(r)) for r in rows]
+        plain_rows = []
+        for row in rows:
+            copied = dict(row)
+            copied["name"] = decrypt_text_field(
+                pg, str(copied["org_id"]), "investigations.name", copied.get("name") or "",
+                expected_record_id=str(copied["id"]),
+            )
+            plain_rows.append(copied)
+        return [_format_session_item(_normalize_row(r)) for r in plain_rows]
 
     all_rows = _load_memory_rows(store, org_id)
     window_rows = _in_window(all_rows, start_utc, end_utc)

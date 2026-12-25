@@ -7,6 +7,7 @@ nonce, and canonical ``(org_id, purpose, record_id)`` authenticated data.
 """
 
 import base64
+import copy
 import hashlib
 import json
 import os
@@ -428,6 +429,90 @@ class EnvelopeCipher:
             self.keys.update_wrapped(row.id, wrap_provider.wrap(dek), wrap_provider.kek_id)
             count += 1
         return count
+
+
+ENVELOPE_VERSION = 1
+JSON_ENVELOPE_KEY = "$cinipal_enc"
+TEXT_ENVELOPE_PREFIX = "cinipal-enc:v1:"
+
+
+def _canonical_json_bytes(value) -> bytes:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+
+
+def encrypt_json_value(cipher: EnvelopeCipher, org_id: str, purpose: str, record_id: str, value) -> dict:
+    """Encrypt one JSON value as a ciphertext-only envelope for a JSONB column."""
+    encrypted = cipher.encrypt(str(org_id), str(purpose), str(record_id), _canonical_json_bytes(value))
+    return {
+        JSON_ENVELOPE_KEY: ENVELOPE_VERSION,
+        "key_id": encrypted.key_id,
+        "record_id": str(record_id),
+        "ciphertext": base64.b64encode(encrypted.ciphertext).decode("ascii"),
+    }
+
+
+def is_encrypted_json(value) -> bool:
+    return isinstance(value, dict) and value.get(JSON_ENVELOPE_KEY) == ENVELOPE_VERSION
+
+
+def decrypt_json_value(
+    cipher: EnvelopeCipher,
+    org_id: str,
+    purpose: str,
+    value,
+    *,
+    expected_record_id: str | None = None,
+):
+    """Decrypt a JSONB envelope. Unmarked values pass through for pre-encryption rows."""
+    if not is_encrypted_json(value):
+        return copy.deepcopy(value)
+    try:
+        key_id = str(value["key_id"])
+        record_id = str(value["record_id"])
+        ciphertext = base64.b64decode(str(value["ciphertext"]), validate=True)
+    except (KeyError, TypeError, ValueError) as exc:
+        raise CiphertextAuthenticationError() from exc
+    if expected_record_id is not None and record_id != str(expected_record_id):
+        raise CiphertextAuthenticationError()
+    plaintext = cipher.decrypt(key_id, str(org_id), str(purpose), record_id, ciphertext)
+    try:
+        return json.loads(plaintext.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise CiphertextAuthenticationError() from exc
+
+
+def encrypt_text_value(cipher: EnvelopeCipher, org_id: str, purpose: str, record_id: str, value: str) -> str:
+    """Encrypt text for a text column as one prefixed, ciphertext-only string."""
+    envelope = encrypt_json_value(cipher, org_id, purpose, record_id, str(value))
+    raw = json.dumps(envelope, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return TEXT_ENVELOPE_PREFIX + base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+
+def is_encrypted_text(value) -> bool:
+    return isinstance(value, str) and value.startswith(TEXT_ENVELOPE_PREFIX)
+
+
+def decrypt_text_value(
+    cipher: EnvelopeCipher,
+    org_id: str,
+    purpose: str,
+    value: str,
+    *,
+    expected_record_id: str | None = None,
+) -> str:
+    """Decrypt a text-column envelope. Unmarked values pass through for pre-encryption rows."""
+    if not is_encrypted_text(value):
+        return "" if value is None else str(value)
+    encoded = value[len(TEXT_ENVELOPE_PREFIX):]
+    try:
+        padded = encoded + "=" * (-len(encoded) % 4)
+        envelope = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8"))
+    except (ValueError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise CiphertextAuthenticationError() from exc
+    plaintext = decrypt_json_value(cipher, org_id, purpose, envelope, expected_record_id=expected_record_id)
+    if not isinstance(plaintext, str):
+        raise CiphertextAuthenticationError()
+    return plaintext
 
 
 def _database_url_from_env() -> str:

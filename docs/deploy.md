@@ -79,6 +79,28 @@ Use Way 1 for updates. Way 2 unpacks over old files and does not remove them.
 - A failed deploy leaves the laptop connector stopped. Run `make up` on the laptop to start it again.
 - `not healthy after 5 min`: look at `docker compose ps` and the connector logs on the VM.
 
+## Encryption at rest (required)
+
+The VM disk that holds Docker's data root must be encrypted before Cinipal is installed. All Cinipal persistent state is under Docker named volumes and the Postgres volume below that data root (normally `/var/lib/docker`): `cinipal-pg`, `connector-data`, `cinipal-kb`, `standin-data`, and each `cinipal-agent-state-*` volume.
+
+Choose one host-disk pattern:
+
+- **Linux LUKS (preferred for a customer VM):** provision Ubuntu with full-disk encryption, or add a LUKS volume and move Docker's data root onto it. For a separate LUKS mount, stop Docker, move `/var/lib/docker` to the encrypted mount, set `"data-root"` in `/etc/docker/daemon.json`, then start Docker. The device chain must include a `crypt`/`crypto_LUKS` layer.
+- **Cloud volume encryption:** use the cloud provider's encrypted VM volume (for example default EBS encryption with a KMS key). This encryption is transparent to the guest, so the live check cannot independently prove it from block devices. Verify the control-plane setting during provisioning and pass an attestation string as below.
+
+After the stack is up, run the live check on the VM:
+
+```bash
+cd ~/cinipal
+python3 scripts/encryption_check.py
+# Cloud-transparent encryption, after verifying the cloud control-plane setting:
+python3 scripts/encryption_check.py --cloud-encrypted aws-ebs-default
+```
+
+The check reads `docker info`, resolves the mount source of `DockerRootDir`, exits 0 when encrypted, 1 when unencrypted or unknown, and 2 when the Docker/Linux inspection tools are unavailable. It is intentionally not part of `make test` because it inspects the live host.
+
+Application-level envelope encryption is separate from the host disk rule: integration credentials and free-form customer/tool text columns in Postgres are encrypted through `common/crypto.py` with AES-256-GCM and the org key table from M02-02. The KEK comes from `CINIPAL_KMS_KEY_ID` or the mode-0600 local key file named by `CINIPAL_KEK_FILE`; it is mounted read-only only into services that decrypt data and never into per-turn agent containers. Lookup keys, ids, timestamps, hashes, and other metadata needed for indexing remain plaintext; the host-disk rule above covers those bytes.
+
 ## Container hardening and exceptions
 
 All first-party Cinipal services (`orders-sync`, `standin`, `web`) and per-turn `cinipal-agent` containers run non-root (`USER 1000:1000` or `USER agent`), with all Linux capabilities dropped (`cap_drop: [ALL]`), privilege escalation disabled (`security_opt: ["no-new-privileges:true"]`), and read-only root filesystems (`read_only: true`) with writable named volumes and `/tmp` tmpfs. Run `python3 scripts/hardening_check.py` against a running stack to verify live containers.

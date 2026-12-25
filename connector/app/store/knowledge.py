@@ -6,6 +6,7 @@ import re
 import uuid
 
 from .db import now_utc, str_uuid, to_iso
+from .encrypted import decrypt_text_field, encrypt_text_field
 
 KNOWLEDGE_KINDS = ("runbook", "doc", "skill", "guidance", "memory", "upload")
 KNOWLEDGE_STATUSES = ("active", "publishing")
@@ -84,14 +85,21 @@ def sha256_text(body: str) -> str:
     return hashlib.sha256(body.encode("utf-8")).hexdigest()
 
 
-def _norm_document(row: dict) -> dict:
+def _norm_document(row: dict, store=None) -> dict:
+    title = row["title"]
+    summary = row.get("summary") or ""
+    if store is not None:
+        org_id = str(row["org_id"])
+        record_id = str(row["path"])
+        title = decrypt_text_field(store, org_id, "knowledge_documents.title", title, expected_record_id=record_id)
+        summary = decrypt_text_field(store, org_id, "knowledge_documents.summary", summary, expected_record_id=record_id)
     return {
         "id": str(row["id"]),
         "org_id": str(row["org_id"]),
         "kind": row["kind"],
         "path": row["path"],
-        "title": row["title"],
-        "summary": row.get("summary") or "",
+        "title": title,
+        "summary": summary,
         "content_type": row["content_type"],
         "size_bytes": row["size_bytes"],
         "sha256": row["sha256"],
@@ -104,14 +112,19 @@ def _norm_document(row: dict) -> dict:
     }
 
 
-def _norm_version(row: dict) -> dict:
+def _norm_version(row: dict, store=None) -> dict:
+    body = row["body"]
+    if store is not None:
+        body = decrypt_text_field(
+            store, str(row["org_id"]), "knowledge_versions.body", body, expected_record_id=str(row["id"])
+        )
     return {
         "id": str(row["id"]),
         "org_id": str(row["org_id"]),
         "document_id": str_uuid(row["document_id"]),
         "version": row["version"],
         "sha256": row["sha256"],
-        "body": row["body"],
+        "body": body,
         "created_by": row["created_by"],
         "created_at": to_iso(row["created_at"]),
     }
@@ -154,6 +167,8 @@ def put_document_version(
     title = title if title is not None else rel.rsplit("/", 1)[-1]
     summary = extract_summary(text) if summary is None else str(summary or "")[:SUMMARY_MAX_CHARS]
     content_type = content_type or content_type_for_path(rel)
+    stored_title = encrypt_text_field(store, org_id, "knowledge_documents.title", rel, title)
+    stored_summary = encrypt_text_field(store, org_id, "knowledge_documents.summary", rel, summary)
 
     if store.is_memory:
         with store.db.lock:
@@ -161,11 +176,12 @@ def put_document_version(
             doc = store.db.knowledge_documents.get(key)
             created_document = doc is None
             if doc and skip_if_same and doc["sha256"] == sha:
-                if (doc.get("summary") or "") != summary:
-                    doc["summary"] = summary
+                if decrypt_text_field(store, org_id, "knowledge_documents.summary", doc.get("summary") or "",
+                                      expected_record_id=rel) != summary:
+                    doc["summary"] = stored_summary
                     doc["updated_at"] = now_utc()
                 return {
-                    "document": _norm_document(doc),
+                    "document": _norm_document(doc, store),
                     "version": None,
                     "created_document": False,
                     "created_version": False,
@@ -183,8 +199,8 @@ def put_document_version(
                 store.db.knowledge_documents[key] = doc
             doc.update({
                 "kind": kind,
-                "title": title,
-                "summary": summary,
+                "title": stored_title,
+                "summary": stored_summary,
                 "content_type": content_type,
                 "size_bytes": size,
                 "sha256": sha,
@@ -194,20 +210,21 @@ def put_document_version(
                 "version": number,
                 "updated_at": now,
             })
+            version_id = str(uuid.uuid4())
             version_row = {
-                "id": str(uuid.uuid4()),
+                "id": version_id,
                 "org_id": org_id,
                 "document_id": doc["id"],
                 "version": number,
                 "sha256": sha,
-                "body": text,
+                "body": encrypt_text_field(store, org_id, "knowledge_versions.body", version_id, text),
                 "created_by": created_by,
                 "created_at": now,
             }
             store.db.knowledge_versions.append(version_row)
             return {
-                "document": _norm_document(doc),
-                "version": _norm_version(version_row),
+                "document": _norm_document(doc, store),
+                "version": _norm_version(version_row, store),
                 "created_document": created_document,
                 "created_version": True,
             }
@@ -223,7 +240,7 @@ def put_document_version(
                 ON CONFLICT (org_id, path) DO NOTHING
                 RETURNING id
                 """,
-                (str(uuid.uuid4()), org_id, kind, rel, title, summary, content_type, source, status),
+                (str(uuid.uuid4()), org_id, kind, rel, stored_title, stored_summary, content_type, source, status),
             ).fetchone()
             created_document = inserted is not None
             doc = conn.execute(
@@ -237,7 +254,8 @@ def put_document_version(
                 (org_id, rel),
             ).fetchone()
             if not created_document and skip_if_same and doc["sha256"] == sha:
-                if (doc.get("summary") or "") != summary:
+                if decrypt_text_field(store, org_id, "knowledge_documents.summary", doc.get("summary") or "",
+                                      expected_record_id=rel) != summary:
                     doc = conn.execute(
                         """
                         UPDATE knowledge_documents
@@ -246,22 +264,23 @@ def put_document_version(
                         RETURNING id, org_id, kind, path, title, summary, content_type, size_bytes,
                                   sha256, etag, source, status, version, created_at, updated_at
                         """,
-                        (summary, org_id, doc["id"]),
+                        (stored_summary, org_id, doc["id"]),
                     ).fetchone()
                 return {
-                    "document": _norm_document(doc),
+                    "document": _norm_document(doc, store),
                     "version": None,
                     "created_document": False,
                     "created_version": False,
                 }
             number = int(doc["version"] or 0) + 1
             version_id = str(uuid.uuid4())
+            stored_body = encrypt_text_field(store, org_id, "knowledge_versions.body", version_id, text)
             conn.execute(
                 """
                 INSERT INTO knowledge_versions (id, org_id, document_id, version, sha256, body, created_by)
                 VALUES (%s, %s, %s, %s, %s, %s, %s)
                 """,
-                (version_id, org_id, doc["id"], number, sha, text, created_by),
+                (version_id, org_id, doc["id"], number, sha, stored_body, created_by),
             )
             updated = conn.execute(
                 """
@@ -273,7 +292,7 @@ def put_document_version(
                 RETURNING id, org_id, kind, path, title, summary, content_type, size_bytes, sha256, etag,
                           source, status, version, created_at, updated_at
                 """,
-                (kind, title, summary, content_type, size, sha, etag, source, status, number, org_id, doc["id"]),
+                (kind, stored_title, stored_summary, content_type, size, sha, etag, source, status, number, org_id, doc["id"]),
             ).fetchone()
             version_row = conn.execute(
                 """
@@ -284,8 +303,8 @@ def put_document_version(
                 (version_id,),
             ).fetchone()
     return {
-        "document": _norm_document(updated),
-        "version": _norm_version(version_row),
+        "document": _norm_document(updated, store),
+        "version": _norm_version(version_row, store),
         "created_document": created_document,
         "created_version": True,
     }
@@ -296,7 +315,7 @@ def get_document(store, org_id: str, path: str) -> dict | None:
     if store.is_memory:
         with store.db.lock:
             row = store.db.knowledge_documents.get((org_id, rel))
-            return _norm_document(row) if row else None
+            return _norm_document(row, store) if row else None
     with store.connection() as conn:
         row = conn.execute(
             """
@@ -307,7 +326,7 @@ def get_document(store, org_id: str, path: str) -> dict | None:
             """,
             (org_id, rel),
         ).fetchone()
-    return _norm_document(row) if row else None
+    return _norm_document(row, store) if row else None
 
 
 def list_documents(
@@ -321,7 +340,7 @@ def list_documents(
     if store.is_memory:
         with store.db.lock:
             rows = [
-                _norm_document(row)
+                _norm_document(row, store)
                 for (row_org, path), row in store.db.knowledge_documents.items()
                 if row_org == org_id
                 and (prefix is None or path.startswith(prefix))
@@ -349,7 +368,7 @@ def list_documents(
     )
     with store.connection() as conn:
         rows = conn.execute(sql, params).fetchall()
-    return [_norm_document(row) for row in rows]
+    return [_norm_document(row, store) for row in rows]
 
 
 def get_document_version(
@@ -377,7 +396,7 @@ def get_document_version(
                 row for row in store.db.knowledge_versions
                 if row["org_id"] == org_id and row["document_id"] == document_id and row["version"] == version
             ]
-            return _norm_version(matches[-1]) if matches else None
+            return _norm_version(matches[-1], store) if matches else None
     with store.connection() as conn:
         row = conn.execute(
             """
@@ -387,7 +406,7 @@ def get_document_version(
             """,
             (org_id, document_id, version),
         ).fetchone()
-    return _norm_version(row) if row else None
+    return _norm_version(row, store) if row else None
 
 
 def get_document_body(store, org_id: str, path: str, version: int | None = None) -> str | None:
@@ -498,19 +517,21 @@ def linked_document_for_alert(store, org_id: str, alert_rule: str) -> dict | Non
             ]
             if not versions:
                 return None
+            plain_doc = _norm_document(doc, store)
+            plain_version = _norm_version(versions[-1], store)
             return {
                 "document_id": document_id,
                 "alert_rule": rule,
-                "path": doc["path"],
-                "title": doc["title"],
-                "summary": doc.get("summary") or "",
-                "text": versions[-1]["body"],
+                "path": plain_doc["path"],
+                "title": plain_doc["title"],
+                "summary": plain_doc.get("summary") or "",
+                "text": plain_version["body"],
             }
 
     with store.connection() as conn:
         row = conn.execute(
             """
-            SELECT d.id AS document_id, d.path, d.title, d.summary, v.body
+            SELECT d.id AS document_id, d.path, d.title, d.summary, v.id AS version_id, v.body
             FROM knowledge_alert_links l
             JOIN knowledge_documents d ON d.id = l.document_id AND d.org_id = l.org_id
             JOIN knowledge_versions v ON v.document_id = d.id AND v.version = d.version
@@ -520,13 +541,16 @@ def linked_document_for_alert(store, org_id: str, alert_rule: str) -> dict | Non
         ).fetchone()
     if not row:
         return None
+    record_id = str(row["path"])
     return {
         "document_id": str(row["document_id"]),
         "alert_rule": rule,
         "path": row["path"],
-        "title": row["title"],
-        "summary": row.get("summary") or "",
-        "text": row["body"],
+        "title": decrypt_text_field(store, org_id, "knowledge_documents.title", row["title"], expected_record_id=record_id),
+        "summary": decrypt_text_field(store, org_id, "knowledge_documents.summary", row.get("summary") or "",
+                                      expected_record_id=record_id),
+        "text": decrypt_text_field(store, org_id, "knowledge_versions.body", row["body"],
+                                   expected_record_id=str(row["version_id"])),
     }
 
 
@@ -592,9 +616,10 @@ def search_documents(store, org_id: str, query: str, limit: int = 5) -> list[dic
             return []
         with store.db.lock:
             scored = []
-            for row in store.db.knowledge_documents.values():
-                if row["org_id"] != org_id or row.get("status") != "active":
+            for raw_row in store.db.knowledge_documents.values():
+                if raw_row["org_id"] != org_id or raw_row.get("status") != "active":
                     continue
+                row = _norm_document(raw_row, store)
                 score = _memory_search_score(row, terms)
                 if score:
                     scored.append((score, row))
@@ -604,31 +629,17 @@ def search_documents(store, org_id: str, query: str, limit: int = 5) -> list[dic
                 for _score, row in scored[:number]
             ]
 
-    metadata = "coalesce(title, '') || ' ' || path || ' ' || coalesce(summary, '')"
-    normalized = (
-        "regexp_replace(regexp_replace(" + metadata + ", "
-        "'([a-z0-9])([A-Z])', '\\1 \\2', 'g'), '[^A-Za-z0-9]+', ' ', 'g')"
-    )
-    # Index both the original metadata (so an exact alert name like StalePrices is one
-    # token) and a word-split form (so paths and natural-language queries match).
-    vector = f"to_tsvector('simple', {metadata} || ' ' || {normalized})"
-    with store.connection() as conn:
-        rows = conn.execute(
-            f"""
-            WITH q AS (
-                SELECT plainto_tsquery(
-                    'simple',
-                    regexp_replace(%s, '[^A-Za-z0-9]+', ' ', 'g')
-                ) AS query
-            )
-            SELECT path, title, summary, ts_rank({vector}, q.query) AS rank
-            FROM knowledge_documents, q
-            WHERE org_id = %s AND status = 'active' AND {vector} @@ q.query
-            ORDER BY rank DESC, path ASC
-            LIMIT %s
-            """,
-            (text, org_id, number),
-        ).fetchall()
+    terms = _query_terms(text)
+    if not terms:
+        return []
+    rows = list_documents(store, org_id, status="active")
+    scored = []
+    for row in rows:
+        score = _memory_search_score(row, terms)
+        if score:
+            scored.append((score, row))
+    scored.sort(key=lambda item: (-item[0], item[1]["path"]))
+    rows = [row for _score, row in scored[:number]]
     return [
         {"path": row["path"], "title": row.get("title") or "", "snippet": make_snippet(row, text)}
         for row in rows

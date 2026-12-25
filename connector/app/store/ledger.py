@@ -6,6 +6,7 @@ import uuid
 from psycopg.types.json import Jsonb
 
 from .db import now_utc, str_uuid
+from .encrypted import decrypt_json_field, decrypt_text_field, encrypt_json_field, encrypt_text_field
 
 LEDGER_KINDS: tuple[str, ...] = ("message", "evidence", "analysis", "sandbox")
 
@@ -15,29 +16,40 @@ def _validate_kind(kind: str) -> None:
         raise ValueError(f"unknown ledger kind: {kind!r}")
 
 
-def _norm_ledger(row: dict) -> dict:
+def _norm_ledger(row: dict, store=None) -> dict:
+    payload = copy.deepcopy(row["payload"]) if row["payload"] is not None else {}
+    if store is not None:
+        payload = decrypt_json_field(store, str(row["org_id"]), "ledger_entries.payload", payload,
+                                        expected_record_id=str(row["investigation_id"]))
     return {
         "id": int(row["id"]),
         "org_id": str(row["org_id"]),
         "investigation_id": str(row["investigation_id"]),
         "step_run_id": str_uuid(row.get("step_run_id")),
         "kind": row["kind"],
-        "payload": copy.deepcopy(row["payload"]) if row["payload"] is not None else {},
+        "payload": payload,
         "created_at": row["created_at"],
     }
 
 
-def _norm_evidence(row: dict) -> dict:
+def _norm_evidence(row: dict, store=None) -> dict:
+    query_text = row["query_text"]
+    result = copy.deepcopy(row["result"]) if row["result"] is not None else {}
+    if store is not None:
+        org_id = str(row["org_id"])
+        record_id = str(row["id"])
+        query_text = decrypt_text_field(store, org_id, "evidence.query_text", query_text, expected_record_id=record_id)
+        result = decrypt_json_field(store, org_id, "evidence.result", result, expected_record_id=record_id)
     return {
         "id": str(row["id"]),
         "org_id": str(row["org_id"]),
         "investigation_id": str(row["investigation_id"]),
         "source": row["source"],
-        "query_text": row["query_text"],
+        "query_text": query_text,
         "range_start": row["range_start"],
         "range_end": row["range_end"],
         "result_hash": row["result_hash"],
-        "result": copy.deepcopy(row["result"]) if row["result"] is not None else {},
+        "result": result,
         "created_at": row["created_at"],
     }
 
@@ -53,6 +65,7 @@ def append_ledger_entry(
 ) -> dict:
     _validate_kind(kind)
     payload_val = copy.deepcopy(payload) if payload is not None else {}
+    stored_payload = encrypt_json_field(store, org_id, "ledger_entries.payload", investigation_id, payload_val)
     if store.is_memory:
         with store.db.lock:
             row = {
@@ -61,11 +74,11 @@ def append_ledger_entry(
                 "investigation_id": investigation_id,
                 "step_run_id": step_run_id,
                 "kind": kind,
-                "payload": payload_val,
+                "payload": stored_payload,
                 "created_at": now_utc(),
             }
             store.db.ledger_entries.append(row)
-            return _norm_ledger(row)
+            return _norm_ledger(row, store)
 
     with store.connection() as conn:
         row = conn.execute(
@@ -74,9 +87,9 @@ def append_ledger_entry(
             VALUES (%s, %s, %s, %s, %s)
             RETURNING id, org_id, investigation_id, step_run_id, kind, payload, created_at
             """,
-            (org_id, investigation_id, step_run_id, kind, Jsonb(payload_val)),
+            (org_id, investigation_id, step_run_id, kind, Jsonb(stored_payload)),
         ).fetchone()
-    return _norm_ledger(row)
+    return _norm_ledger(row, store)
 
 
 def list_ledger_entries(
@@ -92,7 +105,7 @@ def list_ledger_entries(
     if store.is_memory:
         with store.db.lock:
             return [
-                _norm_ledger(r)
+                _norm_ledger(r, store)
                 for r in store.db.ledger_entries
                 if r["org_id"] == org_id
                 and r["investigation_id"] == investigation_id
@@ -114,7 +127,7 @@ def list_ledger_entries(
     )
     with store.connection() as conn:
         rows = conn.execute(sql, params).fetchall()
-    return [_norm_ledger(r) for r in rows]
+    return [_norm_ledger(r, store) for r in rows]
 
 
 def add_evidence(
@@ -133,12 +146,17 @@ def add_evidence(
     """Record a shared evidence row and also append a matching 'evidence' ledger entry."""
     ev_id = str(uuid.uuid4())
     result_val = copy.deepcopy(result) if result is not None else {}
-    ledger_payload = {
-        "evidence_id": ev_id,
-        "source": source,
-        "query_text": query_text,
-        "result_hash": result_hash,
-    }
+    stored_query_text = encrypt_text_field(store, org_id, "evidence.query_text", ev_id, query_text)
+    stored_result = encrypt_json_field(store, org_id, "evidence.result", ev_id, result_val)
+    stored_ledger_payload = encrypt_json_field(
+        store, org_id, "ledger_entries.payload", investigation_id,
+        {
+            "evidence_id": ev_id,
+            "source": source,
+            "query_text": query_text,
+            "result_hash": result_hash,
+        },
+    )
     if store.is_memory:
         now = now_utc()
         with store.db.lock:
@@ -147,11 +165,11 @@ def add_evidence(
                 "org_id": org_id,
                 "investigation_id": investigation_id,
                 "source": source,
-                "query_text": query_text,
+                "query_text": stored_query_text,
                 "range_start": range_start,
                 "range_end": range_end,
                 "result_hash": result_hash,
-                "result": result_val,
+                "result": stored_result,
                 "created_at": now,
             }
             store.db.evidence[ev_id] = row
@@ -161,10 +179,10 @@ def add_evidence(
                 "investigation_id": investigation_id,
                 "step_run_id": step_run_id,
                 "kind": "evidence",
-                "payload": ledger_payload,
+                "payload": stored_ledger_payload,
                 "created_at": now,
             })
-            return _norm_evidence(row)
+            return _norm_evidence(row, store)
 
     with store.connection() as conn:
         with conn.transaction():
@@ -183,11 +201,11 @@ def add_evidence(
                     org_id,
                     investigation_id,
                     source,
-                    query_text,
+                    stored_query_text,
                     range_start,
                     range_end,
                     result_hash,
-                    Jsonb(result_val),
+                    Jsonb(stored_result),
                 ),
             ).fetchone()
             conn.execute(
@@ -195,16 +213,16 @@ def add_evidence(
                 INSERT INTO ledger_entries (org_id, investigation_id, step_run_id, kind, payload)
                 VALUES (%s, %s, %s, 'evidence', %s)
                 """,
-                (org_id, investigation_id, step_run_id, Jsonb(ledger_payload)),
+                (org_id, investigation_id, step_run_id, Jsonb(stored_ledger_payload)),
             )
-    return _norm_evidence(row)
+    return _norm_evidence(row, store)
 
 
 def list_evidence_by_investigation(store, org_id: str, investigation_id: str) -> list[dict]:
     if store.is_memory:
         with store.db.lock:
             rows = [
-                _norm_evidence(r)
+                _norm_evidence(r, store)
                 for r in store.db.evidence.values()
                 if r["org_id"] == org_id and r["investigation_id"] == investigation_id
             ]
@@ -221,14 +239,14 @@ def list_evidence_by_investigation(store, org_id: str, investigation_id: str) ->
             """,
             (org_id, investigation_id),
         ).fetchall()
-    return [_norm_evidence(r) for r in rows]
+    return [_norm_evidence(r, store) for r in rows]
 
 
 def list_evidence_by_source(store, org_id: str, source: str) -> list[dict]:
     if store.is_memory:
         with store.db.lock:
             rows = [
-                _norm_evidence(r)
+                _norm_evidence(r, store)
                 for r in store.db.evidence.values()
                 if r["org_id"] == org_id and r["source"] == source
             ]
@@ -245,4 +263,4 @@ def list_evidence_by_source(store, org_id: str, source: str) -> list[dict]:
             """,
             (org_id, source),
         ).fetchall()
-    return [_norm_evidence(r) for r in rows]
+    return [_norm_evidence(r, store) for r in rows]

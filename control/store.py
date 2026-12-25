@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Protocol
 
 from app.store import MemoryStore
+from app.store.encrypted import decrypt_text_field, encrypt_text_field
 
 DEFAULT_ORG_ID = "00000000-0000-4000-8000-000000000001"
 VALID_ROLES = frozenset({"admin", "member"})
@@ -813,12 +814,16 @@ def _api_session(row: dict) -> ApiSession:
     return ApiSession(**values)
 
 
-def _investigation(row: dict) -> InvestigationRecord:
+def _investigation(row: dict, store=None) -> InvestigationRecord:
     values = {name: row.get(name) for name in INVESTIGATION_COLUMNS}
     for name in ("id", "org_id"):
         values[name] = str(values[name])
     values["origin"] = values.get("origin") or "slack"
     values["name"] = values.get("name") or ""
+    if store is not None:
+        values["name"] = decrypt_text_field(
+            store, values["org_id"], "investigations.name", values["name"], expected_record_id=values["id"]
+        )
     values["started_at"] = values.get("started_at") or values.get("created_at")
     values["trigger_class"] = values.get("trigger_class") or "auto"
     values["trigger_source"] = values.get("trigger_source") or "alert"
@@ -1306,6 +1311,7 @@ class PostgresAuthStore:
         updated = row.updated_at or created
         started = row.started_at or created
         origin = row.origin or "slack"
+        stored_name = encrypt_text_field(self.db, row.org_id, "investigations.name", row.id, row.name)
         cols = ", ".join(INVESTIGATION_COLUMNS)
         with self.db.connection() as conn:
             inserted = conn.execute(
@@ -1314,9 +1320,9 @@ class PostgresAuthStore:
                 f" RETURNING {cols}",
                 (row.id, row.org_id, row.owner_id, row.status, row.slack_channel_id,
                  row.thread_ts, row.alert_record_id, created, updated, row.closed_at,
-                 origin, row.starter_id, row.name, started, row.trigger_class, row.trigger_source),
+                 origin, row.starter_id, stored_name, started, row.trigger_class, row.trigger_source),
             ).fetchone()
-        return _investigation(inserted)
+        return _investigation(inserted, self.db)
 
     def list_investigations(
         self,
@@ -1341,7 +1347,7 @@ class PostgresAuthStore:
         )
         with self.db.connection() as conn:
             rows = conn.execute(sql, tuple(params)).fetchall()
-        items = [_investigation(row) for row in rows[:limit]]
+        items = [_investigation(row, self.db) for row in rows[:limit]]
         next_cursor = None
         if len(rows) > limit and items:
             last = items[-1]

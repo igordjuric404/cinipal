@@ -4,6 +4,7 @@ import re
 import uuid
 
 from .db import now_utc
+from .encrypted import decrypt_text_field, encrypt_text_field
 
 ISSUE_STATUSES = ("open", "fix_in_progress", "resolved")
 LINKED_BY = ("agent", "person")
@@ -130,25 +131,38 @@ def validate_linked_by(linked_by: str) -> None:
         raise ValueError(f"bad issue linked_by {linked_by!r}")
 
 
-def _norm_issue(row: dict) -> dict:
+def _norm_issue(row: dict, store=None) -> dict:
+    title = row["title"]
+    root_cause = row["root_cause_summary"]
+    if store is not None:
+        org_id = str(row["org_id"])
+        record_id = str(row["id"])
+        title = decrypt_text_field(store, org_id, "issues.title", title, expected_record_id=record_id)
+        root_cause = decrypt_text_field(store, org_id, "issues.root_cause_summary", root_cause,
+                                        expected_record_id=record_id)
     return {
         "id": str(row["id"]),
         "org_id": str(row["org_id"]),
-        "title": row["title"],
+        "title": title,
         "component": row["component"],
         "status": row["status"],
-        "root_cause_summary": row["root_cause_summary"],
+        "root_cause_summary": root_cause,
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
     }
 
 
-def _norm_link(row: dict, *, created: bool | None = None) -> dict:
+def _norm_link(row: dict, *, created: bool | None = None, store=None) -> dict:
+    match_reason = row["match_reason"]
+    if store is not None:
+        record_id = f'{row["issue_id"]}:{row["investigation_id"]}'
+        match_reason = decrypt_text_field(store, str(row["org_id"]), "issue_links.match_reason", match_reason,
+                                          expected_record_id=record_id)
     out = {
         "org_id": str(row["org_id"]),
         "issue_id": str(row["issue_id"]),
         "investigation_id": str(row["investigation_id"]),
-        "match_reason": row["match_reason"],
+        "match_reason": match_reason,
         "linked_by": row["linked_by"],
         "created_at": row["created_at"],
     }
@@ -168,21 +182,24 @@ def create_issue(
 ) -> dict:
     validate_status(status)
     issue_id = str(uuid.uuid4())
+    stored_title = encrypt_text_field(store, org_id, "issues.title", issue_id, str(title or ""))
+    stored_root_cause = encrypt_text_field(store, org_id, "issues.root_cause_summary", issue_id,
+                                           str(root_cause_summary or ""))
     if store.is_memory:
         now = now_utc()
         row = {
             "id": issue_id,
             "org_id": org_id,
-            "title": str(title or ""),
+            "title": stored_title,
             "component": str(component or ""),
             "status": status,
-            "root_cause_summary": str(root_cause_summary or ""),
+            "root_cause_summary": stored_root_cause,
             "created_at": now,
             "updated_at": now,
         }
         with store.db.lock:
             store.db.issues[issue_id] = row
-        return _norm_issue(row)
+        return _norm_issue(row, store)
 
     with store.connection() as conn:
         row = conn.execute(
@@ -191,16 +208,16 @@ def create_issue(
             VALUES (%s, %s, %s, %s, %s, %s)
             RETURNING id, org_id, title, component, status, root_cause_summary, created_at, updated_at
             """,
-            (issue_id, org_id, str(title or ""), str(component or ""), status, str(root_cause_summary or "")),
+            (issue_id, org_id, stored_title, str(component or ""), status, stored_root_cause),
         ).fetchone()
-    return _norm_issue(row)
+    return _norm_issue(row, store)
 
 
 def get_issue(store, org_id: str, issue_id: str) -> dict | None:
     if store.is_memory:
         with store.db.lock:
             row = store.db.issues.get(issue_id)
-            return _norm_issue(row) if row and row["org_id"] == org_id else None
+            return _norm_issue(row, store) if row and row["org_id"] == org_id else None
     with store.connection() as conn:
         row = conn.execute(
             """
@@ -209,7 +226,7 @@ def get_issue(store, org_id: str, issue_id: str) -> dict | None:
             """,
             (org_id, issue_id),
         ).fetchone()
-    return _norm_issue(row) if row else None
+    return _norm_issue(row, store) if row else None
 
 
 def list_issues(
@@ -224,7 +241,7 @@ def list_issues(
     if store.is_memory:
         with store.db.lock:
             rows = [
-                _norm_issue(row)
+                _norm_issue(row, store)
                 for row in store.db.issues.values()
                 if row["org_id"] == org_id
                 and (status is None or row["status"] == status)
@@ -247,7 +264,7 @@ def list_issues(
     )
     with store.connection() as conn:
         rows = conn.execute(sql, params).fetchall()
-    return [_norm_issue(row) for row in rows]
+    return [_norm_issue(row, store) for row in rows]
 
 
 def update_issue_status(store, org_id: str, issue_id: str, status: str) -> dict | None:
@@ -259,7 +276,7 @@ def update_issue_status(store, org_id: str, issue_id: str, status: str) -> dict 
                 return None
             row["status"] = status
             row["updated_at"] = now_utc()
-            return _norm_issue(row)
+            return _norm_issue(row, store)
     with store.connection() as conn:
         row = conn.execute(
             """
@@ -269,7 +286,7 @@ def update_issue_status(store, org_id: str, issue_id: str, status: str) -> dict 
             """,
             (status, org_id, issue_id),
         ).fetchone()
-    return _norm_issue(row) if row else None
+    return _norm_issue(row, store) if row else None
 
 
 def match_open_issue(
@@ -314,22 +331,25 @@ def link_issue(
 ) -> dict:
     """Create or return the (issue, investigation) link. The row has a `created` flag."""
     validate_linked_by(linked_by)
+    link_record_id = f"{issue_id}:{investigation_id}"
+    stored_match_reason = encrypt_text_field(store, org_id, "issue_links.match_reason", link_record_id,
+                                             str(match_reason or ""))
     if store.is_memory:
         with store.db.lock:
             key = (issue_id, investigation_id)
             existing = store.db.issue_links.get(key)
             if existing and existing["org_id"] == org_id:
-                return _norm_link(existing, created=False)
+                return _norm_link(existing, created=False, store=store)
             row = {
                 "org_id": org_id,
                 "issue_id": issue_id,
                 "investigation_id": investigation_id,
-                "match_reason": str(match_reason or ""),
+                "match_reason": stored_match_reason,
                 "linked_by": linked_by,
                 "created_at": now_utc(),
             }
             store.db.issue_links[key] = row
-            return _norm_link(row, created=True)
+            return _norm_link(row, created=True, store=store)
 
     with store.connection() as conn:
         row = conn.execute(
@@ -339,10 +359,10 @@ def link_issue(
             ON CONFLICT (issue_id, investigation_id) DO NOTHING
             RETURNING org_id, issue_id, investigation_id, match_reason, linked_by, created_at
             """,
-            (org_id, issue_id, investigation_id, str(match_reason or ""), linked_by),
+            (org_id, issue_id, investigation_id, stored_match_reason, linked_by),
         ).fetchone()
         if row is not None:
-            return _norm_link(row, created=True)
+            return _norm_link(row, created=True, store=store)
         row = conn.execute(
             """
             SELECT org_id, issue_id, investigation_id, match_reason, linked_by, created_at
@@ -350,14 +370,14 @@ def link_issue(
             """,
             (org_id, issue_id, investigation_id),
         ).fetchone()
-    return _norm_link(row, created=False) if row else None
+    return _norm_link(row, created=False, store=store) if row else None
 
 
 def get_link(store, org_id: str, *, issue_id: str, investigation_id: str) -> dict | None:
     if store.is_memory:
         with store.db.lock:
             row = store.db.issue_links.get((issue_id, investigation_id))
-            return _norm_link(row) if row and row["org_id"] == org_id else None
+            return _norm_link(row, store=store) if row and row["org_id"] == org_id else None
     with store.connection() as conn:
         row = conn.execute(
             """
@@ -366,7 +386,7 @@ def get_link(store, org_id: str, *, issue_id: str, investigation_id: str) -> dic
             """,
             (org_id, issue_id, investigation_id),
         ).fetchone()
-    return _norm_link(row) if row else None
+    return _norm_link(row, store=store) if row else None
 
 
 def list_issue_links(
@@ -379,7 +399,7 @@ def list_issue_links(
     if store.is_memory:
         with store.db.lock:
             rows = [
-                _norm_link(row)
+                _norm_link(row, store=store)
                 for row in store.db.issue_links.values()
                 if row["org_id"] == org_id
                 and (issue_id is None or row["issue_id"] == issue_id)
@@ -402,7 +422,7 @@ def list_issue_links(
     )
     with store.connection() as conn:
         rows = conn.execute(sql, params).fetchall()
-    return [_norm_link(row) for row in rows]
+    return [_norm_link(row, store=store) for row in rows]
 
 
 def unlink_issue(store, org_id: str, *, issue_id: str, investigation_id: str) -> dict | None:
@@ -414,7 +434,7 @@ def unlink_issue(store, org_id: str, *, issue_id: str, investigation_id: str) ->
             if not row or row["org_id"] != org_id:
                 return None
             del store.db.issue_links[key]
-            return _norm_link(row)
+            return _norm_link(row, store=store)
     with store.connection() as conn:
         row = conn.execute(
             """
@@ -424,4 +444,4 @@ def unlink_issue(store, org_id: str, *, issue_id: str, investigation_id: str) ->
             """,
             (org_id, issue_id, investigation_id),
         ).fetchone()
-    return _norm_link(row) if row else None
+    return _norm_link(row, store=store) if row else None

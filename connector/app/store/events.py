@@ -7,9 +7,13 @@ from psycopg.types.json import Jsonb
 
 from . import audit as store_audit
 from .db import now_utc, str_uuid, to_iso
+from .encrypted import decrypt_json_field, encrypt_json_field
 
 
-def _norm_event(row: dict) -> dict:
+def _norm_event(row: dict, store=None) -> dict:
+    data = copy.deepcopy(row["data"]) if row["data"] is not None else {}
+    if store is not None:
+        data = decrypt_json_field(store, str(row["org_id"]), "events.data", data, expected_record_id=str(row["id"]))
     return {
         "id": str(row["id"]),
         "org_id": str(row["org_id"]),
@@ -18,7 +22,7 @@ def _norm_event(row: dict) -> dict:
         "step_run_id": str_uuid(row.get("step_run_id")),
         "ts": to_iso(row["ts"], timespec="milliseconds"),
         "type": row["type"],
-        "data": copy.deepcopy(row["data"]) if row["data"] is not None else {},
+        "data": data,
     }
 
 
@@ -37,7 +41,10 @@ def append_event(
     """Append one event. `audit_row`, if given, is stored in the same transaction."""
     ev_id = str(uuid.uuid4())
     data_val = copy.deepcopy(data) if data is not None else {}
+    stored_data = encrypt_json_field(store, org_id, "events.data", ev_id, data_val)
     ts_val = ts or now_utc()
+    if audit_row is not None:
+        audit_row = store_audit.encrypt_rows_for_storage(store, [audit_row])[0]
     if store.is_memory:
         with store.db.lock:
             row = {
@@ -48,13 +55,13 @@ def append_event(
                 "step_run_id": step_run_id,
                 "ts": ts_val,
                 "type": type_,
-                "data": data_val,
+                "data": stored_data,
                 "seq": store.db.next_event_seq(),
             }
             store.db.events.append(row)
             if audit_row is not None:
                 store_audit.insert_in_memory(store.db, [audit_row])
-            return _norm_event(row)
+            return _norm_event(row, store)
 
     with store.connection() as conn:
         row = conn.execute(
@@ -63,11 +70,11 @@ def append_event(
             VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
             RETURNING id, org_id, investigation_id, incident_id, step_run_id, ts, type, data
             """,
-            (ev_id, org_id, investigation_id, incident_id, step_run_id, ts_val, type_, Jsonb(data_val)),
+            (ev_id, org_id, investigation_id, incident_id, step_run_id, ts_val, type_, Jsonb(stored_data)),
         ).fetchone()
         if audit_row is not None:
             store_audit.insert_in_transaction(conn, [audit_row])
-    return _norm_event(row)
+    return _norm_event(row, store)
 
 
 def list_events(
@@ -81,7 +88,7 @@ def list_events(
     if store.is_memory:
         with store.db.lock:
             rows = [
-                _norm_event(r)
+                _norm_event(r, store)
                 for r in store.db.events
                 if r["org_id"] == org_id
                 and (incident_id is None or r["incident_id"] == incident_id)
@@ -107,4 +114,4 @@ def list_events(
     )
     with store.connection() as conn:
         rows = conn.execute(sql, params).fetchall()
-    return [_norm_event(r) for r in rows]
+    return [_norm_event(r, store) for r in rows]

@@ -60,5 +60,9 @@ class MemoryStore:
 
     is_memory = True
 
-    def __init__(self, db: MemoryDatabase | None = None):
+    def __init__(self, db: MemoryDatabase | None = None, cipher=None):
         self.db = db if db is not None else MemoryDatabase()
+        self.cipher = cipher
+
+    def encryption_cipher(self):
+        return self.cipher

@@ -9,6 +9,8 @@ from typing import Iterator
 import psycopg
 from psycopg.rows import dict_row
 
+from common.crypto import default_cipher
+
 DEFAULT_ORG_ID = "00000000-0000-4000-8000-000000000001"
 DEFAULT_ORG_NAME = "default"
 
@@ -46,8 +48,15 @@ class PostgresStore:
 
     is_memory = False
 
-    def __init__(self, database_url: str):
+    def __init__(self, database_url: str, cipher=None):
         self.database_url = database_url
+        self.cipher = cipher
+
+    def encryption_cipher(self):
+        """The process envelope cipher for application-level encrypted columns."""
+        if self.cipher is None:
+            self.cipher = default_cipher()
+        return self.cipher
 
     @contextmanager
     def connection(self) -> Iterator[psycopg.Connection]:
