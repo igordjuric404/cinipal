@@ -192,6 +192,9 @@ ACTIVITY_ALLOWLIST: dict[str, frozenset[str]] = {
     # Access control denials (M15-02)
     "follow_up_denied": frozenset({"type", "action", "surface", "session_id"}),
     "access_denied": frozenset({"type", "action", "required_role"}),
+    # Post-incident self-assessment and repeat-work detection (M13-05)
+    "self_assessment": frozenset({"type", "root_cause_right", "confidence", "session_id"}),
+    "repeat_detected": frozenset({"type", "alert_rule", "runbook_path", "permalink"}),
 }
 
 DEFAULT_ALLOWLIST = frozenset({"type", "message_ts", "ts", "http_status", "ok"})

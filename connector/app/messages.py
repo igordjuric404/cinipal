@@ -5,6 +5,7 @@ notifications; `blocks` is what people see.
 """
 
 import base64
+import json
 import os
 import re
 
@@ -270,6 +271,39 @@ def root_cause_message(result: dict, seen: dict | None = None) -> tuple[str, lis
     head.append(f"*Dashboard*: <{GRAFANA_PUBLIC_URL}{DASHBOARD_PATH}|Acme dashboard in Grafana>")
     blocks = [_section("cinipal_root_cause", "\n".join(head))]
 
+    raw_chain = [c for c in (result.get("causal_chain") or []) if isinstance(c, dict)]
+    if raw_chain:
+        nodes: list[str] = []
+        for idx, link in enumerate(raw_chain):
+            fc = str(link.get("from_component") or "?").strip()
+            tc = str(link.get("to_component") or "?").strip()
+            if idx == 0 or (nodes and nodes[-1] != fc):
+                nodes.append(fc)
+            nodes.append(tc)
+        chain_lines = [f"*Causal chain*: `{' -> '.join(esc(n) for n in nodes)}`"]
+        for link in raw_chain:
+            fc = esc(link.get("from_component") or "?")
+            tc = esc(link.get("to_component") or "?")
+            mech = esc(_first_sentence(link.get("mechanism") or ""))
+            refs = [
+                esc(str(r).strip())
+                for r in (link.get("evidence_refs") or [])
+                if isinstance(r, str) and r.strip()
+            ]
+            if refs:
+                refs_text = ", ".join(f"`{r}`" for r in refs)
+                chain_lines.append(f"• `{fc}` -> `{tc}`: {mech} (evidence: {refs_text})")
+            else:
+                chain_lines.append(f"• `{fc}` -> `{tc}`: {mech}")
+    else:
+        chain_lines = ["*Causal chain*: no chain"]
+    from .causal import fix_target_mismatch_reason
+
+    mismatch = fix_target_mismatch_reason(result)
+    if mismatch:
+        chain_lines.append(f":warning: *Fix target mismatch*: {esc(mismatch)}")
+    blocks += [DIVIDER, _section("cinipal_root_cause_chain", "\n".join(chain_lines))]
+
     ev_lines = ["*Evidence*"]
     for ev in result.get("evidence", []):
         if ev.get("kind") == "log":
@@ -298,7 +332,13 @@ def root_cause_message(result: dict, seen: dict | None = None) -> tuple[str, lis
     return f"Root cause: {esc(rc.get('summary', 'n/a'))}", blocks
 
 
-def fix_proposal_message(fix: dict, proposal_id: str, decision: str | None = None) -> tuple[str, list]:
+def fix_proposal_message(
+    fix: dict,
+    proposal_id: str,
+    decision: str | None = None,
+    *,
+    target_warning: str | None = None,
+) -> tuple[str, list]:
     """The fix proposal. `decision` is None (show buttons), or a line like
     'Approved by <@U123>' that replaces the buttons. A proposal that is not runnable
     (see fix_plan) has no buttons and says that a person must decide."""
@@ -310,6 +350,8 @@ def fix_proposal_message(fix: dict, proposal_id: str, decision: str | None = Non
     if plan["params"]:
         lines.append(f"*Parameter*: {_param_text(plan)}")
     lines += [f"*Target*: `{target}`", f"*Why*: {_esc(fix.get('reason', ''))}"]
+    if target_warning:
+        lines.append(f":warning: *Target mismatch*: {_esc(target_warning)}")
     if not plan["runnable"]:
         lines.append(f"_{_esc(plan['why_not'])} This needs a person: I will not run anything. "
                      f"A person must decide what to do._")
@@ -507,6 +549,64 @@ def budget_refused_message(
     )
     safe = _slack_escape(redact(text))
     return _cut(safe, 300), [_section("cinipal_budget_refused", _cut(safe, 1500))]
+
+
+def review_message(assessment: dict) -> tuple[str, list]:
+    """Short Slack block for the post-incident self-assessment (M13-05, REQ-KNW-135)."""
+    rc = _esc(assessment.get("root_cause_right", "unknown"))
+    reason = _esc(redact(str(assessment.get("root_cause_reason", ""))))
+    conf = assessment.get("confidence", 0.0)
+    try:
+        conf_str = f"{float(conf):.2f}"
+    except (TypeError, ValueError):
+        conf_str = "0.00"
+    missing = [redact(str(x)) for x in (assessment.get("missing_data") or []) if str(x).strip()]
+    faster = [redact(str(x)) for x in (assessment.get("faster_path") or []) if str(x).strip()]
+    lines = [
+        f":memo: *Post-incident self-assessment* (confidence `{conf_str}`)",
+        f"*Root cause right:* `{rc}`" + (f" — {reason}" if reason else ""),
+    ]
+    if missing:
+        lines.append("*Missing data:* " + "; ".join(_esc(m) for m in missing[:3]))
+    if faster:
+        lines.append("*Faster path:* " + "; ".join(_esc(f) for f in faster[:3]))
+    body = _cut("\n".join(lines), 1500)
+    text = _cut(f"Self-assessment: root_cause_right={rc}, confidence={conf_str}", 300)
+    return text, [_section("cinipal_self_assessment", body)]
+
+
+def repeat_message(
+    runbook_path: str,
+    *,
+    permalink: str | None = None,
+    channel: str = "",
+    alert_rule: str = "",
+) -> tuple[str, list]:
+    """Slack notice linking to earlier work with an 'Investigate anyway' button (M13-05, REQ-KNW-138)."""
+    safe_rb = _esc(runbook_path)
+    if permalink:
+        line = f"Repeats earlier work: <{_esc(permalink)}> (`{safe_rb}`)"
+        plain = f"Repeats earlier work: {permalink} ({runbook_path})"
+    else:
+        line = f"Repeats earlier work: `{safe_rb}`"
+        plain = f"Repeats earlier work: {runbook_path}"
+    btn_value = json.dumps({"channel": channel, "alert_rule": alert_rule, "runbook_path": runbook_path})
+    blocks = [
+        _section("cinipal_repeat_notice", line),
+        {
+            "type": "actions",
+            "block_id": "cinipal_repeat_actions",
+            "elements": [
+                {
+                    "type": "button",
+                    "action_id": "investigate_anyway",
+                    "text": {"type": "plain_text", "text": "Investigate anyway"},
+                    "value": btn_value,
+                }
+            ],
+        },
+    ]
+    return _cut(plain, 300), blocks
 
 
 def progress_from_line(obj: dict) -> str | None:

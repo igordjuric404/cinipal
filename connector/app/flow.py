@@ -21,7 +21,7 @@ from typing import Callable
 
 from slack_sdk import WebClient
 
-from . import audit, budget, caps, kb, limits, metering
+from . import audit, budget, caps, causal, kb, limits, metering
 from . import messages as M
 from .actor import ActorResult
 from .agent import TIMEOUT, container_name, run_turn
@@ -810,6 +810,12 @@ class Flow:
         self._transition_session(inv_id, "idle")
         body = result.get("result") or {}
         try:
+            body, causal_check = causal.apply_causal_consistency(
+                body,
+                store=self.store,
+                org_id=self.org_id,
+                investigation_id=inv_id,
+            )
             recorded = store_hypotheses.record_investigate_result(
                 self.store, self.org_id, inv_id, body
             )
@@ -826,6 +832,8 @@ class Flow:
                     "fix_action": (body.get("fix") or {}).get("action"),
                     "evidence_refs": [ev_row["id"]] if ev_row and ev_row.get("id") else [],
                     "hypothesis_ids": [h["id"] for h in recorded["hypotheses"]],
+                    "causal_ok": causal_check.ok,
+                    "causal_issues": causal_check.reasons,
                 },
                 investigation_id=inv_id,
             )
@@ -833,7 +841,15 @@ class Flow:
             proposal_id = "prop-" + uuid.uuid4().hex[:12]
             with self.lock:
                 ended = self.ended_channels.get(cid)  # the judge incident ended: no active buttons
-            ts = self.post(cid, M.fix_proposal_message(fix, proposal_id, f"*{ended}*" if ended else None))
+            ts = self.post(
+                cid,
+                M.fix_proposal_message(
+                    fix,
+                    proposal_id,
+                    f"*{ended}*" if ended else None,
+                    target_warning=causal_check.fix_target_mismatch,
+                ),
+            )
             plan = M.fix_plan(fix)
             if plan["runnable"]:
                 with self.lock:
@@ -857,7 +873,16 @@ class Flow:
                     state=prop_state,
                 )
                 if late:
-                    self.update_quiet(cid, ts, M.fix_proposal_message(fix, proposal_id, f"*{late}*"))
+                    self.update_quiet(
+                        cid,
+                        ts,
+                        M.fix_proposal_message(
+                            fix,
+                            proposal_id,
+                            f"*{late}*",
+                            target_warning=causal_check.fix_target_mismatch,
+                        ),
+                    )
             if ended or (plan["runnable"] and late):
                 self.events.add(cid, "proposal_after_end", {"proposal_id": proposal_id}, investigation_id=inv_id)
             self.events.add(cid, "fix_proposed", {

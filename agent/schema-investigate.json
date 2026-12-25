@@ -215,6 +215,111 @@
         }
       }
     },
+    "symptoms": {
+      "type": "array",
+      "description": "Observed downstream symptoms separate from the originating failure. Required when trigger_component differs from component.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "component",
+          "observed",
+          "evidence_refs"
+        ],
+        "properties": {
+          "component": {
+            "type": "string",
+            "enum": [
+              "price-cache",
+              "price-import",
+              "supplier-sync",
+              "database",
+              "feature-flags",
+              "order-queue",
+              "payment-webhook",
+              "orders-api"
+            ]
+          },
+          "observed": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Observed metric movement, error, or warning on this component."
+          },
+          "evidence_refs": {
+            "type": "array",
+            "description": "Ids into the evidence list that show this symptom.",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      }
+    },
+    "causal_chain": {
+      "type": "array",
+      "description": "Ordered causal links from the originating component (root_cause.component) to the trigger (root_cause.trigger_component). Required and non-empty when trigger_component differs from component.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "from_component",
+          "to_component",
+          "mechanism",
+          "evidence_refs"
+        ],
+        "properties": {
+          "from_component": {
+            "type": "string",
+            "enum": [
+              "price-cache",
+              "price-import",
+              "supplier-sync",
+              "database",
+              "feature-flags",
+              "order-queue",
+              "payment-webhook",
+              "orders-api"
+            ]
+          },
+          "to_component": {
+            "type": "string",
+            "enum": [
+              "price-cache",
+              "price-import",
+              "supplier-sync",
+              "database",
+              "feature-flags",
+              "order-queue",
+              "payment-webhook",
+              "orders-api"
+            ]
+          },
+          "mechanism": {
+            "type": "string",
+            "minLength": 1,
+            "description": "How from_component caused or triggered to_component."
+          },
+          "evidence_refs": {
+            "type": "array",
+            "minItems": 1,
+            "description": "Ids into the evidence list proving this causal link.",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      }
+    },
+    "missing_or_contradictory": {
+      "type": "array",
+      "description": "Missing evidence, causal-chain gaps, or contradictory findings.",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
     "seen_before": {
       "type": "object",
       "additionalProperties": false,
@@ -258,7 +363,7 @@
         },
         "target": {
           "type": "string",
-          "description": "Service name, for example orders-sync."
+          "description": "Component targeted by the fix (must be root_cause.component or a component on causal_chain)."
         },
         "params": {
           "type": "object",
