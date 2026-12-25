@@ -538,6 +538,20 @@ def test_integration_diff_guardrails_reject_env_tracker_and_locked_files(tmp_pat
     )
     assert allowed == []
 
+    # Verify non-ASCII / quoted paths under locked prefixes are caught via raw -z diff output
+    _git(repo, "checkout", "main")
+    _git(repo, "checkout", "-b", "work/locked-unicode-test")
+    (repo / "e2e" / "café.txt").write_text("tampered\n", encoding="utf-8")
+    _git(repo, "add", "e2e/café.txt")
+    _git(repo, "commit", "-m", "add non-ascii locked file")
+    unicode_violations = check_diff_guardrails(
+        worktree_path=repo,
+        main_branch="main",
+        branch="work/locked-unicode-test",
+        ticket={"_text": "Regular ticket without lock auth"},
+    )
+    assert any("Locked file" in v and "e2e/café.txt" in v for v in unicode_violations)
+
 
 def test_integration_worker_timeout_kills_process_group(tmp_path):
     epics = [{"id": "M02", "slug": "tool-layer", "title": "Tool layer"}]

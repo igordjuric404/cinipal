@@ -73,6 +73,23 @@ def ticket_allows_lock_update(ticket: dict) -> bool:
     return bool(re.search(r"(make lock|LOCK\.sha256|renew.*lock|update.*locked file)", text, re.IGNORECASE))
 
 
+def _diff_raw_paths(worktree_path: Path, main_branch: str, branch: str) -> tuple[bool, list[str], str]:
+    """Return raw unquoted changed paths between main_branch and branch (NUL-delimited, no renames)."""
+    res = _git(
+        worktree_path,
+        "diff",
+        "-z",
+        "--no-renames",
+        "--name-only",
+        f"{main_branch}..{branch}",
+        check=False,
+    )
+    if res.returncode != 0:
+        return False, [], res.stderr.strip() or res.stdout.strip()
+    paths = [p for p in res.stdout.split("\0") if p]
+    return True, paths, ""
+
+
 def check_diff_guardrails(
     *,
     worktree_path: Path,
@@ -81,11 +98,10 @@ def check_diff_guardrails(
     ticket: dict,
 ) -> list[str]:
     """Mitigate `--permission-mode bypass` by rejecting unsafe worker diffs before integration."""
-    res = _git(worktree_path, "diff", "--name-only", f"{main_branch}..{branch}", check=False)
-    if res.returncode != 0:
-        return [f"Could not inspect diff: {res.stderr.strip()}"]
+    ok, changed, err = _diff_raw_paths(worktree_path, main_branch, branch)
+    if not ok:
+        return [f"Could not inspect diff: {err}"]
 
-    changed = [line.strip() for line in res.stdout.splitlines() if line.strip()]
     if not changed:
         return ["Worker produced no changed files."]
 
