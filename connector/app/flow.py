@@ -26,6 +26,7 @@ from . import messages as M
 from .actor import ActorResult
 from .agent import TIMEOUT, container_name, run_turn
 from .eventlog import EventLog
+from .issues import ISSUE_CREATE_ACTION, IssueLinker
 from .runbook import Runbooks
 from .store import DEFAULT_ORG_ID, InvalidSessionTransitionError
 from .store import events as store_events
@@ -102,6 +103,7 @@ class Flow:
         # was started by a Judge button press (D16: counted as human-triggered).
         self.get_judge_starter: Callable[[str], str | None] | None = None
         self.cap_notifier = caps.CapNotifier(self.store, post_fn=self.post)
+        self.issues = IssueLinker(self)
         self.restore()
         self.runbooks = Runbooks(self)  # feature B: the runbook draft after "Recovered"
 
@@ -112,14 +114,27 @@ class Flow:
             "params": row["params"],
             "reason": row["reason"],
         }
-        return {
+        kind = ISSUE_CREATE_ACTION if row["action"] == ISSUE_CREATE_ACTION else "fix"
+        entry = {
             "state": row["state"],
             "channel": row["slack_channel_id"],
             "ts": row["slack_ts"],
             "fix": fix,
-            "plan": M.fix_plan(fix),
+            "plan": M.fix_plan(fix) if kind == "fix" else None,
+            "kind": kind,
             "investigation_id": row["investigation_id"],
         }
+        if kind == ISSUE_CREATE_ACTION:
+            entry["issue"] = {
+                key: value for key, value in (row.get("params") or {}).items()
+                if key in ("title", "component", "root_cause_summary")
+            }
+        return entry
+
+    def _proposal_message(self, p: dict, proposal_id: str, decision: str | None = None) -> tuple[str, list]:
+        if p.get("kind") == ISSUE_CREATE_ACTION:
+            return M.issue_create_message(p.get("issue") or {}, proposal_id, decision)
+        return M.fix_proposal_message(p["fix"], proposal_id, decision)
 
     def ensure_investigation(
         self,
@@ -713,11 +728,28 @@ class Flow:
             )
             # Feature B: "Seen before" is counted by plain code from the KB notes of the cited runbook.
             seen = kb.seen_before((body.get("seen_before") or {}).get("source"))
-            rc_ts = self.post(cid, M.root_cause_message(body, seen))
+            rc_ts = self.post(cid, M.root_cause_message(body, seen, investigation_id=inv_id))
             self.events.add(
-                cid, "root_cause_posted", {"message_ts": rc_ts, "result": body, "seen_before": seen},
+                cid, "root_cause_posted", {
+                    "message_ts": rc_ts, "result": body, "seen_before": seen,
+                },
                 investigation_id=inv_id,
             )
+            # The deterministic match is the step after root_cause_posted. A hit updates the
+            # root-cause message, so the link is visible where the result is read.
+            issue_match = self.issues.match_and_link(cid, inv_id, body)
+            if issue_match:
+                issue = issue_match["issue"]
+                self.events.add(cid, "issue_linked", {
+                    "issue_id": issue["id"],
+                    "investigation_id": inv_id,
+                    "title": issue.get("title"),
+                    "match_reason": issue_match["match_reason"],
+                    "linked_by": "agent",
+                }, investigation_id=inv_id)
+                self.issues.show_on_root_cause(cid, inv_id, issue)
+            else:
+                self.issues.propose_create(cid, inv_id, body, rc_ts)
             fix = body.get("fix") or {"action": "none", "target": "?", "reason": "no fix in the result"}
             proposal_id = "prop-" + uuid.uuid4().hex[:12]
             with self.lock:
@@ -865,7 +897,7 @@ class Flow:
                 p["state"] = "ended"
         store_proposals.end_pending_for_channel(self.store, self.org_id, cid)
         for pid, p in stale:
-            self.update_quiet(cid, p["ts"], M.fix_proposal_message(p["fix"], pid, f"*{text}*"))
+            self.update_quiet(cid, p["ts"], self._proposal_message(p, pid, f"*{text}*"))
         self.events.add(cid, "proposals_ended", {"reset": reset, "pending_proposals": len(stale)})
 
     def _request_action_for_plan(self, plan: dict):
@@ -915,9 +947,12 @@ class Flow:
             if not actor.has_role() or not actor.can_approve:
                 reason = actor.reason or ("role_denied" if actor.mapped else "not_linked")
                 self.ephemeral(p["channel"], user_id, self._refusal_message(actor, action="approve actions"))
+                rejection_event = (
+                    "issue_create_click_rejected" if p.get("kind") == ISSUE_CREATE_ACTION else "fix_click_rejected"
+                )
                 self.events.add(
                     p["channel"],
-                    "fix_click_rejected",
+                    rejection_event,
                     {
                         "proposal_id": proposal_id,
                         "approve": approve,
@@ -948,12 +983,22 @@ class Flow:
         p = self._proposal_entry(claimed)
         with self.lock:
             self.proposals[proposal_id] = p
-        cid, ts, fix = p["channel"], p["ts"], p["fix"]
+        cid, ts = p["channel"], p["ts"]
+        is_issue_create = p.get("kind") == ISSUE_CREATE_ACTION
         word = "Approved" if approve else "Denied"
-        decision = f"*{word} by <@{user_id}>*" + ("" if approve else ". No fix will run.")
-        self.update_quiet(cid, ts, M.fix_proposal_message(fix, proposal_id, decision))
+        refusal = ". No issue will be created." if is_issue_create else ". No fix will run."
+        decision = f"*{word} by <@{user_id}>*" + ("" if approve else refusal)
+        self.update_quiet(cid, ts, self._proposal_message(p, proposal_id, decision))
         if not approve:
-            self.events.add(cid, "fix_denied", {"user_id": user_id, "proposal_id": proposal_id})
+            event_type = "issue_create_denied" if is_issue_create else "fix_denied"
+            self.events.add(cid, event_type, {"user_id": user_id, "proposal_id": proposal_id})
+            return
+        if is_issue_create:
+            self.events.add(cid, "issue_create_approved", {
+                "user_id": user_id, "user_name": user.get("real_name") or user.get("name", ""),
+                "proposal_id": proposal_id, "click_source": source,
+            }, investigation_id=p.get("investigation_id"))
+            self.issues.execute_create(cid, p, proposal_id, user_id)
             return
         self.events.add(cid, "fix_approved", {
             "user_id": user_id, "user_name": user.get("real_name") or user.get("name", ""),
@@ -966,7 +1011,7 @@ class Flow:
         cid = p["channel"]
         self.events.add(cid, "fix_click_after_end", {"user_id": user_id, "proposal_id": proposal_id,
                                                      "approve": approve, "click_source": source})
-        self.update_quiet(cid, p["ts"], M.fix_proposal_message(p["fix"], proposal_id, f"*{text}*"))
+        self.update_quiet(cid, p["ts"], self._proposal_message(p, proposal_id, f"*{text}*"))
         try:
             self.reply(cid, p["ts"], M.ended_click_message(text))
         except Exception as e:

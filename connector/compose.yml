@@ -23,6 +23,8 @@ services:
       CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
       AGENT_MODEL: ${AGENT_MODEL:-}
       INCIDENT_CHANNEL_PREFIX: ${INCIDENT_CHANNEL_PREFIX:-inc-}
+      # M10-12: lexical similarity needed before an investigation links to an open issue.
+      ISSUE_MATCH_THRESHOLD: ${ISSUE_MATCH_THRESHOLD:-0.65}
       # Optional (app/*.py has the same defaults): where a fix runs, and the agent turn limit.
       ORDERS_SYNC_URL: ${ORDERS_SYNC_URL:-http://orders-sync:8080}
       AGENT_TURN_TIMEOUT: ${AGENT_TURN_TIMEOUT:-300}

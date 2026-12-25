@@ -5,6 +5,7 @@ notifications; `blocks` is what people see.
 """
 
 import base64
+import json
 import os
 import re
 
@@ -226,7 +227,12 @@ def _first_sentence(text: str) -> str:
     return m.group(1) if m else text
 
 
-def root_cause_message(result: dict, seen: dict | None = None) -> tuple[str, list]:
+def root_cause_message(
+    result: dict,
+    seen: dict | None = None,
+    issue: dict | None = None,
+    investigation_id: str | None = None,
+) -> tuple[str, list]:
     """`seen`: kb.seen_before() of the runbook the agent cites (the count is plain code), or None.
     The agent's text is escaped (a `<!channel>` in it pings nobody); the evidence block too,
     which Slack shows as the exact log text."""
@@ -242,9 +248,26 @@ def root_cause_message(result: dict, seen: dict | None = None) -> tuple[str, lis
     if seen and isinstance(seen.get("count"), int):
         word = "time" if seen["count"] == 1 else "times"
         head.append(f"*Seen before*: {seen['count']} {word} (`{seen.get('source', '?')}`)")
+    if issue and issue.get("title"):
+        head.append(f"*Issue:* {esc(issue.get('title'))}")
     head.append(f"*Confidence*: {esc(str(result.get('confidence', '?')).capitalize())}")
     head.append(f"*Dashboard*: <{GRAFANA_PUBLIC_URL}{DASHBOARD_PATH}|Acme dashboard in Grafana>")
     blocks = [_section("cinipal_root_cause", "\n".join(head))]
+    if issue and issue.get("id") and investigation_id:
+        value = json.dumps(
+            {"issue_id": str(issue["id"]), "investigation_id": str(investigation_id)},
+            separators=(",", ":"),
+        )
+        blocks.append({
+            "type": "actions",
+            "block_id": "cinipal_issue_actions",
+            "elements": [{
+                "type": "button",
+                "action_id": "unlink_issue",
+                "text": {"type": "plain_text", "text": "Unlink issue"},
+                "value": value,
+            }],
+        })
 
     ev_lines = ["*Evidence*"]
     for ev in result.get("evidence", []):
@@ -264,6 +287,35 @@ def root_cause_message(result: dict, seen: dict | None = None) -> tuple[str, lis
                                    for r in ruled]
         blocks += [DIVIDER, _section("cinipal_root_cause_ruled_out", "\n".join(lines))]
     return f"Root cause: {esc(rc.get('summary', 'n/a'))}", blocks
+
+
+def issue_create_message(issue: dict, proposal_id: str, decision: str | None = None) -> tuple[str, list]:
+    """The review card for a proposed new issue. Nothing exists in the issues table yet."""
+    lines = [
+        ":ticket: *Proposed new issue*",
+        f"*Title*: {_esc(issue.get('title', ''))}",
+        f"*Component*: `{_esc(issue.get('component', '?'))}`",
+        f"*Root cause*: {_esc(issue.get('root_cause_summary', ''))}",
+    ]
+    if decision is None:
+        lines.append("No open issue matched this root cause closely enough. Approve creates the issue "
+                     "and links this investigation to it.")
+    text_block = _section("cinipal_issue_create_text", "\n".join(lines))
+    blocks = [text_block, DIVIDER]
+    if decision is None:
+        blocks.append({
+            "type": "actions",
+            "block_id": "cinipal_issue_create",
+            "elements": [
+                {"type": "button", "action_id": "approve_issue", "style": "primary",
+                 "text": {"type": "plain_text", "text": "Approve"}, "value": proposal_id},
+                {"type": "button", "action_id": "deny_issue", "style": "danger",
+                 "text": {"type": "plain_text", "text": "Deny"}, "value": proposal_id},
+            ],
+        })
+    else:
+        blocks.append(_section("cinipal_issue_create", decision))
+    return f"Proposed new issue: {_esc(issue.get('title', ''))}", blocks
 
 
 def fix_proposal_message(fix: dict, proposal_id: str, decision: str | None = None) -> tuple[str, list]:

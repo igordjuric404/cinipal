@@ -40,6 +40,8 @@ class MemoryDatabase:
         self.knowledge_versions: list[dict] = []
         self.org_settings: dict[str, dict] = {}
         self.budget_counters: dict[tuple[str, str, str, object], int] = {}
+        self.issues: dict[str, dict] = {}
+        self.issue_links: dict[tuple[str, str], dict] = {}
         self._event_seq = 0
         self._ledger_seq = 0
 

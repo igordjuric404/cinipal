@@ -103,6 +103,21 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
         ack()
         flow.start(flow.on_click, body, False)
 
+    @app.action("approve_issue")
+    def on_approve_issue(ack, body):
+        ack()
+        flow.start(flow.on_click, body, True)
+
+    @app.action("deny_issue")
+    def on_deny_issue(ack, body):
+        ack()
+        flow.start(flow.on_click, body, False)
+
+    @app.action("unlink_issue")
+    def on_unlink_issue(ack, body):
+        ack()
+        flow.start(flow.issues.on_unlink_click, body)
+
     @app.action("preflight_click")
     def on_preflight(ack, body):
         ack()
