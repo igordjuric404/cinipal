@@ -23,6 +23,8 @@ from .api import usage as usage_api
 from .api import usage_settings as usage_settings_api
 from .audit import is_v1_api_path, record_api_request
 from .auth import allowed_methods_for_request, enforce_request_auth, is_public_api_path
+from .ingest import alerts as alerts_ingest
+from .ingest.store import AlertStore, MemoryAlertStore, PostgresAlertStore
 from .oidc import OidcClient
 from .ratelimit import MemoryRateLimiter, PostgresRateLimiter, RateLimiter
 from .security import add_security_headers
@@ -33,7 +35,7 @@ from .store import AuthStore
 log = logging.getLogger("cinipal.control")
 REFRESH_EVERY_S = 30
 # Unknown paths here are API errors, never the web app's index page.
-API_PREFIXES = ("api", "admin", "auth", "assets", "connections", "mcp", ".well-known")
+API_PREFIXES = ("api", "admin", "auth", "assets", "connections", "hooks", "mcp", ".well-known")
 
 
 async def _refresh_loop(sessions: SessionService) -> None:
@@ -52,11 +54,19 @@ def _default_rate_limiter(store: AuthStore, *, limit: int, window_seconds: int) 
     return MemoryRateLimiter(limit=limit, window_seconds=window_seconds)
 
 
+def _default_alert_store(store: AuthStore) -> AlertStore:
+    db = getattr(store, "db", None)
+    if db is not None and not getattr(db, "is_memory", True):
+        return PostgresAlertStore(db)
+    return MemoryAlertStore()
+
+
 def create_app(settings: Settings, store: AuthStore, org_id: str, *, oidc: OidcClient | None = None,
                clock: Clock = utc_now, rate_limiter: RateLimiter | None = None,
                events_rate_limiter: RateLimiter | None = None,
                routers: Sequence[APIRouter] = (), limit_store=None, audit_store=None,
-               secret_store=None, connection_store=None, connection_service=None) -> FastAPI:
+               secret_store=None, connection_store=None, connection_service=None,
+               alert_store: AlertStore | None = None, on_alert_ingested=None) -> FastAPI:
     oidc = oidc or OidcClient(settings)
     sessions = SessionService(settings, store, oidc, clock)
     rate_limiter = rate_limiter or MemoryRateLimiter()
@@ -85,11 +95,16 @@ def create_app(settings: Settings, store: AuthStore, org_id: str, *, oidc: OidcC
     app.state.secret_store = secret_store
     app.state.connection_store = connection_store
     app.state.connection_service = connection_service
+    app.state.alert_store = alert_store if alert_store is not None else _default_alert_store(store)
+    app.state.on_alert_ingested = on_alert_ingested
     register_error_handlers(app)
 
     @app.middleware("http")
     async def protect(request: Request, call_next):
-        if request.url.path.startswith(slack_actor.INTERNAL_SLACK_PREFIX):
+        if (
+            request.url.path.startswith(slack_actor.INTERNAL_SLACK_PREFIX)
+            or request.url.path.startswith(alerts_ingest.HOOKS_ALERTS_PREFIX)
+        ):
             response = await call_next(request)
         else:
             rejected = enforce_request_auth(request, settings, store, org_id, sessions)
@@ -112,7 +127,7 @@ def create_app(settings: Settings, store: AuthStore, org_id: str, *, oidc: OidcC
         add_security_headers(response, settings)
         if (
             request.url.path in ("/mcp", "/settings/usage")
-            or request.url.path.startswith(("/auth/", "/api/", "/admin/", "/connections/", "/mcp/"))
+            or request.url.path.startswith(("/auth/", "/api/", "/admin/", "/connections/", "/hooks/", "/mcp/"))
         ):
             response.headers["Cache-Control"] = "no-store"
         return response
@@ -148,6 +163,7 @@ def create_app(settings: Settings, store: AuthStore, org_id: str, *, oidc: OidcC
     app.include_router(usage_settings_api.router)
     app.include_router(mcp.router)
     app.include_router(mcp.well_known_router)
+    app.include_router(alerts_ingest.router)
     for router in routers:
         app.include_router(router)
     _serve_web(app, settings.web_dist)

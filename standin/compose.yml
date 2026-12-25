@@ -20,6 +20,9 @@ services:
       # Optional (app.py has the same defaults): the Grafana link in the alert, and the connector.
       GRAFANA_PUBLIC_URL: ${GRAFANA_PUBLIC_URL:-http://localhost:3000}
       CONNECTOR_URL: ${CONNECTOR_URL:-http://connector:8070}
+      CINIPAL_CONTROL_URL: ${CINIPAL_CONTROL_URL:-}
+      STANDIN_ALERT_CONNECTION_ID: ${STANDIN_ALERT_CONNECTION_ID:-}
+      STANDIN_ALERT_TOKEN: ${STANDIN_ALERT_TOKEN:-}
       # Spec 4.3.1: per-run setting. The shell (make e2e) can override it.
       STANDIN_INVITE_HUMAN: ${STANDIN_INVITE_HUMAN:-0}
     ports:
