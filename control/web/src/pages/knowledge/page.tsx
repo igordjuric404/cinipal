@@ -6,8 +6,11 @@ import type { PageModule } from "../../app/pages";
 import { can, useMe } from "../../auth/session";
 import { PageHeader } from "../../ui/PageHeader";
 import { FilesTab } from "./FilesTab";
+import { GuidanceTab } from "./GuidanceTab";
 import { KNOWLEDGE_PROPOSALS_QUERY_KEY, ProposalsTab } from "./ProposalsTab";
+import { SkillsTab } from "./SkillsTab";
 import { SourcesTab } from "./SourcesTab";
+import { WikiTab } from "./WikiTab";
 import "./knowledge.css";
 
 export type KnowledgeRights = "none" | "read" | "write" | "admin";
@@ -22,7 +25,7 @@ export function knowledgeRights(me: Pick<Me, "role" | "permissions">): Knowledge
   return "none";
 }
 
-type KnowledgeTab = "files" | "proposals" | "sources";
+type KnowledgeTab = "files" | "guidance" | "proposals" | "wiki" | "skills" | "sources";
 
 const RIGHTS_LABEL: Record<KnowledgeRights, string> = {
   admin: "Knowledge rights: Admin",
@@ -32,7 +35,9 @@ const RIGHTS_LABEL: Record<KnowledgeRights, string> = {
 };
 
 function parseTab(raw: string | null): KnowledgeTab {
-  if (raw === "proposals" || raw === "sources") return raw;
+  if (raw === "guidance" || raw === "proposals" || raw === "wiki" || raw === "skills" || raw === "sources") {
+    return raw;
+  }
   return "files";
 }
 
@@ -87,6 +92,17 @@ function KnowledgePage() {
           Files
         </button>
         <button
+          id="knowledge-tab-guidance"
+          type="button"
+          role="tab"
+          className="knowledge-tab"
+          aria-selected={activeTab === "guidance"}
+          aria-controls="knowledge-panel-guidance"
+          onClick={() => selectTab("guidance")}
+        >
+          Guidance
+        </button>
+        <button
           id="knowledge-tab-proposals"
           type="button"
           role="tab"
@@ -101,6 +117,28 @@ function KnowledgePage() {
               {pendingCount}
             </span>
           )}
+        </button>
+        <button
+          id="knowledge-tab-wiki"
+          type="button"
+          role="tab"
+          className="knowledge-tab"
+          aria-selected={activeTab === "wiki"}
+          aria-controls="knowledge-panel-wiki"
+          onClick={() => selectTab("wiki")}
+        >
+          World Model
+        </button>
+        <button
+          id="knowledge-tab-skills"
+          type="button"
+          role="tab"
+          className="knowledge-tab"
+          aria-selected={activeTab === "skills"}
+          aria-controls="knowledge-panel-skills"
+          onClick={() => selectTab("skills")}
+        >
+          Skills
         </button>
         <button
           id="knowledge-tab-sources"
@@ -120,9 +158,24 @@ function KnowledgePage() {
           <FilesTab />
         </div>
       )}
+      {activeTab === "guidance" && (
+        <div id="knowledge-panel-guidance" role="tabpanel" aria-labelledby="knowledge-tab-guidance">
+          <GuidanceTab />
+        </div>
+      )}
       {activeTab === "proposals" && (
         <div id="knowledge-panel-proposals" role="tabpanel" aria-labelledby="knowledge-tab-proposals">
           <ProposalsTab />
+        </div>
+      )}
+      {activeTab === "wiki" && (
+        <div id="knowledge-panel-wiki" role="tabpanel" aria-labelledby="knowledge-tab-wiki">
+          <WikiTab />
+        </div>
+      )}
+      {activeTab === "skills" && (
+        <div id="knowledge-panel-skills" role="tabpanel" aria-labelledby="knowledge-tab-skills">
+          <SkillsTab />
         </div>
       )}
       {activeTab === "sources" && (
