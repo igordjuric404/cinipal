@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useTimePreferences } from "../../app/time";
 import type {
   ActionProposal,
   EnrichedInvestigation,
@@ -317,6 +318,7 @@ export function UnifiedTimelinePanel({
   entries: TimelineEntry[];
   onSelectEvidence: (evId: string) => void;
 }) {
+  const { formatShortTime } = useTimePreferences();
   const [filter, setFilter] = useState<"all" | "evidence" | "action" | "event">("all");
   const visible = entries.filter((entry) => {
     if (filter === "all") return true;
@@ -362,7 +364,7 @@ export function UnifiedTimelinePanel({
                 {entry.source && <span className="inv-sub">{entry.source}</span>}
                 {entry.status && <span className="inv-badge">{entry.status}</span>}
                 <time className="muted inv-evidence-time" dateTime={entry.timestamp}>
-                  {new Date(entry.timestamp).toISOString().slice(11, 19)} UTC
+                  {formatShortTime(entry.timestamp)}
                 </time>
               </div>
               <p className="inv-theory-statement">{entry.title}</p>

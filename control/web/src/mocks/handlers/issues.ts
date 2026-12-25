@@ -592,3 +592,73 @@ export const handlers = [
     return { deleted: true };
   }),
 ];
+
+export function createIssueFromInvestigation(input: {
+  investigationId: string;
+  title: string;
+  service: string;
+  severity: "critical" | "warning" | "info";
+  status: string;
+  owner: string;
+}): IssueDetail {
+  const state = getState();
+  const existing = state.issues.find((item) =>
+    item.linked_investigations.some((inv) => inv.id === input.investigationId),
+  );
+  if (existing) return existing;
+
+  const nowIso = new Date().toISOString();
+  const id = nextId("iss");
+  const nextNumber =
+    state.issues.reduce((max, item) => {
+      const m = /ISS-(\d+)/.exec(item.key);
+      return m ? Math.max(max, Number.parseInt(m[1]!, 10)) : max;
+    }, 100) + 1;
+  const severity: IssueSeverity =
+    input.severity === "critical" ? "critical" : input.severity === "warning" ? "high" : "medium";
+  const created: IssueDetail = {
+    id,
+    key: `ISS-${nextNumber}`,
+    title: input.title,
+    summary: `Tracked from investigation ${input.investigationId} on ${input.service}.`,
+    severity,
+    status: "investigating",
+    service: input.service,
+    owner: input.owner,
+    investigation_count: 1,
+    alert_count: 0,
+    created_at: nowIso,
+    updated_at: nowIso,
+    linked_investigations: [{ id: input.investigationId, title: input.title, status: input.status }],
+    linked_alerts: [],
+    stage_timestamps: { open: nowIso, investigating: nowIso },
+    timeline: [
+      {
+        id: nextId("evt"),
+        kind: "investigation",
+        title: `Linked investigation ${input.investigationId}`,
+        body: `Created issue from investigation "${input.title}".`,
+        actor: input.owner,
+        timestamp: nowIso,
+        meta: { investigation_id: input.investigationId },
+      },
+    ],
+    chat: [],
+    follow_ups: [],
+  };
+  state.issues.unshift(created);
+  return created;
+}
+
+export function unlinkInvestigationFromIssue(investigationId: string, issueId?: string): void {
+  const state = getState();
+  for (const issue of state.issues) {
+    if (issueId && issue.id !== issueId) continue;
+    const before = issue.linked_investigations.length;
+    issue.linked_investigations = issue.linked_investigations.filter((inv) => inv.id !== investigationId);
+    if (issue.linked_investigations.length !== before) {
+      issue.investigation_count = issue.linked_investigations.length;
+      issue.updated_at = new Date().toISOString();
+    }
+  }
+}

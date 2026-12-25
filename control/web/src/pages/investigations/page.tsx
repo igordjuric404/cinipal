@@ -11,6 +11,7 @@ import {
   startInvestigation,
 } from "../../api/investigations";
 import type { PageModule } from "../../app/pages";
+import { useFormatTime } from "../../app/time";
 import { can, useMe } from "../../auth/session";
 import { PageHeader } from "../../ui/PageHeader";
 import { EmptyState, ErrorNotice, Loading } from "../../ui/states";
@@ -73,11 +74,6 @@ function formatAge(iso: string): string {
   return `${days}d ago`;
 }
 
-function formatExactTime(iso: string): string {
-  const date = new Date(iso);
-  return Number.isNaN(date.getTime()) ? iso : date.toISOString().replace("T", " ").slice(0, 19) + " UTC";
-}
-
 function startedByLabel(row: Investigation): string {
   if (row.started_by) return row.started_by.email;
   if (row.source === "worker") return "Worker";
@@ -99,6 +95,7 @@ function withinRange(iso: string, preset: RangePreset, customStart: string, cust
 }
 
 function InvestigationsTab({ scope }: { scope: Scope }) {
+  const formatExactTime = useFormatTime();
   const [rangePreset, setRangePreset] = useState<RangePreset>("30d");
   const [customStart, setCustomStart] = useState("");
   const [customEnd, setCustomEnd] = useState("");
@@ -532,6 +529,7 @@ function InvestigationsTab({ scope }: { scope: Scope }) {
 }
 
 function AlertsTab({ canRun, onViewInvestigations }: { canRun: boolean; onViewInvestigations: () => void }) {
+  const formatExactTime = useFormatTime();
   const client = useQueryClient();
   const [lastStarted, setLastStarted] = useState<Investigation | null>(null);
   const [expandedAlerts, setExpandedAlerts] = useState<Set<string>>(() => new Set());

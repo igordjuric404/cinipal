@@ -89,11 +89,13 @@ describe("Chat and Deep Investigation (M04-12 + Wave 1A)", () => {
     // Auto-named title from first message
     expect(screen.getByRole("heading", { name: /Check orders-sync queue backlog/i })).toBeVisible();
 
-    // Create task and Save to knowledge actions work
+    // Create task and Save to knowledge actions work and link to /tasks and /knowledge
     await user.click(screen.getByRole("button", { name: "Create task" }));
-    expect(screen.getByRole("button", { name: "Task created ✓" })).toBeDisabled();
+    expect(await screen.findByRole("button", { name: "Task created ✓" })).toBeDisabled();
+    expect(screen.getByRole("link", { name: "Open task →" })).toBeVisible();
     await user.click(screen.getByRole("button", { name: "Save to knowledge" }));
-    expect(screen.getByRole("button", { name: "Saved to knowledge ✓" })).toBeDisabled();
+    expect(await screen.findByRole("button", { name: "Saved to knowledge ✓" })).toBeDisabled();
+    expect(screen.getByRole("link", { name: "Open in Knowledge →" })).toBeVisible();
 
     // Inline rename + owner toggle
     await user.click(screen.getByRole("button", { name: "Rename" }));
@@ -126,6 +128,21 @@ describe("Chat and Deep Investigation (M04-12 + Wave 1A)", () => {
     const mentionsMenu = await screen.findByRole("listbox", { name: "Mentions menu" });
     await user.click(within(mentionsMenu).getByRole("option", { name: /@orders-sync/ }));
     expect(chatInput.value).toBe("/metrics @orders-sync ");
+  });
+
+  it("renders interactive Mermaid diagrams and inline HTML reports in Chat", async () => {
+    const { user } = renderApp("/chat", "admin");
+
+    const chatInput = await screen.findByLabelText("Chat message");
+    await user.type(chatInput, "Show architecture diagram and HTML report for orders-sync");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+
+    expect(await screen.findByLabelText("Interactive diagram")).toBeVisible();
+    expect(screen.getByLabelText("Inline HTML report")).toBeVisible();
+    expect(screen.getByText("Production Health Snapshot")).toBeVisible();
+
+    await user.click(screen.getByRole("button", { name: /Inspect node Checkout API/ }));
+    expect(screen.getByText(/gateway → webhook/i)).toBeVisible();
   });
 
   it("disables chat and Deep Investigation when the user lacks investigations.run", async () => {

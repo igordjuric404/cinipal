@@ -628,6 +628,131 @@
   cursor: pointer;
 }
 
+.chat-msg-action-link {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 8px;
+  color: var(--accent);
+  font-size: 12.5px;
+  font-weight: 550;
+  text-decoration: none;
+}
+
+.chat-msg-action-link:hover {
+  text-decoration: underline;
+}
+
+/* Interactive diagrams and inline HTML reports */
+.chat-rich-card {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  overflow: hidden;
+  margin: 8px 0;
+}
+
+.chat-rich-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--bg);
+}
+
+.chat-rich-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.chat-rich-tabs {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.chat-rich-tab {
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.chat-rich-tab.active {
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.chat-diagram-body {
+  padding: 12px;
+  overflow-x: auto;
+}
+
+.chat-diagram-svg {
+  width: 100%;
+  max-height: 180px;
+  color: var(--text-muted);
+}
+
+.chat-diagram-edge line {
+  stroke: var(--text-muted);
+}
+
+.chat-diagram-edge.active line {
+  stroke: var(--accent);
+}
+
+.chat-diagram-edge-label {
+  font-size: 11px;
+  fill: var(--text-muted);
+}
+
+.chat-diagram-node {
+  cursor: pointer;
+}
+
+.chat-diagram-node rect {
+  fill: var(--bg);
+  stroke: var(--line);
+  stroke-width: 1.5;
+}
+
+.chat-diagram-node.active rect,
+.chat-diagram-node:hover rect {
+  stroke: var(--accent);
+  stroke-width: 2;
+}
+
+.chat-diagram-node text {
+  fill: var(--text);
+  font-size: 12px;
+  font-weight: 550;
+}
+
+.chat-diagram-inspector {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: var(--radius);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12.5px;
+}
+
+.chat-html-report-body {
+  padding: 12px;
+}
+
 .chat-msg-action-btn:hover:not(:disabled) {
   border-color: var(--accent);
   color: var(--accent);

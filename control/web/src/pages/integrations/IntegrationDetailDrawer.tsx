@@ -2,7 +2,8 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { ApiError, type Page } from "../../api/client";
 import { type Connection, testConnection } from "../../api/connections";
-import { formatExactTime, formatRelativeTime, getVendorAdapter, HEALTH_META } from "./vendors";
+import { useFormatTime } from "../../app/time";
+import { formatRelativeTime, getVendorAdapter, HEALTH_META } from "./vendors";
 
 interface IntegrationDetailDrawerProps {
   connection: Connection;
@@ -12,6 +13,7 @@ interface IntegrationDetailDrawerProps {
 
 export function IntegrationDetailDrawer({ connection, canManage, onClose }: IntegrationDetailDrawerProps) {
   const queryClient = useQueryClient();
+  const formatTime = useFormatTime();
   const adapter = getVendorAdapter(connection.vendor);
   const healthMeta = HEALTH_META[connection.health];
   const isRevoked = connection.health === "revoked";
@@ -64,7 +66,10 @@ export function IntegrationDetailDrawer({ connection, canManage, onClose }: Inte
             {healthMeta.label}
           </span>
           <span className="integrations-pill integrations-pill-access">Read-only</span>
-          <span className="integrations-checked" title={formatExactTime(connection.last_checked_at)}>
+          <span
+            className="integrations-checked"
+            title={connection.last_checked_at ? formatTime(connection.last_checked_at) : undefined}
+          >
             Checked {formatRelativeTime(connection.last_checked_at)}
           </span>
         </div>

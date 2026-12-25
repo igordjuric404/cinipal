@@ -7,7 +7,8 @@ import {
   rotateConnection,
   testConnection,
 } from "../../api/connections";
-import { formatExactTime, formatRelativeTime, getVendorAdapter, HEALTH_META } from "./vendors";
+import { useFormatTime } from "../../app/time";
+import { formatRelativeTime, getVendorAdapter, HEALTH_META } from "./vendors";
 
 interface ConnectionCardProps {
   connection: Connection;
@@ -22,6 +23,7 @@ interface CardFeedback {
 
 export function ConnectionCard({ connection, canManage, onInspect }: ConnectionCardProps) {
   const queryClient = useQueryClient();
+  const formatTime = useFormatTime();
   const adapter = getVendorAdapter(connection.vendor);
   const healthMeta = HEALTH_META[connection.health];
   const isRevoked = connection.health === "revoked";
@@ -141,7 +143,7 @@ export function ConnectionCard({ connection, canManage, onInspect }: ConnectionC
           </span>
           <span
             className="integrations-checked"
-            title={formatExactTime(connection.last_checked_at)}
+            title={connection.last_checked_at ? formatTime(connection.last_checked_at) : undefined}
           >
             Checked {formatRelativeTime(connection.last_checked_at)}
           </span>

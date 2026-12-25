@@ -12,6 +12,7 @@ import {
   steerInvestigation,
   type Theory,
 } from "../../api/investigations";
+import { useFormatTime } from "../../app/time";
 import { can, useMe } from "../../auth/session";
 import { EmptyState, ErrorNotice, Loading } from "../../ui/states";
 import {
@@ -21,6 +22,7 @@ import {
   postFollowUp,
   sendEscalationFeedback,
   trackInvestigationIssue,
+  unlinkInvestigationIssue,
 } from "./parityApi";
 import { ReportMarkdown } from "./ReportMarkdown";
 import {
@@ -79,11 +81,6 @@ function formatAge(iso: string): string {
   return `${days}d ago`;
 }
 
-function formatExactTime(iso: string): string {
-  const date = new Date(iso);
-  return Number.isNaN(date.getTime()) ? iso : date.toISOString().replace("T", " ").slice(0, 19) + " UTC";
-}
-
 function startedByLabel(row: EnrichedInvestigationDetail): string {
   if (row.started_by) return row.started_by.email;
   if (row.source === "worker") return "Worker";
@@ -125,6 +122,7 @@ interface LocalFollowUpEntry {
 
 export function InvestigationRunPage() {
   const { id } = useParams<{ id: string }>();
+  const formatExactTime = useFormatTime();
   const me = useMe();
   const canRun = can(me, "investigations.run");
   const canReadAll = can(me, "investigations.read_all");
@@ -333,6 +331,17 @@ export function InvestigationRunPage() {
       client.setQueryData<EnrichedInvestigationDetail | undefined>(["investigation", id], (prev) =>
         prev ? { ...prev, tracked_issue: issue } : prev,
       );
+      void client.invalidateQueries({ queryKey: ["issues"] });
+    },
+  });
+
+  const unlinkIssueMut = useMutation({
+    mutationFn: () => unlinkInvestigationIssue(id!),
+    onSuccess: () => {
+      client.setQueryData<EnrichedInvestigationDetail | undefined>(["investigation", id], (prev) =>
+        prev ? { ...prev, tracked_issue: null } : prev,
+      );
+      void client.invalidateQueries({ queryKey: ["issues"] });
     },
   });
 
@@ -489,14 +498,30 @@ export function InvestigationRunPage() {
             )}
             {canRun &&
               (inv.tracked_issue ? (
-                <a
-                  href={inv.tracked_issue.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="button"
-                >
-                  Tracked: {inv.tracked_issue.key} ↗
-                </a>
+                <>
+                  {inv.tracked_issue.url.startsWith("/") ? (
+                    <Link to={inv.tracked_issue.url} className="button">
+                      Tracked: {inv.tracked_issue.key}
+                    </Link>
+                  ) : (
+                    <a
+                      href={inv.tracked_issue.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="button"
+                    >
+                      Tracked: {inv.tracked_issue.key} ↗
+                    </a>
+                  )}
+                  <button
+                    type="button"
+                    className="button"
+                    disabled={unlinkIssueMut.isPending}
+                    onClick={() => unlinkIssueMut.mutate()}
+                  >
+                    {unlinkIssueMut.isPending ? "Unlinking…" : "Unlink"}
+                  </button>
+                </>
               ) : (
                 <button
                   type="button"

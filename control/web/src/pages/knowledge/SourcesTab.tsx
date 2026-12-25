@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import type { Page } from "../../api/client";
+import { useFormatTime } from "../../app/time";
 import { can, useMe } from "../../auth/session";
 import { EmptyState, ErrorNotice, Loading } from "../../ui/states";
 import {
@@ -12,20 +13,9 @@ import {
 
 export const KNOWLEDGE_SOURCES_QUERY_KEY = ["knowledge", "sources"] as const;
 
-function formatTimestamp(iso: string | null): string {
-  if (!iso) return "Never";
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return iso;
-  return new Intl.DateTimeFormat(undefined, {
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  }).format(date);
-}
-
 export function SourcesTab() {
   const me = useMe();
+  const formatTimestamp = useFormatTime();
   const canManageSources = can(me, "connections.manage");
   const client = useQueryClient();
   const [pendingId, setPendingId] = useState<string | null>(null);

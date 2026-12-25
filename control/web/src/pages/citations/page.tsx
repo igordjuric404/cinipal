@@ -4,20 +4,11 @@ import { Link, Outlet, useParams } from "react-router";
 import { ApiError } from "../../api/client";
 import { getCitation } from "../../api/investigations";
 import type { PageModule } from "../../app/pages";
+import { useFormatTime, useTimePreferences } from "../../app/time";
 import { PageHeader } from "../../ui/PageHeader";
 import { EmptyState, ErrorNotice, Loading } from "../../ui/states";
 import type { CitationLogLine, CitationSeriesPoint, EnrichedCitation } from "../investigations/types";
 import "./citations.css";
-
-function formatUtc(iso: string): string {
-  const date = new Date(iso);
-  return Number.isNaN(date.getTime()) ? iso : date.toISOString().replace("T", " ").slice(0, 19) + " UTC";
-}
-
-function formatShortTime(iso: string): string {
-  const date = new Date(iso);
-  return Number.isNaN(date.getTime()) ? iso : date.toISOString().slice(11, 19);
-}
 
 function PrometheusSparkline({
   series,
@@ -28,6 +19,7 @@ function PrometheusSparkline({
   unit?: string;
   threshold?: number;
 }) {
+  const { formatShortTime } = useTimePreferences();
   const width = 680;
   const height = 190;
   const padLeft = 42;
@@ -116,7 +108,7 @@ function PrometheusSparkline({
         {coords.map((c, idx) => (
           <circle key={idx} cx={c.x} cy={c.y} r="3.5" className="cit-spark-dot">
             <title>
-              {formatShortTime(c.pt.timestamp)} UTC: {c.pt.value}
+              {formatShortTime(c.pt.timestamp)}: {c.pt.value}
               {unit ? ` ${unit}` : ""}
             </title>
           </circle>
@@ -125,10 +117,10 @@ function PrometheusSparkline({
         {coords.length > 0 && (
           <>
             <text x={padLeft} y={height - 6} textAnchor="start" className="cit-axis-label">
-              {formatShortTime(coords[0]!.pt.timestamp)} UTC
+              {formatShortTime(coords[0]!.pt.timestamp)}
             </text>
             <text x={width - padRight} y={height - 6} textAnchor="end" className="cit-axis-label">
-              {formatShortTime(coords[coords.length - 1]!.pt.timestamp)} UTC
+              {formatShortTime(coords[coords.length - 1]!.pt.timestamp)}
             </text>
           </>
         )}
@@ -138,6 +130,7 @@ function PrometheusSparkline({
 }
 
 function LokiLogsViewer({ lines }: { lines: CitationLogLine[] }) {
+  const { formatShortTime } = useTimePreferences();
   const [levelFilter, setLevelFilter] = useState<"ALL" | "ERROR" | "WARN" | "INFO">("ALL");
   const visible = lines.filter((line) => levelFilter === "ALL" || line.level === levelFilter);
 
@@ -180,6 +173,7 @@ function LokiLogsViewer({ lines }: { lines: CitationLogLine[] }) {
 
 function CitationPage() {
   const { id } = useParams<{ id: string }>();
+  const formatTime = useFormatTime();
   const [copied, setCopied] = useState(false);
 
   const query = useQuery({
@@ -300,9 +294,9 @@ function CitationPage() {
           <div>
             <dt>Time range</dt>
             <dd>
-              <time dateTime={citation.range_start}>{formatUtc(citation.range_start)}</time>
+              <time dateTime={citation.range_start}>{formatTime(citation.range_start)}</time>
               {" — "}
-              <time dateTime={citation.range_end}>{formatUtc(citation.range_end)}</time>
+              <time dateTime={citation.range_end}>{formatTime(citation.range_end)}</time>
             </dd>
           </div>
           <div>

@@ -1,4 +1,4 @@
-import type { Preferences, Retention, Usage } from "../../api/settings";
+import type { Preferences, Retention, SlackLinkCodeResponse, Usage } from "../../api/settings";
 import type { ChannelManagementSettings, ConnectorGatewaySummary } from "../../pages/settings/opsApi";
 import { db } from "../db";
 import { route } from "../http";
@@ -85,4 +85,15 @@ export const handlers = [
     return channelSettings;
   }),
   route("get", "/api/v1/settings/connectors/gateway", { permission: "connections.manage" }, () => CONNECTOR_GATEWAY),
+  route("post", "/api/v1/slack/link-code", { permission: "investigations.read_own" }, (): SlackLinkCodeResponse => {
+    const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    const segment = (len: number) =>
+      Array.from({ length: len }, () => alphabet[Math.floor(Math.random() * alphabet.length)]!).join("");
+    const code = `CINIPAL-${segment(4)}-${segment(4)}`;
+    return {
+      code,
+      expires_at: new Date(Date.now() + 10 * 60_000).toISOString(),
+      command: `/cinipal link ${code}`,
+    };
+  }),
 ];

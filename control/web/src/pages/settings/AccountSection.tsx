@@ -1,6 +1,6 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
-import { getRetention } from "../../api/settings";
+import { createSlackLinkCode, getRetention, type SlackLinkCodeResponse } from "../../api/settings";
 import { useFormatTime } from "../../app/time";
 import { useSession, useSignOut } from "../../auth/session";
 import { ErrorNotice, Loading } from "../../ui/states";
@@ -8,11 +8,6 @@ import { ErrorNotice, Loading } from "../../ui/states";
 interface SlackLinkState {
   handle: string;
   linkedAt: string;
-}
-
-interface PendingLinkCode {
-  code: string;
-  expiresAt: string;
 }
 
 function slackStorageKey(userId: string): string {
@@ -37,16 +32,6 @@ function saveSlackLink(userId: string, state: SlackLinkState | null): void {
   }
 }
 
-function generateLinkCode(): PendingLinkCode {
-  const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-  const segment = (len: number) =>
-    Array.from({ length: len }, () => alphabet[Math.floor(Math.random() * alphabet.length)]!).join("");
-  return {
-    code: `CINIPAL-${segment(4)}-${segment(4)}`,
-    expiresAt: new Date(Date.now() + 10 * 60_000).toISOString(),
-  };
-}
-
 export function AccountSection() {
   const { data: me } = useSession();
   const formatTime = useFormatTime();
@@ -58,8 +43,16 @@ export function AccountSection() {
 
   const userId = me?.user.id ?? "";
   const [slackLink, setSlackLink] = useState<SlackLinkState | null>(() => (userId ? loadSlackLink(userId) : null));
-  const [pendingCode, setPendingCode] = useState<PendingLinkCode | null>(null);
+  const [pendingCode, setPendingCode] = useState<SlackLinkCodeResponse | null>(null);
   const [copiedCode, setCopiedCode] = useState(false);
+
+  const linkCodeMutation = useMutation({
+    mutationFn: createSlackLinkCode,
+    onSuccess: (issued) => {
+      setPendingCode(issued);
+      setCopiedCode(false);
+    },
+  });
 
   if (!me) return null;
 
@@ -67,15 +60,14 @@ export function AccountSection() {
   const defaultHandle = `@${(me.user.email.split("@")[0] ?? "sre").replace(/[^a-z0-9._-]/gi, "")}`;
 
   const handleGenerateCode = () => {
-    setPendingCode(generateLinkCode());
-    setCopiedCode(false);
+    linkCodeMutation.mutate();
   };
 
   const handleCopyCode = async () => {
     if (!pendingCode) return;
     try {
       if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(`/cinipal link ${pendingCode.code}`);
+        await navigator.clipboard.writeText(pendingCode.command);
       }
     } catch {
       // Clipboard may be unavailable in headless environments.
@@ -181,11 +173,11 @@ export function AccountSection() {
               <div className="settings-secret-banner" role="region" aria-label="Slack link code">
                 <p>
                   Run this command in any Slack channel or DM with Cinipal before{" "}
-                  <time dateTime={pendingCode.expiresAt}>{formatTime(pendingCode.expiresAt)}</time>:
+                  <time dateTime={pendingCode.expires_at}>{formatTime(pendingCode.expires_at)}</time>:
                 </p>
                 <div className="settings-secret-row">
                   <code className="settings-secret-value" data-testid="slack-link-code">
-                    /cinipal link {pendingCode.code}
+                    {pendingCode.command}
                   </code>
                   <button type="button" className="button" onClick={() => void handleCopyCode()}>
                     {copiedCode ? "Copied" : "Copy command"}
@@ -195,18 +187,29 @@ export function AccountSection() {
                   <button type="button" className="button primary" onClick={handleVerifyLink}>
                     Verify &amp; complete link
                   </button>
-                  <button type="button" className="button" onClick={handleGenerateCode}>
-                    Regenerate code
+                  <button
+                    type="button"
+                    className="button"
+                    onClick={handleGenerateCode}
+                    disabled={linkCodeMutation.isPending}
+                  >
+                    {linkCodeMutation.isPending ? "Generating…" : "Regenerate code"}
                   </button>
                 </div>
               </div>
             ) : (
               <div className="settings-actions">
-                <button type="button" className="button primary" onClick={handleGenerateCode}>
-                  Generate link code
+                <button
+                  type="button"
+                  className="button primary"
+                  onClick={handleGenerateCode}
+                  disabled={linkCodeMutation.isPending}
+                >
+                  {linkCodeMutation.isPending ? "Generating…" : "Generate link code"}
                 </button>
               </div>
             )}
+            {linkCodeMutation.isError && <ErrorNotice error={linkCodeMutation.error} />}
           </>
         )}
       </div>
