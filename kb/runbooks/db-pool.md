@@ -1,3 +1,8 @@
+---
+alerts: [OrdersSyncErrors]
+summary: OrdersSyncErrors runbook for an exhausted database connection pool; check pool usage and waiting errors before restart_worker_pool.
+---
+
 # Runbook: a database connection pool is used up (orders-sync)
 
 Alert: `OrdersSyncErrors` (`orders_sync_request_error_ratio > 0.2`).

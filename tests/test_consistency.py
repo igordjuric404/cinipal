@@ -11,6 +11,7 @@ import json
 
 import faults
 from tools.registry import InMemoryToolRegistry, ToolKind, ToolPermission, seed_demo_tools
+from app import kb
 from app import messages as M
 from app import metering
 from conftest import ROOT, load_oracle
@@ -100,3 +101,18 @@ def test_metering_covers_every_agent_prompt_turn_and_all_billable_actions():
     assert prompt_turns <= set(metering.TURN_TO_BILLABLE_ACTION)
     assert set(metering.TURN_TO_BILLABLE_ACTION.values()) == set(metering.BILLABLE_ACTIONS)
     assert set(metering.BILLABLE_ACTIONS) == {"chat", "task", "investigation", "incident", "triage"}
+
+
+def test_kb_alert_front_matter_names_only_grafana_rules():
+    titles = set()
+    for path in sorted((ROOT / "demo" / "grafana" / "alerting").glob("*.yaml")):
+        for line in path.read_text().splitlines():
+            stripped = line.strip()
+            if stripped.startswith("title: "):
+                titles.add(stripped.removeprefix("title: ").strip())
+    assert {"StalePrices", "OrdersSyncErrors", "OrderQueueBacklog", "PaymentWebhookFailures"} == titles
+    used = set()
+    for path in sorted((ROOT / "kb" / "runbooks").glob("*.md")):
+        used.update(kb.front_matter_alerts(path.read_text()))
+    assert used
+    assert used <= titles

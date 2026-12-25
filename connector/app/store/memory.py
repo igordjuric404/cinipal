@@ -38,6 +38,7 @@ class MemoryDatabase:
         self.audit_imports: dict[tuple[str, str], object] = {}
         self.knowledge_documents: dict[tuple[str, str], dict] = {}
         self.knowledge_versions: list[dict] = []
+        self.knowledge_alert_links: dict[tuple[str, str], dict] = {}
         self.org_settings: dict[str, dict] = {}
         self.budget_counters: dict[tuple[str, str, str, object], int] = {}
         self.issues: dict[str, dict] = {}

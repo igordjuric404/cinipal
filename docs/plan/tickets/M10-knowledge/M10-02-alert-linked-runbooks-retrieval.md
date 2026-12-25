@@ -3,7 +3,7 @@ id: M10-02
 title: Alert-linked runbooks and relevance retrieval
 epic: M10
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M10-01]
 reqs: [REQ-KNW-004, REQ-KNW-005, REQ-ENG-142]

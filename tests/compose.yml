@@ -26,6 +26,7 @@ services:
       - ../tools:/repo/tools:ro
       - ../db:/repo/db:ro
       - ../demo:/repo/demo:ro
+      - ../kb:/repo/kb:ro
       - ../standin:/repo/standin:ro
       - ../agent:/repo/agent:ro
       - ../gateway:/repo/gateway:ro

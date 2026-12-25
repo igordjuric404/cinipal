@@ -11,10 +11,20 @@ Select with `AGENT_BACKEND`:
 - `claude`: runs `claude -p --output-format stream-json` authenticated via `CLAUDE_CODE_OAUTH_TOKEN` (subscription only; API keys rejected).
 - `codex`: verification-only (`gpt-6-luna`, 30 turns/day cap, evals refused with exit 3).
 
+## Helpers
+
+- `cinipal-logs '<LogQL>' [--since 1h] [--limit 200]`: read-only Loki queries.
+- `cinipal-metrics '<PromQL>' [--since 1h]`: read-only Prometheus queries.
+- `cinipal-knowledge search '<query>' [--limit 5]`: read-only knowledge search through the connector; returns path, title and snippet only, never full documents.
+
+## Knowledge Search-First Behaviour
+
+The investigate turn searches knowledge before reading runbook files: `cinipal-knowledge search` is the first retrieval tool. With the `claude` backend it runs with `Bash,Read` only (no Grep or Glob); later turns keep `Bash,Read,Grep,Glob` and all backends may read `/kb` within the read-only container boundary.
+
 ## Cursor CLI Read-Only Defense in Depth (M13-07)
 
 1. **CLI permission config (`agent/cursor-cli-config.json` -> `/home/agent/.cursor/cli-config.json`):**
-   - `permissions.allow`: `Shell(cinipal-logs)`, `Shell(cinipal-metrics)`, `Read(/kb/**)` only.
+   - `permissions.allow`: `Shell(cinipal-logs)`, `Shell(cinipal-metrics)`, `Shell(cinipal-knowledge)`, `Read(/kb/**)` only.
    - `permissions.deny`: `Write(**)`, `Edit(**)`, `Delete(**)`, `Shell(*)`, `Read(/proc/**)`, `Read(/state/**)`, and env/network/interpreter commands.
    - Always runs without `--force`.
 2. **Container boundary (`connector/app/agent.py`):**

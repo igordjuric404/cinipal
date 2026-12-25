@@ -71,7 +71,11 @@ def _is_tool_call_permitted(call_spec: str, tools: set[str], allowed: list[str],
     if tool_name == "Bash":
         if any(sep in arg for sep in ("&&", "||", ";", "|", "`", "$(")):
             return False
-        if not (arg.startswith("cinipal-logs ") or arg.startswith("cinipal-metrics ")):
+        if not (
+            arg.startswith("cinipal-logs ")
+            or arg.startswith("cinipal-metrics ")
+            or arg.startswith("cinipal-knowledge ")
+        ):
             return False
 
     # Read is only permitted inside /kb, never /proc or /state/claude.
@@ -141,7 +145,7 @@ def test_agent_tool_list_has_no_write_tools() -> None:
     assert tools.isdisjoint(WRITE_TOOLS), f"Write tool exposed to agent: {tools & WRITE_TOOLS}"
     assert tools <= ALLOWED_READ_ONLY_TOOLS
     assert all(
-        a.startswith(("Bash(cinipal-logs ", "Bash(cinipal-metrics ", "Read(//kb"))
+        a.startswith(("Bash(cinipal-logs ", "Bash(cinipal-metrics ", "Bash(cinipal-knowledge ", "Read(//kb"))
         for a in allowed
     ), f"Unexpected allowedTool: {allowed}"
     assert any("proc" in d for d in deny)

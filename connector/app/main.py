@@ -24,6 +24,7 @@ from .messages import redact
 from .settings import register_usage_settings_routes
 from .store import DEFAULT_ORG_ID, PostgresStore, database_url_from_env, migrate
 from .store import investigations as store_investigations
+from .store import knowledge as store_knowledge
 
 
 def domain_guard(token: str) -> dict:
@@ -154,6 +155,7 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
         ack()
         flow.start(judge.on_press, body)
 
+    kb.knowledge_search_token()
     handler = SocketModeHandler(app, os.environ["SLACK_APP_TOKEN"])
     api = FastAPI()
     register_usage_settings_routes(api, store, org_id)
@@ -168,6 +170,15 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
             "team_domain": os.environ.get("SLACK_TEAM_DOMAIN", ""),
         }
         return JSONResponse(body, status_code=200 if connected else 503)
+
+    @api.get("/internal/knowledge/search")
+    def internal_knowledge_search(request: Request, q: str, limit: int = 5):
+        expected = kb.knowledge_search_token()
+        provided = request.headers.get("authorization", "")
+        token = provided.removeprefix("Bearer ").strip() if provided.startswith("Bearer ") else ""
+        if not expected or not token or not hmac.compare_digest(token.encode(), expected.encode()):
+            raise HTTPException(status_code=401, detail="unauthenticated")
+        return {"results": store_knowledge.search_documents(store, org_id, q, limit=limit)}
 
     @api.get("/events")
     def get_events(channel: str | None = None):

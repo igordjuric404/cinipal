@@ -47,7 +47,7 @@ then run `make plan`. Tickets that wait on an open decision are not listed as re
 
 ## Board
 
-**167 live tickets in 18 epics** (10 dropped). Requirements done: 20 of 632. todo: 159 · in-progress: 0 · review: 0 · blocked: 0 · needs-attention: 0 · done: 8 · dropped: 10
+**167 live tickets in 18 epics** (10 dropped). Requirements done: 23 of 632. todo: 158 · in-progress: 0 · review: 0 · blocked: 0 · needs-attention: 0 · done: 9 · dropped: 10
 
 | Epic | Title | Phase | Status | Tickets | todo | in progress | review | blocked | attention | done |
 |---|---|---|---|---|---|---|---|---|---|---|
@@ -60,7 +60,7 @@ then run `make plan`. Tickets that wait on an open decision are not listed as re
 | [M07](tickets/M07-investigation-core/EPIC.md) | Investigation core v2 | 2 | todo | 10 | 10 | 0 | 0 | 0 | 0 | 0 |
 | [M08](tickets/M08-triage-on-call/EPIC.md) | Triage and primary on-call | 2 | todo | 12 | 12 | 0 | 0 | 0 | 0 | 0 |
 | [M09](tickets/M09-core-integrations/EPIC.md) | Core integrations | 2 | todo | 15 | 14 | 0 | 0 | 0 | 0 | 0 |
-| [M10](tickets/M10-knowledge/EPIC.md) | Knowledge v2 | 2 | todo | 17 | 15 | 0 | 0 | 0 | 0 | 2 |
+| [M10](tickets/M10-knowledge/EPIC.md) | Knowledge v2 | 2 | todo | 17 | 14 | 0 | 0 | 0 | 0 | 3 |
 | [M11](tickets/M11-surfaces/EPIC.md) | Surfaces: REST, SSE, MCP, Slack v2 | 2 | todo | 14 | 13 | 0 | 0 | 0 | 0 | 1 |
 | [M12](tickets/M12-metering-analytics/EPIC.md) | Metering, limits and analytics v1 | 2 | todo | 14 | 14 | 0 | 0 | 0 | 0 | 0 |
 | [M13](tickets/M13-evals-models/EPIC.md) | Evals and models | 2 | todo | 8 | 7 | 0 | 0 | 0 | 0 | 0 |
@@ -80,7 +80,7 @@ See "Needs your attention" above and [DECISIONS.md](DECISIONS.md).
 
 - none
 
-### Ready to start (16: todo, every dependency done)
+### Ready to start (15: todo, every dependency done)
 
 - [M01-02](tickets/M01-state-store/M01-02-durable-workflow-steps.md) P0 Durable investigation workflow and step records
 - [M02-03](tickets/M02-tool-layer/M02-03-connection-model-verify.md) P0 Connection model, save-verify-rollback and health status
@@ -90,7 +90,6 @@ See "Needs your attention" above and [DECISIONS.md](DECISIONS.md).
 - [M13-08](tickets/M13-evals-models/M13-08-codex-verify-backend.md) P0 Agent backend layer and Codex backend for verification only (enforced)
 - [M17-01](tickets/M17-gateway-hardening/M17-01-encryption-at-rest.md) P0 AES-256 encryption at rest
 - [M07-01](tickets/M07-investigation-core/M07-01-hypothesis-ledger.md) P1 Hypothesis ledger: candidates, status, ruled-out evidence
-- [M10-02](tickets/M10-knowledge/M10-02-alert-linked-runbooks-retrieval.md) P1 Alert-linked runbooks and relevance retrieval
 - [M10-06](tickets/M10-knowledge/M10-06-skill-store-format-validation.md) P1 Skill store, SKILL.md format and validation
 - [M10-13](tickets/M10-knowledge/M10-13-feedback-capture-thumbs.md) P1 Thumbs feedback capture on investigations
 - [M12-03](tickets/M12-metering-analytics/M12-03-usage-ledger-cost.md) P1 Usage ledger and per-turn token and cost capture
@@ -251,7 +250,7 @@ See "Needs your attention" above and [DECISIONS.md](DECISIONS.md).
 | Ticket | Title | Prio | Size | Status | Depends on | Reqs |
 |---|---|---|---|---|---|---|
 | [M10-01](tickets/M10-knowledge/M10-01-knowledge-store-versions-tiers.md) | Knowledge store with document versions and durable agent state | P0 | M | done | M01-01 | 2 |
-| [M10-02](tickets/M10-knowledge/M10-02-alert-linked-runbooks-retrieval.md) | Alert-linked runbooks and relevance retrieval | P1 | M | todo | M10-01 | 3 |
+| [M10-02](tickets/M10-knowledge/M10-02-alert-linked-runbooks-retrieval.md) | Alert-linked runbooks and relevance retrieval | P1 | M | done | M10-01 | 3 |
 | [M10-03](tickets/M10-knowledge/M10-03-proposal-lifecycle-review-publish.md) | Proposal lifecycle with review and publish states | P1 | M | todo | M10-01, M03-05 | 7 |
 | [M10-04](tickets/M10-knowledge/M10-04-memories-proposed-and-approved.md) | Memories proposed in chat and approved by a person | P1 | M | todo | M10-03 | 9 |
 | [M10-05](tickets/M10-knowledge/M10-05-instruction-layers-guidance.md) | Instruction layers and always-included guidance document | P1 | M | todo | M10-01, M10-03, M04-02 | 6 |
@@ -395,3 +394,4 @@ Newest last. One line per change: date, who, what. Never delete lines.
 | 2026-12-25 | local-orchestrator | M02-11 done (Investigation budgets and usage limits) |
 | 2026-12-25 | local-orchestrator | M02-02 done (Encrypted secret store) |
 | 2026-12-25 | local-orchestrator | M10-12 done (Link investigations to Issues) |
+| 2026-12-25 | local-orchestrator | M10-02 done (Alert-linked runbooks and relevance retrieval) |
