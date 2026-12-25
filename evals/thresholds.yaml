@@ -1,4 +1,4 @@
-# M13-04 Change-gate thresholds (D17 proposed defaults).
+# M13-04 change-gate thresholds (D17 proposed defaults) plus M13-03 scorer settings.
 quality:
   min_pass_rate: 0.80
   max_pass_rate_drop: 0.05
@@ -9,3 +9,8 @@ cost:
 latency:
   max_p50_increase_pct: 20.0
   max_p90_increase_pct: 20.0
+
+pass_threshold: 0.8
+judge_model: claude-sonnet-4-5
+calibrated: false
+calibration_note: "Uncalibrated default (0.8); see evals/calibration.md."
