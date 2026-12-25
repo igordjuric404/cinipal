@@ -16,6 +16,7 @@ from . import (
     migrate,
     proposals,
     sessions,
+    skills,
 )
 from .db import DEFAULT_ORG_ID, DEFAULT_ORG_NAME, PostgresStore, create_org, database_url_from_env, get_org
 from .feedback import FEEDBACK_DIRECTIONS, FEEDBACK_SOURCES, FeedbackValidationError
@@ -62,4 +63,5 @@ __all__ = [
     "migrate",
     "proposals",
     "sessions",
+    "skills",
 ]

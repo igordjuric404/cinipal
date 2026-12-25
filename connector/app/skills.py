@@ -1,0 +1,184 @@
+"""Skills: the SKILL.md format rules, saving and reading (M10-06).
+
+This is the only place with the name, description, front matter and size rules.
+"""
+
+import re
+from dataclasses import dataclass
+
+import yaml
+
+from .store import DEFAULT_ORG_ID
+from .store import skills as repo
+
+ENTRY_FILE = "SKILL.md"
+NAME_MAX = 64
+DESCRIPTION_MAX = 1024
+FILE_MAX_BYTES = 10 * 1024 * 1024
+FRONT_MATTER_MAX = 64 * 1024  # characters
+PATH_MAX_BYTES = 900
+SEGMENT_MAX_BYTES = 255
+
+_NAME_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
+_FENCE_RE = re.compile(r"^---[ \t]*\r?$", re.MULTILINE)
+
+
+class SkillInvalid(ValueError):
+    """The upload breaks a format rule (400)."""
+
+
+class SkillConflict(Exception):
+    """The name is taken, or the skill a supporting file needs is missing (409)."""
+
+
+class SkillTooLarge(ValueError):
+    """The upload is over FILE_MAX_BYTES (413)."""
+
+
+@dataclass(frozen=True)
+class ParsedSkill:
+    name: str
+    description: str
+    body: str
+    text: str  # the whole file, front matter included
+
+
+class _FrontMatterLoader(yaml.SafeLoader):
+    """SafeLoader without aliases (they can expand without limit) and without repeated keys."""
+
+    def compose_node(self, parent, index):
+        if self.check_event(yaml.AliasEvent):
+            raise yaml.YAMLError("aliases are not allowed")
+        return super().compose_node(parent, index)
+
+    def construct_mapping(self, node, deep=False):
+        keys = [key.value for key, _ in node.value if isinstance(key, yaml.ScalarNode)]
+        for key in keys:
+            if keys.count(key) > 1:
+                raise yaml.YAMLError(f"the key {key!r} is repeated")
+        return super().construct_mapping(node, deep=deep)
+
+
+def validate_name(name) -> str:
+    if not isinstance(name, str) or len(name) > NAME_MAX or not _NAME_RE.fullmatch(name):
+        raise SkillInvalid(f"name must be 1 to {NAME_MAX} lower case letters, digits and single hyphens, "
+                           "with no hyphen at the start or end")
+    return name
+
+
+def validate_description(description) -> str:
+    text = description.strip() if isinstance(description, str) else ""
+    if not 1 <= len(text) <= DESCRIPTION_MAX:
+        raise SkillInvalid(f"description must be text of 1 to {DESCRIPTION_MAX} characters")
+    if not _storable(text):
+        raise SkillInvalid("description has characters that cannot be stored")
+    return text
+
+
+def _storable(text: str) -> bool:
+    """False for NUL and lone surrogates: YAML escapes can produce them, Postgres refuses them."""
+    return "\x00" not in text and not any("\ud800" <= c <= "\udfff" for c in text)
+
+
+def _check_size(data: bytes) -> None:
+    if len(data) > FILE_MAX_BYTES:
+        raise SkillTooLarge(f"a skill file may be at most {FILE_MAX_BYTES} bytes")
+
+
+def parse(data: bytes, folder: str | None = None) -> ParsedSkill:
+    """Check the bytes of a SKILL.md. `folder`: the name in the upload path, when there is one."""
+    _check_size(data)
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise SkillInvalid(f"{ENTRY_FILE} must be UTF-8 text") from exc
+    if not _storable(text):
+        raise SkillInvalid(f"{ENTRY_FILE} must not contain NUL characters")
+
+    opening = _FENCE_RE.match(text)
+    closing = _FENCE_RE.search(text, opening.end()) if opening else None
+    if closing is None:
+        raise SkillInvalid(f"{ENTRY_FILE} must start with YAML front matter between two --- lines")
+    header = text[opening.end():closing.start()]
+    if len(header) > FRONT_MATTER_MAX:
+        raise SkillInvalid(f"front matter may be at most {FRONT_MATTER_MAX} characters")
+    try:
+        fields = yaml.load(header, Loader=_FrontMatterLoader)  # noqa: S506 - a SafeLoader
+    except (yaml.YAMLError, ValueError, TypeError, RecursionError) as exc:
+        problem = getattr(exc, "problem", None) or (str(exc) if type(exc) is yaml.YAMLError else "cannot be parsed")
+        raise SkillInvalid(f"front matter is not valid YAML: {problem}") from exc
+    if not isinstance(fields, dict):
+        raise SkillInvalid("front matter must be a YAML mapping")
+    for key in ("name", "description"):
+        if fields.get(key) is None:
+            raise SkillInvalid(f"front matter needs a {key}")
+
+    name = validate_name(fields["name"])
+    if folder is not None and folder != name:
+        raise SkillInvalid("the front matter name must equal the folder name in the path")
+    body = text[closing.end():].lstrip("\r\n")
+    return ParsedSkill(name, validate_description(fields["description"]), body, text)
+
+
+def clean_file_path(path: str) -> str:
+    """The checked path of a supporting file, relative to its skill folder."""
+    if "\\" in path or any(ord(c) < 32 or ord(c) == 127 for c in path) or not _storable(path):
+        raise SkillInvalid("a file path must not contain backslashes or control characters")
+    segments = path.split("/")
+    if any(s in ("", ".", "..") or len(s.encode()) > SEGMENT_MAX_BYTES for s in segments):
+        raise SkillInvalid("a file path must be relative, without empty, . or .. segments, "
+                           f"each up to {SEGMENT_MAX_BYTES} bytes")
+    if path.casefold() == ENTRY_FILE.casefold():
+        raise SkillInvalid(f"{ENTRY_FILE} is the skill itself, not a supporting file")
+    return path
+
+
+def folder_path(name: str, file: str = ENTRY_FILE) -> str:
+    """The knowledge path. Skills have their own root, so none can shadow runbooks/ or services/."""
+    return f"skills/{name}/{file}"
+
+
+class SkillStore:
+    """The skills of one org. Every read goes to the store, so a save counts at once."""
+
+    def __init__(self, store, org_id: str = DEFAULT_ORG_ID):
+        self.store = store
+        self.org_id = org_id
+
+    def create(self, data: bytes, folder: str | None = None, created_by: str | None = None) -> dict:
+        """Save a new skill as published. The name and path come from the front matter only."""
+        skill = parse(data, folder)
+        path = folder_path(skill.name)
+        try:
+            row = repo.create_skill(self.store, self.org_id, name=skill.name, description=skill.description,
+                                    body=skill.body, path=path, text=skill.text, created_by=created_by)
+        except repo.SkillNameTaken as exc:
+            raise SkillConflict(f"the skill name {skill.name} is already taken") from exc
+        return {**row, "path": path}
+
+    def add_file(self, name: str, path: str, data: bytes, created_by: str | None = None) -> dict:
+        """Store one supporting file (any bytes). Sending the same path again replaces it."""
+        validate_name(name)
+        rel = clean_file_path(path)
+        full = folder_path(name, rel)
+        if len(full.encode()) > PATH_MAX_BYTES:
+            raise SkillInvalid(f"a file path may be at most {PATH_MAX_BYTES} bytes")
+        _check_size(data)
+        skill = repo.get_skill(self.store, self.org_id, name)
+        if skill is None:
+            raise SkillConflict(f"upload {folder_path(name)} before its supporting files")
+        return {**repo.put_file(self.store, self.org_id, skill["id"], path=rel, content=data,
+                                created_by=created_by), "path": full}
+
+    def get(self, name: str) -> dict | None:
+        row = repo.get_skill(self.store, self.org_id, name)
+        return {**row, "path": folder_path(name)} if row else None
+
+    def body(self, name: str) -> str | None:
+        """The Markdown after the front matter of a published skill, or None."""
+        row = self.get(name)
+        return row["body"] if row and row["status"] == repo.PUBLISHED else None
+
+    def discovery(self) -> list[tuple[str, str]]:
+        """[(name, description)] of the published skills, by name."""
+        return repo.list_published(self.store, self.org_id)
