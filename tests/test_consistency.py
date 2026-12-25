@@ -11,6 +11,7 @@ import json
 
 import faults
 from app import messages as M
+from app import metering
 from conftest import ROOT, load_oracle
 
 ORACLE = load_oracle()
@@ -78,3 +79,14 @@ def test_no_kind_id_in_connector_or_agent_prompts():
     hits = [f"{p.relative_to(ROOT)}: {kind}" for p in files
             for kind in kind_ids if kind in p.read_text(errors="replace")]
     assert hits == []
+
+
+def test_metering_covers_every_agent_prompt_turn_and_all_billable_actions():
+    prompt_turns = {
+        p.stem.removeprefix("prompt-")
+        for p in sorted((ROOT / "agent").glob("prompt-*.md"))
+    }
+    assert prompt_turns
+    assert prompt_turns <= set(metering.TURN_TO_BILLABLE_ACTION)
+    assert set(metering.TURN_TO_BILLABLE_ACTION.values()) == set(metering.BILLABLE_ACTIONS)
+    assert set(metering.BILLABLE_ACTIONS) == {"chat", "task", "investigation", "incident", "triage"}

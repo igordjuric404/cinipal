@@ -19,7 +19,7 @@ from typing import Callable
 
 from slack_sdk import WebClient
 
-from . import kb
+from . import kb, metering
 from . import messages as M
 from .actor import ActorResult
 from .agent import TIMEOUT, container_name, run_turn
@@ -276,29 +276,89 @@ class Flow:
                 queue = self.queues[cid] = ThreadPoolExecutor(max_workers=1, thread_name_prefix=f"turns-{cid}")
             return queue
 
-    def run_agent(self, cid: str, turn: str, make_input: Callable[[], dict | None],
-                  on_line: Callable[[dict, str], None], timeout: int = TIMEOUT, name: str | None = None) -> dict:
+    def run_agent(
+        self,
+        cid: str,
+        turn: str,
+        make_input: Callable[[], dict | None],
+        on_line: Callable[[dict, str], None],
+        timeout: int = TIMEOUT,
+        name: str | None = None,
+        investigation_id: str | None = None,
+    ) -> dict:
         """Run one turn after the earlier turns of this channel, and wait for its result.
 
         make_input() runs when the turn's time comes (so it sees the session of the turn
         before it). It returns the input, or None: then no container runs and the result
         has `skipped: true`. on_line(obj, container name) gets each stream line."""
-        return self.submit_agent(cid, turn, make_input, on_line, timeout, name).result()
+        return self.submit_agent(
+            cid, turn, make_input, on_line, timeout, name, investigation_id=investigation_id
+        ).result()
 
-    def submit_agent(self, cid: str, turn: str, make_input: Callable[[], dict | None],
-                     on_line: Callable[[dict, str], None], timeout: int = TIMEOUT, name: str | None = None) -> Future:
+    def submit_agent(
+        self,
+        cid: str,
+        turn: str,
+        make_input: Callable[[], dict | None],
+        on_line: Callable[[dict, str], None],
+        timeout: int = TIMEOUT,
+        name: str | None = None,
+        investigation_id: str | None = None,
+    ) -> Future:
         """Like run_agent, but returns at once: the future gives the result."""
-        return self.channel_queue(cid).submit(self._run_queued, cid, turn, make_input, on_line, timeout, name)
+        return self.channel_queue(cid).submit(
+            self._run_queued, cid, turn, make_input, on_line, timeout, name, investigation_id
+        )
 
-    def _run_queued(self, cid: str, turn: str, make_input, on_line, timeout: int, name: str | None) -> dict:
+    def _run_queued(
+        self,
+        cid: str,
+        turn: str,
+        make_input,
+        on_line,
+        timeout: int,
+        name: str | None,
+        investigation_id: str | None = None,
+    ) -> dict:
         try:
             input_obj = make_input()
             if input_obj is None:
                 return {"type": "cinipal_result", "ok": False, "skipped": True, "error": "no input for this turn"}
+            resolved_inv_id = investigation_id
+            if resolved_inv_id is None:
+                with self.lock:
+                    resolved_inv_id = self.investigations.get((cid, ""))
             for attempt in range(len(RETRY_DELAYS) + 1):
                 if attempt or not name:
                     name = self.next_container(cid, turn)
-                res = run_turn(cid, turn, input_obj, lambda obj, n=name: on_line(obj, n), name, timeout)
+                meter = None
+                try:
+                    meter = metering.TurnMeter(
+                        self.store,
+                        self.org_id,
+                        turn,
+                        investigation_id=resolved_inv_id,
+                        incident_id=cid,
+                    )
+                    meter.start()
+                except Exception as e:
+                    print(f"metering start failed: {M.redact(e)}", flush=True)
+                    meter = None
+
+                def _on_line(obj: dict, n: str = name, m: metering.TurnMeter | None = meter) -> None:
+                    if m is not None:
+                        try:
+                            m.on_line(obj)
+                        except Exception as e:
+                            print(f"metering line update failed: {M.redact(e)}", flush=True)
+                    on_line(obj, n)
+
+                res = run_turn(cid, turn, input_obj, _on_line, name, timeout)
+                if meter is not None:
+                    try:
+                        meter.finish(res)
+                    except Exception as e:
+                        print(f"metering finish failed: {M.redact(e)}", flush=True)
                 error = str(res.get("error") or "")
                 if res.get("ok") or attempt == len(RETRY_DELAYS) or not RETRYABLE_RE.search(error):
                     if res.get("ok") and res.get("session_id"):
@@ -481,7 +541,9 @@ class Flow:
                 state["last"] = time.time()
                 self.update(cid, status_ts, M.status_message(text))
 
-        res = self.run_agent(cid, turn, lambda: input_obj, on_line, name=name)
+        res = self.run_agent(
+            cid, turn, lambda: input_obj, on_line, name=name, investigation_id=investigation_id
+        )
         if not res.get("ok"):
             self.update_quiet(cid, status_ts, M.status_message(f"The agent turn `{turn}` failed."))
             self.fail(cid, f"The agent turn `{turn}` failed.", res.get("error", "unknown error"))
@@ -830,9 +892,18 @@ class Flow:
         self.events.add(cid, "ask_received", {"ts": ts, "thread_ts": thread_ts, "user": user, "source": source,
                                               "question": question, "reply_ts": reply_ts},
                         investigation_id=thread_inv_id)
-        self.start(self.answer_question, cid, ts, reply_ts, question, user, time.time())
+        self.start(self.answer_question, cid, ts, reply_ts, question, user, time.time(), thread_inv_id)
 
-    def answer_question(self, cid: str, ts: str, reply_ts: str, question: str, user: str, t0: float) -> None:
+    def answer_question(
+        self,
+        cid: str,
+        ts: str,
+        reply_ts: str,
+        question: str,
+        user: str,
+        t0: float,
+        investigation_id: str | None = None,
+    ) -> None:
         """Runs in its own thread. The `ask` turn waits in the channel queue, then the
         "Looking..." message is updated with the answer."""
         if not question:
@@ -846,7 +917,14 @@ class Flow:
                 return {"incident_id": cid, "session_id": session_id, "question": question,
                         "asked_by": user, "asked_at": now_iso()}
 
-            res = self.run_agent(cid, "ask", make_input, lambda obj, name: None, timeout=ASK_TIMEOUT)
+            res = self.run_agent(
+                cid,
+                "ask",
+                make_input,
+                lambda obj, name: None,
+                timeout=ASK_TIMEOUT,
+                investigation_id=investigation_id,
+            )
             if res.get("skipped"):
                 problem = ("I have no investigation in this channel to build on, so I cannot answer yet. "
                            "Ask again after the root cause is posted.")

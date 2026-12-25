@@ -1,0 +1,39 @@
+{
+  "type": "result",
+  "subtype": "success",
+  "uuid": "11111111-1111-4111-8111-111111111111",
+  "session_id": "aaaa1111-2222-4333-8444-555555555555",
+  "is_error": false,
+  "duration_ms": 18450,
+  "duration_api_ms": 16200,
+  "num_turns": 5,
+  "result": "Root cause identified.",
+  "stop_reason": "end_turn",
+  "total_cost_usd": 0.0425,
+  "usage": {
+    "input_tokens": 3200,
+    "output_tokens": 840,
+    "cache_read_input_tokens": 12500,
+    "cache_creation_input_tokens": 1900
+  },
+  "modelUsage": {
+    "claude-sonnet-4-6": {
+      "inputTokens": 3200,
+      "outputTokens": 840
+    }
+  },
+  "permission_denials": [],
+  "structured_output": {
+    "root_cause": {
+      "summary": "Connection pool exhausted.",
+      "component": "database",
+      "trigger_component": "orders-api"
+    },
+    "fix": {
+      "action": "none",
+      "target": "orders-sync",
+      "reason": "Inspect pool settings."
+    },
+    "confidence": "high"
+  }
+}

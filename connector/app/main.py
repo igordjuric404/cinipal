@@ -3,6 +3,7 @@
 import hmac
 import os
 import sys
+import uuid
 
 import uvicorn
 from fastapi import Body, FastAPI, HTTPException, Request
@@ -12,13 +13,14 @@ from slack_bolt.adapter.socket_mode import SocketModeHandler
 from slack_bolt.request import BoltRequest
 from slack_sdk import WebClient
 
-from . import kb
+from . import kb, metering
 from .actor import actor_client_from_env
 from .eventlog import EventLog
 from .flow import Flow
 from .judge import START_ACTION, JudgeButton
 from .messages import redact
 from .store import DEFAULT_ORG_ID, PostgresStore, database_url_from_env, migrate
+from .store import investigations as store_investigations
 
 
 def domain_guard(token: str) -> dict:
@@ -142,6 +144,24 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
     @api.get("/events")
     def get_events(channel: str | None = None):
         return events.get(channel)
+
+    @api.get("/runs/{run_id}/usage")
+    def get_run_usage(run_id: str):
+        try:
+            uuid.UUID(run_id)
+            is_uuid = True
+        except ValueError:
+            is_uuid = False
+        if is_uuid:
+            inv = store_investigations.get_investigation(store, org_id, run_id)
+            summary = metering.get_run_usage(store, org_id, investigation_id=run_id)
+            if inv is None and not summary["events"]:
+                raise HTTPException(status_code=404, detail="run not found")
+            return summary
+        summary = metering.get_run_usage(store, org_id, incident_id=run_id)
+        if not summary["events"]:
+            raise HTTPException(status_code=404, detail="run not found")
+        return summary
 
     @api.post("/test/slack-action")
     def test_slack_action(request: Request, payload: dict = Body(...)):

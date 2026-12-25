@@ -25,6 +25,7 @@ class MemoryDatabase:
         self.ledger_entries: list[dict] = []
         self.evidence: dict[str, dict] = {}
         self.sandboxes: dict[tuple[str, str], dict] = {}
+        self.usage_events: dict[str, dict] = {}
         self._event_seq = 0
         self._ledger_seq = 0
 
