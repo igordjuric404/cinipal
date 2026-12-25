@@ -399,6 +399,37 @@
         "medium",
         "low"
       ]
+    },
+    "memory_candidates": {
+      "type": "array",
+      "maxItems": 5,
+      "description": "Optional durable system facts learned during this investigation that are worth proposing as human-reviewed memory documents.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "title",
+          "body",
+          "evidence_refs"
+        ],
+        "properties": {
+          "title": {
+            "type": "string",
+            "minLength": 1
+          },
+          "body": {
+            "type": "string",
+            "minLength": 1
+          },
+          "evidence_refs": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      }
     }
   }
 }

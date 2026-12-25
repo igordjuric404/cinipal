@@ -271,4 +271,49 @@ describe("Integrations setup page (M04-15)", () => {
     await user.click(screen.getByRole("button", { name: "Connect and verify" }));
     expect(await screen.findByText(/Connected Prometheus Prod/)).toBeVisible();
   });
+
+  it("supports M05-02 webhook setup: one-time token display, rotate, health check, and Incident Channels create webhook", async () => {
+    const { user } = renderApp("/integrations", "admin");
+    expect(await screen.findByText("internal-runbooks-mcp")).toBeVisible();
+
+    // Incident Channels tab exposes Create webhook action (REQ-WEB-054) that pre-selects auto-join webhook.
+    await user.click(screen.getByRole("tab", { name: "Slack channel behavior" }));
+    await user.click(await screen.findByRole("button", { name: "Create webhook" }));
+    expect(screen.getByRole("tabpanel", { name: "Alert webhooks" })).toBeVisible();
+    expect(screen.getByLabelText("Alert source")).toHaveValue("incident_channel");
+
+    // Create an incident channel auto-join webhook and verify the one-time token banner.
+    await user.type(screen.getByLabelText("Endpoint name"), "Incident Auto-Join");
+    await user.click(screen.getByRole("button", { name: "Create webhook" }));
+
+    const tokenBanner = await screen.findByRole("region", { name: "One-time webhook token" });
+    const firstToken = within(tokenBanner).getByTestId("webhook-once-token").textContent ?? "";
+    expect(firstToken.length).toBeGreaterThan(20);
+    expect(within(tokenBanner).getByText(/\/hooks\/channels\//)).toBeVisible();
+    await user.click(within(tokenBanner).getByRole("button", { name: "Dismiss token" }));
+    expect(screen.queryByRole("region", { name: "One-time webhook token" })).not.toBeInTheDocument();
+
+    // Rotate token on the newly created webhook -> shows a different one-time token.
+    const row = screen.getByText("Incident Auto-Join").closest(".integrations-ops-row") as HTMLElement;
+    await user.click(within(row).getByRole("button", { name: "Rotate token" }));
+    const rotatedBanner = await screen.findByRole("region", { name: "One-time webhook token" });
+    const secondToken = within(rotatedBanner).getByTestId("webhook-once-token").textContent ?? "";
+    expect(secondToken).not.toBe(firstToken);
+    await user.click(within(rotatedBanner).getByRole("button", { name: "Dismiss token" }));
+
+    // Run template health check: missing `time` reports error naming `time`, valid payload passes.
+    await user.click(within(row).getByRole("button", { name: "Test" }));
+    const payloadBox = within(row).getByLabelText("Sample JSON payload");
+    await user.clear(payloadBox);
+    await user.click(payloadBox);
+    await user.paste('{"id":"a1","action":"fire"}');
+    await user.click(within(row).getByRole("button", { name: "Run health check" }));
+    expect(await within(row).findByText(/Missing or invalid required field: time/)).toBeVisible();
+
+    await user.clear(payloadBox);
+    await user.click(payloadBox);
+    await user.paste('{"id":"a1","time":"2026-12-25T10:00:00Z","action":"fire"}');
+    await user.click(within(row).getByRole("button", { name: "Run health check" }));
+    expect(await within(row).findByText(/Health check passed/)).toBeVisible();
+  });
 });
