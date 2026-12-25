@@ -39,6 +39,10 @@ def _default_state(weekly_cap: float) -> dict[str, Any]:
         "version": STATE_VERSION,
         "updated_at": utc_now_iso(),
         "tickets": {},
+        "review": {
+            "pending": [],
+            "history": [],
+        },
         "cloud_acu": {
             "week_key": iso_week_key(),
             "cap_acus": float(weekly_cap),
@@ -69,6 +73,9 @@ class StateStore:
             loaded = json.loads(raw)
             base = _default_state(self.weekly_cloud_acu_cap)
             base.update(loaded)
+            rev = base.setdefault("review", {})
+            rev.setdefault("pending", [])
+            rev.setdefault("history", [])
             acu = base.setdefault("cloud_acu", {})
             acu["cap_acus"] = float(self.weekly_cloud_acu_cap)
             self.data = base
@@ -257,5 +264,80 @@ class StateStore:
             self.data.setdefault("runs", []).append({
                 "run_id": run_id,
                 "started_at": utc_now_iso(),
+            })
+            self.save()
+
+    def record_unreviewed_ticket(
+        self,
+        ticket_id: str,
+        *,
+        commit_sha: str,
+        size: str,
+        ticket_class: str,
+        title: str,
+    ) -> None:
+        with self._lock:
+            rev = self.data.setdefault("review", {"pending": [], "history": []})
+            pending = rev.setdefault("pending", [])
+            pending[:] = [item for item in pending if item.get("ticket_id") != ticket_id]
+            pending.append({
+                "ticket_id": ticket_id,
+                "commit_sha": commit_sha,
+                "size": str(size).upper(),
+                "ticket_class": ticket_class,
+                "title": title,
+                "at": utc_now_iso(),
+            })
+            self.save()
+
+    def pending_review_tickets(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rev = self.data.get("review", {})
+            return [dict(item) for item in rev.get("pending", [])]
+
+    def should_trigger_review(self, batch_size: int, *, flush: bool = False) -> tuple[bool, str]:
+        with self._lock:
+            pending = self.data.get("review", {}).get("pending", [])
+            if not pending:
+                return False, ""
+            if flush:
+                return True, f"manual/flush review ({len(pending)} pending ticket(s))"
+            big_or_risky = [
+                item["ticket_id"]
+                for item in pending
+                if item.get("ticket_class") == "risky-core" or str(item.get("size", "")).upper() in ("L", "XL")
+            ]
+            if big_or_risky:
+                return True, f"big/risky ticket completed ({', '.join(big_or_risky)})"
+            if len(pending) >= batch_size:
+                return True, f"small-ticket batch threshold reached ({len(pending)}/{batch_size})"
+            return False, ""
+
+    def record_review_result(
+        self,
+        *,
+        review_id: str,
+        tickets: list[str],
+        outcome: str,
+        model: str,
+        report_path: Path | None,
+        fix_commit_sha: str = "",
+        error: str = "",
+    ) -> None:
+        with self._lock:
+            rev = self.data.setdefault("review", {"pending": [], "history": []})
+            reviewed_set = set(tickets)
+            rev["pending"] = [
+                item for item in rev.get("pending", []) if item.get("ticket_id") not in reviewed_set
+            ]
+            rev.setdefault("history", []).append({
+                "review_id": review_id,
+                "tickets": list(tickets),
+                "outcome": outcome,
+                "model": model,
+                "fix_commit_sha": fix_commit_sha,
+                "report_path": str(report_path) if report_path else "",
+                "error": error[:1000],
+                "at": utc_now_iso(),
             })
             self.save()

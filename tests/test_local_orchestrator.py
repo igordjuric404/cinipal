@@ -23,6 +23,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 import local_orchestrator as cli  # noqa: E402
 from orchestrator.config import (  # noqa: E402
     OrchestratorConfig,
+    is_big_or_risky_ticket,
     is_risky_core_ticket,
     select_model,
 )
@@ -31,6 +32,7 @@ from orchestrator.integrator import (  # noqa: E402
     verify_lock_sha256,
     write_escalation_bundle,
 )
+from orchestrator.reviewer import run_review_pass  # noqa: E402
 from orchestrator.scheduler import select_batch  # noqa: E402
 from orchestrator.state import StateStore  # noqa: E402
 from orchestrator.supervisor import Orchestrator  # noqa: E402
@@ -164,17 +166,22 @@ args, extra = p.parse_known_args()
 prompt_text = Path(args.prompt_file).read_text(encoding="utf-8")
 m_tid = re.search(r"Ticket ID: `([^`]+)`", prompt_text)
 m_att = re.search(r"Attempt: (\\d+)", prompt_text)
-tid = m_tid.group(1) if m_tid else "UNKNOWN"
+m_rev = re.search(r"Review ID: `([^`]+)`", prompt_text)
+m_rev_tids = re.search(r"Reviewed Tickets: `([^`]+)`", prompt_text)
+is_review = m_rev is not None
+tid = "REVIEW" if is_review else (m_tid.group(1) if m_tid else "UNKNOWN")
 attempt = int(m_att.group(1)) if m_att else 1
 
 # Always write an ATIF export file
 Path(args.export).parent.mkdir(parents=True, exist_ok=True)
-Path(args.export).write_text(json.dumps({{"ticket": tid, "attempt": attempt, "model": args.model}}), encoding="utf-8")
+Path(args.export).write_text(json.dumps({{"ticket": tid, "attempt": attempt, "model": args.model, "is_review": is_review}}), encoding="utf-8")
 
 record = {{
     "ticket": tid,
     "attempt": attempt,
     "model": args.model,
+    "is_review": is_review,
+    "reviewed_tickets": [x.strip() for x in m_rev_tids.group(1).split(",")] if m_rev_tids else [],
     "permission_mode": args.permission_mode,
     "respect_workspace_trust": args.respect_workspace_trust,
     "cwd": os.getcwd(),
@@ -184,13 +191,21 @@ with CALLS_LOG.open("a", encoding="utf-8") as fh:
     fh.write(json.dumps(record) + "\\n")
 
 scenarios = json.loads(SCENARIO.read_text(encoding="utf-8")) if SCENARIO.exists() else {{}}
-cfg = scenarios.get(f"{{tid}}#{{attempt}}") or scenarios.get(tid) or {{"action": "succeed"}}
+if is_review:
+    # Count how many review calls have been logged so far for indexed review scenarios
+    rev_count = sum(1 for line in CALLS_LOG.read_text(encoding="utf-8").splitlines() if json.loads(line).get("is_review"))
+    cfg = scenarios.get(f"REVIEW#{{rev_count}}") or scenarios.get("REVIEW") or {{"action": "clean"}}
+else:
+    cfg = scenarios.get(f"{{tid}}#{{attempt}}") or scenarios.get(tid) or {{"action": "succeed"}}
 action = cfg.get("action", "succeed")
 
 if cfg.get("sleep"):
     time.sleep(float(cfg["sleep"]))
 
-if action == "fail":
+if action == "clean":
+    print(cfg.get("message", "Review clean: no issues found."))
+    sys.exit(0)
+elif action == "fail":
     print(cfg.get("message", f"Simulated failure on {{tid}} attempt {{attempt}}"), file=sys.stderr)
     sys.exit(1)
 elif action == "noop":
@@ -357,7 +372,8 @@ def test_integration_parallel_workers_serialized_integrator_and_epic_push(tmp_pa
 
     # Verify CLI flags and model routing
     calls = [json.loads(line) for line in calls_log.read_text(encoding="utf-8").splitlines()]
-    by_tid = {c["ticket"]: c for c in calls}
+    worker_calls = [c for c in calls if not c.get("is_review")]
+    by_tid = {c["ticket"]: c for c in worker_calls}
     assert by_tid["M01-02"]["model"] == "swe-2.1-max"
     assert by_tid["M01-03"]["model"] == "swe-2.1-max"
     assert by_tid["M02-01"]["model"] == "swe-2.1-medium"
@@ -617,3 +633,144 @@ def test_cli_status_dry_run_and_report(tmp_path, capsys):
     assert cli.main(["--repo", str(repo), "report", "--output", str(out_report)]) == 0
     assert out_report.exists()
     assert "5.5" in out_report.read_text(encoding="utf-8")
+    assert cli.main(["--repo", str(repo), "review"]) == 0
+    assert "No pending unreviewed tickets." in capsys.readouterr().out
+
+
+def test_review_trigger_policy_big_risky_vs_small_batch(tmp_path):
+    assert is_big_or_risky_ticket({"id": "M01-02", "epic": "M01", "size": "S"}) is True
+    assert is_big_or_risky_ticket({"id": "M04-01", "epic": "M04", "size": "L"}) is True
+    assert is_big_or_risky_ticket({"id": "M04-02", "epic": "M04", "size": "XL"}) is True
+    assert is_big_or_risky_ticket({"id": "M04-03", "epic": "M04", "size": "S"}) is False
+
+    st = StateStore(tmp_path / "state.json")
+    assert st.should_trigger_review(batch_size=3)[0] is False
+
+    st.record_unreviewed_ticket("M02-01", commit_sha="aaa", size="S", ticket_class="standard", title="Small 1")
+    st.record_unreviewed_ticket("M04-01", commit_sha="bbb", size="M", ticket_class="standard", title="Small 2")
+    assert st.should_trigger_review(batch_size=3)[0] is False
+    assert st.should_trigger_review(batch_size=3, flush=True)[0] is True
+
+    # 3rd small ticket reaches batch threshold
+    st.record_unreviewed_ticket("M05-01", commit_sha="ccc", size="S", ticket_class="standard", title="Small 3")
+    ok, reason = st.should_trigger_review(batch_size=3)
+    assert ok is True and "batch threshold" in reason
+
+    # Clear and verify a single big (L) or risky-core ticket triggers immediately
+    st.record_review_result(
+        review_id="r1",
+        tickets=["M02-01", "M04-01", "M05-01"],
+        outcome="clean",
+        model="swe-2.1-max",
+        report_path=None,
+    )
+    assert st.pending_review_tickets() == []
+
+    st.record_unreviewed_ticket("M07-01", commit_sha="ddd", size="L", ticket_class="standard-large", title="Big L")
+    ok2, reason2 = st.should_trigger_review(batch_size=3)
+    assert ok2 is True and "big/risky" in reason2
+
+
+def test_integration_review_pass_batches_small_and_triggers_immediately_on_big(tmp_path):
+    epics = [
+        {"id": "M02", "slug": "tool-layer", "title": "Tool layer"},
+        {"id": "M04", "slug": "auth", "title": "Auth"},
+    ]
+    tickets = [
+        {"id": "M02-01", "slug": "s1", "title": "Small one", "epic": "M02", "priority": "P0", "size": "S", "depends_on": [], "reqs": ["REQ-1"]},
+        {"id": "M02-02", "slug": "s2", "title": "Small two", "epic": "M02", "priority": "P0", "size": "M", "depends_on": ["M02-01"], "reqs": ["REQ-2"]},
+        {"id": "M02-03", "slug": "s3", "title": "Small three", "epic": "M02", "priority": "P0", "size": "S", "depends_on": ["M02-02"], "reqs": ["REQ-3"]},
+        {"id": "M04-01", "slug": "big1", "title": "Big feature", "epic": "M04", "priority": "P1", "size": "L", "depends_on": ["M02-03"], "reqs": ["REQ-4"]},
+    ]
+    repo, _ = _create_test_repo(tmp_path, epics=epics, tickets=tickets, with_remote=False)
+    scenario_path = tmp_path / "scenario.json"
+    calls_log = tmp_path / "calls.jsonl"
+    scenario_path.write_text(json.dumps({
+        "M02-01": {"action": "succeed", "file": "src/s1.py"},
+        "M02-02": {"action": "succeed", "file": "src/s2.py"},
+        "M02-03": {"action": "succeed", "file": "src/s3.py"},
+        "M04-01": {"action": "succeed", "file": "src/big1.py"},
+        # 1st review (batch of 3 small tickets) applies a fix; 2nd review (big L ticket) is clean
+        "REVIEW#1": {"action": "succeed", "file": "src/review_fix.py", "content": "fixed = True\n"},
+        "REVIEW#2": {"action": "clean"},
+    }), encoding="utf-8")
+    fake_devin = _create_fake_devin(tmp_path, scenario_path, calls_log)
+
+    cfg = OrchestratorConfig(
+        repo_root=repo,
+        max_workers=1,
+        devin_bin=str(fake_devin),
+        review_enabled=True,
+        review_model="swe-2.1-max",
+        review_batch_size=3,
+        push_cadence="never",
+        check_commands=[[sys.executable, "-c", "print('checks ok')"]],
+    )
+    orch = Orchestrator(cfg)
+    summary = orch.run()
+
+    assert summary.completed == ["M02-01", "M02-02", "M02-03", "M04-01"]
+    assert len(summary.reviews) == 2
+
+    # First review covered the 3 small tickets and committed a fix to main
+    r1, r2 = summary.reviews
+    assert r1.tickets == ["M02-01", "M02-02", "M02-03"]
+    assert r1.outcome == "fixed"
+    assert r1.fix_commit_sha
+    assert (repo / "src" / "review_fix.py").exists()
+
+    # Second review ran immediately after big L ticket M04-01 and was clean
+    assert r2.tickets == ["M04-01"]
+    assert r2.outcome == "clean"
+    assert r2.fix_commit_sha == ""
+
+    # Both reviews ran on swe-2.1-max
+    calls = [json.loads(line) for line in calls_log.read_text(encoding="utf-8").splitlines()]
+    rev_calls = [c for c in calls if c.get("is_review")]
+    assert len(rev_calls) == 2
+    assert all(c["model"] == "swe-2.1-max" for c in rev_calls)
+
+    # Review fix commit message is on main and report includes Local Review Passes
+    log_out = _git(repo, "log", "--format=%s", "-n", "6").stdout.splitlines()
+    assert "review: fix findings for M02-01, M02-02, M02-03" in log_out
+    assert summary.report_path and "Local Review Passes" in summary.report_path.read_text(encoding="utf-8")
+
+    # No leftover review branches
+    assert _git(repo, "branch", "--list", "review/*").stdout.strip() == ""
+
+
+def test_integration_review_pass_rejects_unsafe_diff_without_touching_main(tmp_path):
+    epics = [{"id": "M04", "slug": "auth", "title": "Auth"}]
+    tickets = [
+        {"id": "M04-01", "slug": "big1", "title": "Big feature", "epic": "M04", "priority": "P0", "size": "L", "depends_on": [], "reqs": ["REQ-1"]},
+    ]
+    repo, _ = _create_test_repo(tmp_path, epics=epics, tickets=tickets, with_remote=False)
+    scenario_path = tmp_path / "scenario.json"
+    calls_log = tmp_path / "calls.jsonl"
+    scenario_path.write_text(json.dumps({
+        "REVIEW": {"action": "touch_env"},
+    }), encoding="utf-8")
+    fake_devin = _create_fake_devin(tmp_path, scenario_path, calls_log)
+
+    cfg = OrchestratorConfig(
+        repo_root=repo,
+        devin_bin=str(fake_devin),
+        push_cadence="never",
+        check_commands=[],
+    )
+    st = StateStore(cfg.state_file)
+    head_before = _git(repo, "rev-parse", "main").stdout.strip()
+    st.record_unreviewed_ticket("M04-01", commit_sha=head_before, size="L", ticket_class="standard-large", title="Big feature")
+
+    res = run_review_pass(
+        config=cfg,
+        state=st,
+        pending_tickets=st.pending_review_tickets(),
+        trigger_reason="test unsafe review fix",
+        run_dir=tmp_path / "rev-run",
+    )
+    head_after = _git(repo, "rev-parse", "main").stdout.strip()
+    assert res.outcome == "failed"
+    assert "Refusing to commit forbidden secret/env" in res.error
+    assert head_before == head_after
+    assert _git(repo, "branch", "--list", "review/*").stdout.strip() == ""

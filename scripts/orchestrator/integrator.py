@@ -557,6 +557,23 @@ def generate_handover_report(
     else:
         lines.append("- None")
 
+    rev = state.data.get("review", {})
+    rev_history = rev.get("history", [])
+    rev_pending = rev.get("pending", [])
+    lines += ["", "## Local Review Passes"]
+    if rev_history:
+        lines += ["| Review ID | Tickets | Outcome | Fix Commit | Model |", "|---|---|---|---|---|"]
+        for r in rev_history:
+            sha = f"`{r['fix_commit_sha'][:8]}`" if r.get("fix_commit_sha") else "—"
+            lines.append(
+                f"| `{r.get('review_id', '')}` | {', '.join(r.get('tickets', []))} | "
+                f"{r.get('outcome', '')} | {sha} | `{r.get('model', '')}` |"
+            )
+    else:
+        lines.append("- None")
+    if rev_pending:
+        lines.append(f"- Pending unreviewed tickets: {', '.join(p['ticket_id'] for p in rev_pending)}")
+
     lines += [
         "",
         "## Cloud ACU Budget",

@@ -14,6 +14,7 @@ from .integrator import (
     integrate_ticket,
     write_escalation_bundle,
 )
+from .reviewer import ReviewResult, run_review_pass
 from .scheduler import compute_ready_tickets, select_batch
 from .state import StateStore
 from .worker import prepare_worktree, remove_worktree, run_worker_attempt
@@ -27,6 +28,7 @@ class RunSummary:
     completed: list[str] = field(default_factory=list)
     failed_needs_attention: list[str] = field(default_factory=list)
     recovered_on_startup: list[str] = field(default_factory=list)
+    reviews: list[ReviewResult] = field(default_factory=list)
     report_path: Path | None = None
     stopped_reason: str = ""
 
@@ -124,6 +126,13 @@ class Orchestrator:
             )
 
         self.state.mark_completed(tid, commit_sha=ires.commit_sha, model=model)
+        self.state.record_unreviewed_ticket(
+            tid,
+            commit_sha=ires.commit_sha,
+            size=str(ticket.get("size", "")),
+            ticket_class=ticket_class,
+            title=ticket.get("title", ""),
+        )
         LOG.info("Integrated %s -> %s (pushed=%s)", tid, ires.commit_sha[:8], ires.pushed)
         return tid, True, ires.commit_sha
 
@@ -243,6 +252,26 @@ class Orchestrator:
                         summary.completed.append(tid)
                     elif detail == "needs-attention":
                         summary.failed_needs_attention.append(tid)
+
+                if self.config.review_enabled:
+                    should_review, reason = self.state.should_trigger_review(self.config.review_batch_size)
+                    if should_review:
+                        pending = self.state.pending_review_tickets()
+                        LOG.info("Starting local review pass (%s): %s", reason, ", ".join(p["ticket_id"] for p in pending))
+                        rres = run_review_pass(
+                            config=self.config,
+                            state=self.state,
+                            pending_tickets=pending,
+                            trigger_reason=reason,
+                            run_dir=run_dir,
+                        )
+                        summary.reviews.append(rres)
+                        LOG.info(
+                            "Local review pass %s finished: outcome=%s fix_commit=%s",
+                            rres.review_id,
+                            rres.outcome,
+                            rres.fix_commit_sha[:8] if rres.fix_commit_sha else "none",
+                        )
 
                 if once and not active:
                     summary.stopped_reason = "completed single pass (--once)"

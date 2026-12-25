@@ -45,6 +45,10 @@ class OrchestratorConfig:
     risky_model: str = "swe-2.1-max"
     max_attempts: int = 2
     attempt_timeout_s: int = 1500
+    review_enabled: bool = True
+    review_model: str = "swe-2.1-max"
+    review_batch_size: int = 3
+    review_timeout_s: int = 1200
     weekly_cloud_acu_cap: float = 100.0
     push_cadence: str = "epic"  # "epic" | "ticket" | "never"
     remote_name: str = "origin"
@@ -64,6 +68,10 @@ class OrchestratorConfig:
             raise ValueError("max_attempts must be >= 1")
         if self.attempt_timeout_s <= 0:
             raise ValueError("attempt_timeout_s must be > 0")
+        if self.review_batch_size < 1:
+            raise ValueError("review_batch_size must be >= 1")
+        if self.review_timeout_s <= 0:
+            raise ValueError("review_timeout_s must be > 0")
         if self.push_cadence not in ("epic", "ticket", "never"):
             raise ValueError(f"Invalid push_cadence {self.push_cadence!r}; expected 'epic', 'ticket', or 'never'")
         if self.state_dir is None:
@@ -93,6 +101,12 @@ def is_risky_core_ticket(ticket: dict) -> bool:
     tid = ticket.get("id", "")
     epic = ticket.get("epic", "")
     return tid in RISKY_CORE_TICKETS or epic in RISKY_CORE_EPICS
+
+
+def is_big_or_risky_ticket(ticket: dict) -> bool:
+    """Return True if a ticket should trigger an immediate local SWE-2.1 Max review pass."""
+    size = str(ticket.get("size", "")).upper()
+    return is_risky_core_ticket(ticket) or size in ("L", "XL")
 
 
 def select_model(ticket: dict, config: OrchestratorConfig) -> tuple[str, str]:

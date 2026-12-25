@@ -23,6 +23,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 from orchestrator.config import OrchestratorConfig  # noqa: E402
 from orchestrator.integrator import generate_handover_report  # noqa: E402
+from orchestrator.reviewer import run_review_pass  # noqa: E402
 from orchestrator.scheduler import (  # noqa: E402
     compute_ready_tickets,
     select_batch,
@@ -45,6 +46,10 @@ def _build_config(args: argparse.Namespace) -> OrchestratorConfig:
         risky_model=getattr(args, "risky_model", "swe-2.1-max"),
         max_attempts=getattr(args, "max_attempts", 2),
         attempt_timeout_s=getattr(args, "timeout", 1500),
+        review_enabled=not getattr(args, "no_review", False),
+        review_model=getattr(args, "review_model", "swe-2.1-max"),
+        review_batch_size=getattr(args, "review_every", 3),
+        review_timeout_s=getattr(args, "review_timeout", 1200),
         weekly_cloud_acu_cap=getattr(args, "cloud_acu_cap", 100.0),
         push_cadence=getattr(args, "push_cadence", "epic"),
         remote_name=getattr(args, "remote", "origin"),
@@ -86,6 +91,9 @@ def cmd_run(args: argparse.Namespace) -> int:
     print(f"Run {summary.run_id} finished: {summary.stopped_reason}")
     print(f"  Completed: {', '.join(summary.completed) or 'none'}")
     print(f"  Needs attention: {', '.join(summary.failed_needs_attention) or 'none'}")
+    if summary.reviews:
+        rev_str = ", ".join(f"{r.outcome}({','.join(r.tickets)})" for r in summary.reviews)
+        print(f"  Reviews: {rev_str}")
     if summary.report_path:
         print(f"  Report: {summary.report_path}")
     return 0
@@ -115,6 +123,13 @@ def cmd_status(args: argparse.Namespace) -> int:
         print(f"  HOLD  {tid}: {reason}")
 
     acu = state.data["cloud_acu"]
+    pending_rev = state.pending_review_tickets()
+    rev_hist = state.data.get("review", {}).get("history", [])
+    print(
+        f"\nLocal Review Queue (batch threshold: {config.review_batch_size}, model: {config.review_model}): "
+        f"{len(pending_rev)} pending ({', '.join(p['ticket_id'] for p in pending_rev) or 'none'}), "
+        f"{len(rev_hist)} completed"
+    )
     print(
         f"\nWeekly Cloud ACU Budget ({acu['week_key']}): "
         f"{acu['used_acus']} / {acu['cap_acus']} ACU "
@@ -129,6 +144,34 @@ def cmd_status(args: argparse.Namespace) -> int:
         for tid, rec in needs_attn:
             print(f"  {tid}: model={rec.get('model')} attempts={rec.get('attempts')} bundle={rec.get('escalation_bundle', '—')}")
     return 0
+
+
+def cmd_review(args: argparse.Namespace) -> int:
+    import datetime as dt
+
+    config = _build_config(args)
+    state = StateStore(config.state_file, weekly_cloud_acu_cap=config.weekly_cloud_acu_cap)
+    pending = state.pending_review_tickets()
+    if not pending:
+        print("No pending unreviewed tickets.")
+        return 0
+    run_id = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    run_dir = config.runs_dir / f"manual-review-{run_id}"
+    res = run_review_pass(
+        config=config,
+        state=state,
+        pending_tickets=pending,
+        trigger_reason=f"manual CLI review ({len(pending)} pending)",
+        run_dir=run_dir,
+    )
+    print(f"Review {res.review_id} finished: outcome={res.outcome} tickets={','.join(res.tickets)}")
+    if res.fix_commit_sha:
+        print(f"  Fix commit: {res.fix_commit_sha[:12]}")
+    if res.error:
+        print(f"  Error: {res.error}", file=sys.stderr)
+    if res.report_path:
+        print(f"  Report: {res.report_path}")
+    return 0 if res.outcome != "failed" else 1
 
 
 def cmd_reset_ticket(args: argparse.Namespace) -> int:
@@ -202,6 +245,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_run.add_argument("--max-attempts", type=int, default=2, help="Hard retry cap per ticket (default: 2)")
     p_run.add_argument("--timeout", type=int, default=1500, help="Wall-clock timeout per attempt in seconds (default: 1500)")
+    p_run.add_argument("--review-model", default="swe-2.1-max", help="SWE-2.1 model slug for automated local review passes")
+    p_run.add_argument(
+        "--review-every",
+        type=int,
+        default=3,
+        help="Trigger a local review pass after every N smaller tickets (big/risky tickets trigger immediately; default: 3)",
+    )
+    p_run.add_argument("--review-timeout", type=int, default=1200, help="Wall-clock timeout per review pass in seconds (default: 1200)")
+    p_run.add_argument("--no-review", action="store_true", help="Disable automated local review passes")
     p_run.add_argument(
         "--push-cadence",
         choices=("epic", "ticket", "never"),
@@ -220,7 +272,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_status.add_argument("--standard-model", default="swe-2.1-medium")
     p_status.add_argument("--large-model", default="swe-2.1-high")
     p_status.add_argument("--risky-model", default="swe-2.1-max")
+    p_status.add_argument("--review-model", default="swe-2.1-max")
+    p_status.add_argument("--review-every", type=int, default=3)
     p_status.set_defaults(func=cmd_status)
+
+    p_rev = sub.add_parser("review", help="Run a local SWE-2.1 Max review pass on all pending unreviewed tickets")
+    p_rev.add_argument("--review-model", default="swe-2.1-max", help="SWE-2.1 model slug for review pass")
+    p_rev.add_argument("--review-timeout", type=int, default=1200, help="Wall-clock timeout in seconds (default: 1200)")
+    p_rev.set_defaults(func=cmd_review)
 
     p_reset = sub.add_parser("reset-ticket", help="Reset a needs-attention ticket so it can be retried")
     p_reset.add_argument("ticket_id", help="Ticket ID (e.g. M01-04)")

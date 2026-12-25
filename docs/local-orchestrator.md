@@ -63,7 +63,25 @@ python3 scripts/local_orchestrator.py run --workers 3 --push-cadence epic
 - **Diff guardrails:** Before integrating, the orchestrator rejects any diff touching `.env`/credentials, `docs/plan/TRACKER.md`, paths outside the repo, or locked files (`e2e/`, `agent/fixtures/`, `deploy/sim/`) unless the ticket explicitly authorizes a lock update.
 - **Serialized integrator (`.local-orchestrator/integrate.lock`):** One ticket integrates at a time — rebase onto `main`, set `status: done`, append `TRACKER.md` Activity log, run `python3 -I scripts/plan.py --write`, run serialized `plan.py`, `e2e/LOCK.sha256`, `make lint`, and `make test` (avoiding Docker `cinipal-unit:latest` tag/container collisions), squash-commit one D6 commit (`<ticket-id>: <title>`) onto `main`, remove the worktree, and push on epic completion (`--push-cadence epic|ticket|never`).
 
-## 5. Crash Recovery & Handover Reports
+## 5. Automated Local Review Pass (SWE-2.1 Max)
+
+After tickets land on `main`, the orchestrator automatically runs a local `devin -p` code review pass on free **SWE-2.1 Max** (`--review-model swe-2.1-max`):
+
+- **When it triggers:**
+  - **Immediately** after any **big** (`size: L` / `XL`) or **risky-core** (`M01` queue/recovery, `M03` write gate, `M06` redaction) ticket integrates.
+  - **Batched** after every **3 smaller (`S`/`M`) standard tickets** (`--review-every 3`).
+- **How it runs safely:** Runs serialized under `.local-orchestrator/integrate.lock` in an isolated temporary worktree (`review/<id>`). If the reviewer finds real bugs or missing tests and edits files, the changes must pass the exact same diff guardrails (pre-stage credential check, no `TRACKER.md`, no locked files) and full verification gate (`plan.py`, `LOCK.sha256`, `make lint`, `make test`) before being squash-committed to `main` as `review: fix findings for <ticket-ids>`. If clean, no extra commit is created.
+- **On-demand / flags:**
+  ```bash
+  # Review any pending unreviewed tickets now
+  python3 scripts/local_orchestrator.py review
+
+  # Customize batch size or disable automated reviews
+  python3 scripts/local_orchestrator.py run --workers 3 --review-every 4
+  python3 scripts/local_orchestrator.py run --workers 3 --no-review
+  ```
+
+## 6. Crash Recovery & Handover Reports
 
 - **Crash-safe state:** `.local-orchestrator/state.json` (git-ignored) is written atomically (`fsync` + `os.replace`). On restart after a crash or `Ctrl-C`, dead `running` workers are reconciled automatically without losing attempt counts.
 - **Logs & ATIF exports:** Stored per run under `.local-orchestrator/runs/<UTC>/` (prompt, stdout/stderr log, ATIF `--export` JSON, check logs, escalation bundles, and `REPORT-<date>.md`).
