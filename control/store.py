@@ -1,4 +1,4 @@
-"""Orgs, users, web sessions, OIDC login state and local login attempts (0401, 0402).
+"""Orgs, users, web sessions, OIDC login state, local login attempts, and API keys (0401-0403).
 
 Session tokens arrive here already hashed. Password hashes are Argon2id strings.
 PostgresAuthStore is the real store; MemoryAuthStore has the same behaviour for tests.
@@ -13,6 +13,7 @@ from typing import Protocol
 DEFAULT_ORG_ID = "00000000-0000-4000-8000-000000000001"
 VALID_ROLES = frozenset({"admin", "member"})
 VALID_STATUSES = frozenset({"active", "disabled"})
+VALID_KEY_KINDS = frozenset({"personal", "mcp"})
 
 
 @dataclass(frozen=True)
@@ -71,6 +72,21 @@ class LoginAttempt:
     succeeded: bool
 
 
+@dataclass(frozen=True)
+class ApiKey:
+    id: str
+    org_id: str
+    kind: str
+    owner_user_id: str
+    prefix: str
+    key_hash: str
+    created_by: str
+    created_at: datetime
+    last_used_at: datetime | None = None
+    revoked_at: datetime | None = None
+    revoked_by: str | None = None
+
+
 class AuthStore(Protocol):
     def get_org(self, org_id: str) -> Org | None: ...
 
@@ -121,6 +137,17 @@ class AuthStore(Protocol):
 
     def save_refresh(self, org_id: str, session_id: str, refresh_token_enc: bytes, due_at: datetime) -> None: ...
 
+    def add_api_key(self, row: ApiKey) -> ApiKey: ...
+
+    def get_api_key(self, org_id: str, key_id: str) -> ApiKey | None: ...
+
+    def list_api_keys(self, org_id: str, owner_user_id: str) -> list[ApiKey]: ...
+
+    def touch_api_key(self, org_id: str, key_hash: str, now: datetime) -> tuple[ApiKey, User] | None:
+        """Return a live API key and its active owner in `org_id`, updating `last_used_at`."""
+
+    def revoke_api_key(self, org_id: str, key_id: str, revoked_by: str, now: datetime) -> ApiKey | None: ...
+
 
 class MemoryAuthStore:
     def __init__(self) -> None:
@@ -133,6 +160,7 @@ class MemoryAuthStore:
         self.users: dict[str, User] = {}
         self.sessions: dict[str, WebSession] = {}
         self.login_attempts: list[LoginAttempt] = []
+        self.api_keys: dict[str, ApiKey] = {}
 
     def get_org(self, org_id: str) -> Org | None:
         with self.lock:
@@ -312,9 +340,56 @@ class MemoryAuthStore:
             if row and row.org_id == org_id and not row.revoked_at:
                 self.sessions[session_id] = replace(row, refresh_token_enc=refresh_token_enc, refresh_due_at=due_at)
 
+    def add_api_key(self, row: ApiKey) -> ApiKey:
+        if row.kind not in VALID_KEY_KINDS:
+            raise ValueError(f"invalid key kind: {row.kind!r}")
+        with self.lock:
+            self.api_keys[row.id] = row
+            return row
+
+    def get_api_key(self, org_id: str, key_id: str) -> ApiKey | None:
+        with self.lock:
+            row = self.api_keys.get(key_id)
+            return row if (row and row.org_id == org_id) else None
+
+    def list_api_keys(self, org_id: str, owner_user_id: str) -> list[ApiKey]:
+        with self.lock:
+            rows = [
+                row for row in self.api_keys.values()
+                if row.org_id == org_id and row.owner_user_id == owner_user_id
+            ]
+        return sorted(rows, key=lambda r: r.created_at)
+
+    def touch_api_key(self, org_id: str, key_hash: str, now: datetime) -> tuple[ApiKey, User] | None:
+        with self.lock:
+            for row in self.api_keys.values():
+                if row.org_id != org_id or row.key_hash != key_hash:
+                    continue
+                if row.revoked_at is not None:
+                    return None
+                user = self.users.get(row.owner_user_id)
+                if not user or user.org_id != org_id or user.status != "active":
+                    return None
+                updated = replace(row, last_used_at=now)
+                self.api_keys[row.id] = updated
+                return updated, user
+            return None
+
+    def revoke_api_key(self, org_id: str, key_id: str, revoked_by: str, now: datetime) -> ApiKey | None:
+        with self.lock:
+            row = self.api_keys.get(key_id)
+            if not row or row.org_id != org_id:
+                return None
+            if row.revoked_at is None:
+                row = replace(row, revoked_at=now, revoked_by=revoked_by)
+                self.api_keys[row.id] = row
+            return row
+
 
 SESSION_COLUMNS = ("id", "org_id", "user_id", "token_hash", "created_at", "last_seen_at", "expires_at",
                    "revoked_at", "refresh_token_enc", "refresh_due_at")
+API_KEY_COLUMNS = ("id", "org_id", "kind", "owner_user_id", "prefix", "key_hash",
+                   "created_by", "created_at", "last_used_at", "revoked_at", "revoked_by")
 USER_COLUMNS = "id, org_id, email, oidc_issuer, oidc_subject, status, role, password_hash, last_sign_in_at"
 ORG_COLUMNS = "id, org_id, name, local_sign_in_enabled, oidc_enabled, created_at"
 
@@ -351,6 +426,23 @@ def _session(row: dict) -> WebSession:
     if values["refresh_token_enc"] is not None:
         values["refresh_token_enc"] = bytes(values["refresh_token_enc"])
     return WebSession(**values)
+
+
+def _api_key(row: dict) -> ApiKey:
+    values = {name: row[name] for name in API_KEY_COLUMNS}
+    for name in ("id", "org_id", "owner_user_id", "created_by"):
+        values[name] = str(values[name])
+    if values["revoked_by"] is not None:
+        values["revoked_by"] = str(values["revoked_by"])
+    return ApiKey(**values)
+
+
+def _valid_uuid(value: str) -> bool:
+    try:
+        uuid.UUID(value)
+    except ValueError:
+        return False
+    return True
 
 
 class PostgresAuthStore:
@@ -579,3 +671,67 @@ class PostgresAuthStore:
                 " WHERE org_id = %s AND id = %s AND revoked_at IS NULL",
                 (refresh_token_enc, due_at, org_id, session_id),
             )
+
+    def add_api_key(self, row: ApiKey) -> ApiKey:
+        if row.kind not in VALID_KEY_KINDS:
+            raise ValueError(f"invalid key kind: {row.kind!r}")
+        cols = ", ".join(API_KEY_COLUMNS)
+        placeholders = ", ".join(["%s"] * len(API_KEY_COLUMNS))
+        with self.db.connection() as conn:
+            inserted = conn.execute(
+                f"INSERT INTO api_keys ({cols}) VALUES ({placeholders}) RETURNING {cols}",
+                tuple(getattr(row, name) for name in API_KEY_COLUMNS),
+            ).fetchone()
+        return _api_key(inserted)
+
+    def get_api_key(self, org_id: str, key_id: str) -> ApiKey | None:
+        if not _valid_uuid(key_id):
+            return None
+        cols = ", ".join(API_KEY_COLUMNS)
+        with self.db.connection() as conn:
+            row = conn.execute(
+                f"SELECT {cols} FROM api_keys WHERE org_id = %s AND id = %s",
+                (org_id, key_id),
+            ).fetchone()
+        return _api_key(row) if row else None
+
+    def list_api_keys(self, org_id: str, owner_user_id: str) -> list[ApiKey]:
+        cols = ", ".join(API_KEY_COLUMNS)
+        with self.db.connection() as conn:
+            rows = conn.execute(
+                f"SELECT {cols} FROM api_keys WHERE org_id = %s AND owner_user_id = %s ORDER BY created_at ASC",
+                (org_id, owner_user_id),
+            ).fetchall()
+        return [_api_key(row) for row in rows]
+
+    def touch_api_key(self, org_id: str, key_hash: str, now: datetime) -> tuple[ApiKey, User] | None:
+        key_cols = ", ".join(f"k.{name}" for name in API_KEY_COLUMNS)
+        with self.db.connection() as conn:
+            row = conn.execute(
+                "UPDATE api_keys k SET last_used_at = %(now)s"
+                " FROM users u"
+                " WHERE k.org_id = %(org_id)s AND k.key_hash = %(hash)s AND k.revoked_at IS NULL"
+                " AND u.id = k.owner_user_id AND u.org_id = k.org_id AND u.status = 'active'"
+                f" RETURNING {key_cols}, u.email, u.oidc_issuer, u.oidc_subject, u.status,"
+                " u.role, u.password_hash, u.last_sign_in_at",
+                {"now": now, "org_id": org_id, "hash": key_hash},
+            ).fetchone()
+        if not row:
+            return None
+        key = _api_key(row)
+        return key, User(
+            key.owner_user_id, key.org_id, row["email"], row["oidc_issuer"],
+            row["oidc_subject"], row["status"], row["role"], row["password_hash"], row["last_sign_in_at"],
+        )
+
+    def revoke_api_key(self, org_id: str, key_id: str, revoked_by: str, now: datetime) -> ApiKey | None:
+        if not _valid_uuid(key_id):
+            return None
+        cols = ", ".join(API_KEY_COLUMNS)
+        with self.db.connection() as conn:
+            row = conn.execute(
+                "UPDATE api_keys SET revoked_at = COALESCE(revoked_at, %s), revoked_by = COALESCE(revoked_by, %s)"
+                f" WHERE org_id = %s AND id = %s RETURNING {cols}",
+                (now, revoked_by, org_id, key_id),
+            ).fetchone()
+        return _api_key(row) if row else None

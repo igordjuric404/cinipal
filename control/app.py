@@ -8,13 +8,16 @@ from pathlib import Path
 
 from fastapi import APIRouter, FastAPI, Request
 from fastapi.responses import FileResponse
+from fastapi.routing import APIRoute
 from fastapi.staticfiles import StaticFiles
+from starlette.routing import Match
 
-from api.errors import ApiError, ErrorCode, error_response, register_error_handlers
+from api.errors import ApiError, ErrorCode, register_error_handlers
 
-from .api import auth
+from .api import auth, keys
+from .auth import allowed_methods_for_request, enforce_request_auth
 from .oidc import OidcClient
-from .security import CSRF_COOKIE, CSRF_HEADER, add_security_headers, csrf_ok
+from .security import add_security_headers
 from .sessions import Clock, SessionService, utc_now
 from .settings import Settings
 from .store import AuthStore
@@ -55,12 +58,14 @@ def create_app(settings: Settings, store: AuthStore, org_id: str, *, oidc: OidcC
 
     @app.middleware("http")
     async def protect(request: Request, call_next):
-        if csrf_ok(request.method, request.cookies.get(CSRF_COOKIE), request.headers.get(CSRF_HEADER)):
-            response = await call_next(request)
-        else:
-            response = error_response(403, ErrorCode.permission_denied, "The CSRF token is missing or wrong.")
+        rejected = enforce_request_auth(request, settings, store, org_id, sessions)
+        response = rejected if rejected is not None else await call_next(request)
+        if response.status_code == 405:
+            allowed = allowed_methods_for_request(request.app, request.scope)
+            if allowed:
+                response.headers["Allow"] = ", ".join(allowed)
         add_security_headers(response, settings)
-        if request.url.path.startswith(("/auth/", "/api/")):
+        if request.url.path.startswith(("/auth/", "/api/", "/mcp/")):
             response.headers["Cache-Control"] = "no-store"
         return response
 
@@ -69,20 +74,34 @@ def create_app(settings: Settings, store: AuthStore, org_id: str, *, oidc: OidcC
         return {"ok": True}
 
     app.include_router(auth.router)
+    app.include_router(keys.router)
     for router in routers:
         app.include_router(router)
     _serve_web(app, settings.web_dist)
     return app
 
 
+class _SpaRoute(APIRoute):
+    """Catch-all web app route that never intercepts API_PREFIXES, preserving 404 and 405 Allow headers."""
+
+    def matches(self, scope):
+        if scope.get("type") == "http":
+            first = scope.get("path", "").lstrip("/").split("/", 1)[0]
+            if first in API_PREFIXES:
+                return Match.NONE, {}
+        return super().matches(scope)
+
+
 def _serve_web(app: FastAPI, dist: Path) -> None:
     app.mount("/assets", StaticFiles(directory=dist / "assets", check_dir=False), name="assets")
 
-    @app.get("/{path:path}")
+    spa_router = APIRouter(route_class=_SpaRoute)
+
+    @spa_router.get("/{path:path}")
     def web(path: str):
         index = dist / "index.html"
-        if path.split("/", 1)[0] in API_PREFIXES:
-            raise ApiError(ErrorCode.not_found, "not found")
         if not index.is_file():
             raise ApiError(ErrorCode.unavailable, "the web app is not built")
         return FileResponse(index, headers={"Cache-Control": "no-cache"})
+
+    app.include_router(spa_router)

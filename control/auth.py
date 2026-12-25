@@ -1,0 +1,166 @@
+"""API key format, hashing, Bearer authentication middleware, and HTTPS enforcement (M04-03).
+
+Keys use the format ``nk_<kind>_<32 random bytes base64url>`` where ``kind`` is
+``personal`` or ``mcp``. Only the SHA-256 hash is stored; plain keys are never
+logged or cached.
+"""
+
+import re
+import secrets
+from dataclasses import dataclass
+from datetime import datetime
+
+from fastapi import FastAPI, Request
+from starlette.responses import Response
+from starlette.routing import Match
+
+from api.errors import ErrorCode, error_response
+
+from .security import CSRF_COOKIE, CSRF_HEADER, SESSION_COOKIE, csrf_ok, hash_token
+from .sessions import SessionService
+from .settings import Settings
+from .store import VALID_KEY_KINDS, AuthStore, User
+
+KEY_PREFIX_LENGTH = 8
+KEY_PATTERN = re.compile(r"^nk_(personal|mcp)_([A-Za-z0-9_-]{43})$")
+
+
+@dataclass(frozen=True)
+class Principal:
+    user: User
+    role: str
+    key_kind: str | None = None
+    key_id: str | None = None
+
+
+def generate_api_key(kind: str) -> str:
+    """Return a fresh plain API key: ``nk_<kind>_<32 random bytes base64url>``."""
+    if kind not in VALID_KEY_KINDS:
+        raise ValueError(f"invalid key kind: {kind!r}")
+    return f"nk_{kind}_{secrets.token_urlsafe(32)}"
+
+
+def parse_api_key(token: str) -> tuple[str, str] | None:
+    """Parse ``nk_<kind>_<secret>`` and return ``(kind, secret)`` or None if malformed."""
+    match = KEY_PATTERN.fullmatch(token)
+    if not match:
+        return None
+    return match.group(1), match.group(2)
+
+
+def key_prefix(plain_key: str) -> str:
+    """First 8 characters of a plain key, safe to display in lists."""
+    return plain_key[:KEY_PREFIX_LENGTH]
+
+
+def hash_api_key(plain_key: str) -> str:
+    """SHA-256 hex digest of a plain key — the only form persisted."""
+    return hash_token(plain_key)
+
+
+def extract_bearer_token(header: str | None) -> str | None:
+    """Return the token from an ``Authorization: Bearer <token>`` header, or None."""
+    if not header:
+        return None
+    parts = header.strip().split()
+    if len(parts) != 2 or parts[0].lower() != "bearer" or not parts[1]:
+        return None
+    return parts[1]
+
+
+def authenticate_bearer(store: AuthStore, org_id: str, auth_header: str | None, now: datetime) -> Principal | None:
+    """Authenticate an ``Authorization: Bearer`` header against ``store`` with no caching."""
+    token = extract_bearer_token(auth_header)
+    if token is None:
+        return None
+    parsed = parse_api_key(token)
+    if parsed is None:
+        return None
+    kind, _ = parsed
+    found = store.touch_api_key(org_id, hash_api_key(token), now)
+    if found is None:
+        return None
+    api_key, user = found
+    if api_key.kind != kind:
+        return None
+    return Principal(user=user, role=user.role, key_kind=api_key.kind, key_id=api_key.id)
+
+
+def is_https_request(request: Request) -> bool:
+    """True when the reverse proxy forwarded the request over HTTPS."""
+    forwarded = request.headers.get("x-forwarded-proto", "")
+    first = forwarded.split(",", 1)[0].strip().lower()
+    return first == "https"
+
+
+def is_public_api_path(path: str) -> bool:
+    return path == "/api" or path.startswith("/api/") or path == "/mcp" or path.startswith("/mcp/")
+
+
+def is_rest_api_path(path: str) -> bool:
+    return path == "/api" or path.startswith("/api/")
+
+
+def _has_full_route_match(app: FastAPI, scope: dict) -> bool:
+    for route in app.routes:
+        match, _ = route.matches(scope)
+        if match == Match.FULL:
+            return True
+    return False
+
+
+def allowed_methods_for_request(app: FastAPI, scope: dict) -> list[str]:
+    """Return every HTTP method allowed for ``scope`` across all matching routes."""
+    methods: set[str] = set()
+    for route in app.routes:
+        match, _ = route.matches(scope)
+        if match in (Match.FULL, Match.PARTIAL):
+            route_methods = getattr(route, "methods", None) or ()
+            methods.update(route_methods)
+    return sorted(methods)
+
+
+def enforce_request_auth(
+    request: Request,
+    settings: Settings,
+    store: AuthStore,
+    org_id: str,
+    sessions: SessionService,
+) -> Response | None:
+    """Enforce HTTPS, Bearer authentication, and browser CSRF before routing.
+
+    Sets ``request.state.principal`` on authenticated requests and returns an error
+    ``Response`` when the request must be rejected, or ``None`` to continue.
+    """
+    path = request.url.path
+    request.state.principal = None
+
+    if settings.is_https and is_public_api_path(path) and not is_https_request(request):
+        return error_response(421, ErrorCode.invalid_argument, "HTTPS is required for the public API.")
+
+    auth_header = request.headers.get("authorization")
+    if auth_header is not None:
+        principal = authenticate_bearer(store, org_id, auth_header, sessions.clock())
+        if principal is None:
+            return error_response(401, ErrorCode.unauthenticated, "Invalid or revoked API key.")
+        if is_rest_api_path(path) and principal.key_kind == "mcp":
+            return error_response(401, ErrorCode.unauthenticated, "MCP keys cannot be used on REST endpoints.")
+        request.state.principal = principal
+        return None
+
+    if is_public_api_path(path):
+        session_cookie = request.cookies.get(SESSION_COOKIE)
+        if session_cookie:
+            if not csrf_ok(request.method, request.cookies.get(CSRF_COOKIE), request.headers.get(CSRF_HEADER)):
+                return error_response(403, ErrorCode.permission_denied, "The CSRF token is missing or wrong.")
+            found = sessions.current(session_cookie)
+            if found:
+                request.state.principal = Principal(user=found[1], role=found[1].role, key_kind=None)
+                return None
+        if _has_full_route_match(request.app, request.scope):
+            return error_response(401, ErrorCode.unauthenticated, "Authentication required.")
+        return None
+
+    if not csrf_ok(request.method, request.cookies.get(CSRF_COOKIE), request.headers.get(CSRF_HEADER)):
+        return error_response(403, ErrorCode.permission_denied, "The CSRF token is missing or wrong.")
+    return None

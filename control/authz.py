@@ -39,6 +39,7 @@ ROUTE_PREFIX_PERMISSIONS: tuple[tuple[str, str], ...] = (
     ("/api/v1/events", "events.read"),
     ("/events", "events.read"),
     ("/api/v1/actions", "actions.policy"),
+    ("/api/v1/keys", "keys.manage_own"),
 )
 
 
