@@ -25,9 +25,10 @@ COLUMNS: tuple[str, ...] = (
     "action_id", "tool", "integration_key", "permission",
     "source_kind", "source_id", "team_id", "task_id", "credential_used", "outcome",
     "incident_id", "payload", "investigation_id",
+    "requester_id", "approver_id", "policy_applied", "origin", "alert_id",
 )
-# Postgres generates these from action_id and event_id (M01-05).
-GENERATED_COLUMNS: tuple[str, ...] = ("proposal_id", "dedupe_key")
+# Postgres generates these from action_id, event_id, and (actor_id, actor_type) (M01-05, M12-01).
+GENERATED_COLUMNS: tuple[str, ...] = ("proposal_id", "dedupe_key", "actor")
 _COLUMN_SQL = ", ".join(COLUMNS)
 _SELECT_SQL = ", ".join(COLUMNS + GENERATED_COLUMNS)
 _INSERT_SQL = (
@@ -59,17 +60,27 @@ def _norm_audit(row: dict) -> dict:
     out["time"] = to_iso(row["time"], timespec="milliseconds")
     out["proposal_id"] = row["proposal_id"]
     out["dedupe_key"] = str_uuid(row["dedupe_key"])
+    out["actor"] = row["actor"]
     return out
 
 
 _REDACT_TEXT_COLS = (
     "actor_id", "tool", "integration_key", "permission", "source_id", "task_id", "credential_used",
+    "requester_id", "approver_id", "policy_applied", "alert_id",
 )
 
 
 def _prepare_row(row: dict) -> dict:
     """Redact and allow-list a row's payload and text columns fail-closed before any write."""
-    prepared = {"investigation_id": None, **row}
+    prepared = {
+        "investigation_id": None,
+        "requester_id": None,
+        "approver_id": None,
+        "policy_applied": None,
+        "origin": None,
+        "alert_id": None,
+        **row,
+    }
     for col in _REDACT_TEXT_COLS:
         val = prepared.get(col)
         if isinstance(val, str):
@@ -99,7 +110,11 @@ def insert_in_memory(db, rows: Iterable[dict]) -> None:
     """Call with db.lock held."""
     prepared = [_prepare_row(r) for r in rows]
     for row in prepared:
-        generated = {"proposal_id": row["action_id"], "dedupe_key": row["event_id"]}
+        generated = {
+            "proposal_id": row["action_id"],
+            "dedupe_key": row["event_id"],
+            "actor": row.get("actor_id") or row["actor_type"],
+        }
         db.audit_events.setdefault(row["event_id"], {**copy.deepcopy(row), **generated})
 
 

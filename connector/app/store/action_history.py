@@ -101,3 +101,164 @@ def list_action_history(store, org_id: str, *, proposal_id: str | None = None) -
             f"SELECT {_COLS} FROM action_history WHERE {where} ORDER BY created_at, id", params
         ).fetchall()
     return [_norm(r) for r in rows]
+
+
+_ACTIVITY_STATUS: dict[str, str] = {
+    "action_proposed": "requested",
+    "action_approved": "approved",
+    "action_rejected": "rejected",
+    "action_executed": "executed",
+    "action_failed": "failed",
+    "action_unknown": "unknown",
+}
+
+_PROPOSAL_STATE_STATUS: dict[str, str] = {
+    "pending": "requested",
+    "approved": "approved",
+    "denied": "rejected",
+    "executed": "executed",
+    "failed": "failed",
+    "unknown": "unknown",
+    "ended": "rejected",
+}
+
+
+def _derive_status(audit_rows: list[dict], proposal: dict | None) -> str:
+    status: str | None = None
+    for ev in audit_rows:
+        act = ev.get("activity_type")
+        if act == "action_executed":
+            out = ev.get("outcome")
+            if out == "unknown":
+                status = "unknown"
+            elif out in ("failed", "not_applied"):
+                status = "failed"
+            else:
+                status = "executed"
+        elif act in _ACTIVITY_STATUS:
+            status = _ACTIVITY_STATUS[act]
+    if status is not None:
+        return status
+    if proposal is not None:
+        return _PROPOSAL_STATE_STATUS.get(proposal.get("state") or "", "requested")
+    return "requested"
+
+
+def list_action_history_grouped(
+    store,
+    org_id: str,
+    *,
+    proposal_id: str | None = None,
+) -> list[dict]:
+    """Action History read model: one row per proposal_id with its status and linked audit events.
+
+    The caller must enforce admin-only access (REQ-WF-094, M12-02).
+    """
+    from . import audit as store_audit
+    from . import proposals as store_proposals
+
+    audit_rows = store_audit.list_audit_events(store, org_id, action_id=proposal_id)
+    history_rows = list_action_history(store, org_id, proposal_id=proposal_id)
+    if proposal_id is not None:
+        prop = store_proposals.get_proposal(store, org_id, proposal_id)
+        proposal_map = {prop["id"]: prop} if prop is not None else {}
+    else:
+        proposal_map = {p["id"]: p for p in store_proposals.list_proposals(store, org_id)}
+
+    audit_by_pid: dict[str, list[dict]] = {}
+    for ev in audit_rows:
+        pid = ev.get("proposal_id") or ev.get("action_id")
+        if not pid:
+            continue
+        audit_by_pid.setdefault(pid, []).append(ev)
+
+    hist_by_pid: dict[str, list[dict]] = {}
+    for h in history_rows:
+        hist_by_pid.setdefault(h["proposal_id"], []).append(h)
+
+    all_pids = set(audit_by_pid) | set(hist_by_pid) | set(proposal_map)
+    if proposal_id is not None:
+        all_pids = {pid for pid in all_pids if pid == proposal_id}
+
+    entries: list[dict] = []
+    for pid in all_pids:
+        events = audit_by_pid.get(pid, [])
+        histories = hist_by_pid.get(pid, [])
+        prop = proposal_map.get(pid)
+
+        requester_id = None
+        approver_id = None
+        policy_applied = None
+        origin = None
+        alert_id = None
+        investigation_id = prop["investigation_id"] if prop else None
+        tool = prop["action"] if prop else None
+        integration_key = prop["target"] if prop else None
+        permission = None
+        credential_used = None
+        outcome = None
+
+        for ev in events:
+            if ev.get("requester_id") and requester_id is None:
+                requester_id = ev["requester_id"]
+            if ev.get("approver_id"):
+                approver_id = ev["approver_id"]
+            if ev.get("policy_applied"):
+                policy_applied = ev["policy_applied"]
+            if ev.get("origin") and origin is None:
+                origin = ev["origin"]
+            if ev.get("alert_id") and alert_id is None:
+                alert_id = ev["alert_id"]
+            if ev.get("investigation_id") and investigation_id is None:
+                investigation_id = ev["investigation_id"]
+            if ev.get("tool") and tool is None:
+                tool = ev["tool"]
+            if ev.get("integration_key") and integration_key is None:
+                integration_key = ev["integration_key"]
+            if ev.get("permission") and permission is None:
+                permission = ev["permission"]
+            if ev.get("credential_used"):
+                credential_used = ev["credential_used"]
+            if ev.get("category") == "action" and ev.get("outcome") is not None:
+                outcome = ev["outcome"]
+
+        if approver_id is None and prop and prop.get("decided_by"):
+            approver_id = prop["decided_by"]
+        if investigation_id is None and histories:
+            investigation_id = histories[0].get("investigation_id")
+
+        timestamps = [ev["time"] for ev in events if ev.get("time")]
+        timestamps.extend(h["created_at"] for h in histories if h.get("created_at"))
+        if prop and prop.get("created_at"):
+            timestamps.append(to_iso(prop["created_at"]))
+        created_at = min(timestamps) if timestamps else None
+        updated_at = max(timestamps) if timestamps else None
+
+        entries.append({
+            "proposal_id": pid,
+            "status": _derive_status(events, prop),
+            "requester_id": requester_id,
+            "approver_id": approver_id,
+            "policy_applied": policy_applied or "none",
+            "origin": origin,
+            "alert_id": alert_id,
+            "investigation_id": investigation_id,
+            "tool": tool,
+            "integration_key": integration_key,
+            "permission": permission,
+            "credential_used": credential_used,
+            "outcome": outcome,
+            "created_at": created_at,
+            "updated_at": updated_at,
+            "audit_events": events,
+            "history_entries": histories,
+        })
+
+    entries.sort(key=lambda item: (item["created_at"] or "", item["proposal_id"]))
+    return entries
+
+
+def get_action_history_entry(store, org_id: str, proposal_id: str) -> dict | None:
+    """Return the grouped Action History record for a single proposal_id, or None if not found."""
+    items = list_action_history_grouped(store, org_id, proposal_id=proposal_id)
+    return items[0] if items else None
