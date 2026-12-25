@@ -1242,7 +1242,7 @@ class Flow:
                     input_obj,
                     lambda _obj: None,
                     cname,
-                    timeout=TIMEOUT,
+                    timeout=agent.TIMEOUT,
                     role="investigator",
                 )
             exec_runner = _flow_runner
