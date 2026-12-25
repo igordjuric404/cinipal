@@ -1,0 +1,231 @@
+#!/usr/bin/env python3
+"""Validate and normalize Cursor CLI stream-json output into a `cinipal_result` line (M13-07)."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+from pathlib import Path
+from typing import Any
+
+try:
+    import jsonschema
+except ModuleNotFoundError:
+    jsonschema = None  # type: ignore[assignment]
+
+
+def _validate(obj: dict[str, Any], schema: dict[str, Any]) -> str | None:
+    if jsonschema is not None:
+        try:
+            jsonschema.validate(instance=obj, schema=schema)
+            return None
+        except jsonschema.ValidationError as exc:
+            return f"schema validation failed: {exc.message}"
+    required = schema.get("required") or []
+    missing = [k for k in required if k not in obj]
+    if missing:
+        return f"schema validation failed: missing required properties {', '.join(missing)}"
+    return None
+
+_FENCED_JSON_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.S)
+
+
+def extract_last_json_object(text: str) -> dict[str, Any] | None:
+    """Return the last valid JSON object embedded in assistant text (raw or fenced)."""
+    text = text.strip()
+    if not text:
+        return None
+    try:
+        parsed = json.loads(text)
+        if isinstance(parsed, dict):
+            return parsed
+    except json.JSONDecodeError:
+        pass
+
+    matches = _FENCED_JSON_RE.findall(text)
+    for candidate in reversed(matches):
+        try:
+            parsed = json.loads(candidate)
+            if isinstance(parsed, dict):
+                return parsed
+        except json.JSONDecodeError:
+            continue
+
+    decoder = json.JSONDecoder()
+    last_obj: dict[str, Any] | None = None
+    idx = 0
+    while idx < len(text):
+        brace = text.find("{", idx)
+        if brace == -1:
+            break
+        try:
+            obj, end = decoder.raw_decode(text, brace)
+            if isinstance(obj, dict):
+                last_obj = obj
+            idx = end
+        except json.JSONDecodeError:
+            idx = brace + 1
+    return last_obj
+
+
+def parse_cursor_stream(lines: list[str]) -> dict[str, Any]:
+    """Extract session_id, model, final assistant text, usage, and errors from Cursor stream-json."""
+    session_id = ""
+    model = ""
+    assistant_texts: list[str] = []
+    usage = {
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "cache_read_input_tokens": 0,
+        "cache_creation_input_tokens": 0,
+    }
+    duration_ms = None
+    num_turns = 0
+    error = ""
+
+    for raw in lines:
+        raw = raw.strip()
+        if not raw.startswith("{"):
+            continue
+        try:
+            ev = json.loads(raw)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(ev, dict):
+            continue
+
+        sid = ev.get("session_id") or ev.get("chat_id") or ev.get("chatId")
+        if not session_id and isinstance(sid, str) and sid:
+            session_id = sid
+        if not model and isinstance(ev.get("model"), str) and ev["model"]:
+            model = ev["model"]
+
+        ev_type = ev.get("type")
+        if ev_type == "assistant":
+            num_turns += 1
+            msg = ev.get("message")
+            if isinstance(msg, dict):
+                content = msg.get("content")
+                if isinstance(content, str):
+                    assistant_texts.append(content)
+                elif isinstance(content, list):
+                    parts = [
+                        p.get("text", "")
+                        for p in content
+                        if isinstance(p, dict) and p.get("type") == "text"
+                    ]
+                    if parts:
+                        assistant_texts.append("\n".join(parts))
+            elif isinstance(ev.get("text"), str):
+                assistant_texts.append(ev["text"])
+        elif ev_type == "result":
+            if ev.get("is_error") or ev.get("subtype") == "error":
+                error = str(ev.get("error") or ev.get("result") or "cursor run failed")
+            elif isinstance(ev.get("result"), str) and ev["result"]:
+                assistant_texts.append(ev["result"])
+            if isinstance(ev.get("duration_ms"), (int, float)):
+                duration_ms = int(ev["duration_ms"])
+            u = ev.get("usage")
+            if isinstance(u, dict):
+                usage["input_tokens"] = int(u.get("input_tokens") or 0)
+                usage["output_tokens"] = int(u.get("output_tokens") or 0)
+                usage["cache_read_input_tokens"] = int(u.get("cache_read_input_tokens") or 0)
+                usage["cache_creation_input_tokens"] = int(u.get("cache_creation_input_tokens") or 0)
+
+    return {
+        "session_id": session_id,
+        "model": model,
+        "final_text": assistant_texts[-1] if assistant_texts else "",
+        "usage": usage,
+        "duration_ms": duration_ms,
+        "num_turns": num_turns or 1,
+        "error": error,
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--stream", required=True, help="Path to Cursor stream-json file")
+    parser.add_argument("--schema", required=True, help="Path to turn JSON schema file")
+    parser.add_argument("--turn", required=True)
+    parser.add_argument("--model", default="")
+    parser.add_argument("--session-id", default="")
+    args = parser.parse_args(argv)
+
+    lines = Path(args.stream).read_text(encoding="utf-8", errors="replace").splitlines()
+    parsed = parse_cursor_stream(lines)
+    sid = parsed["session_id"] or args.session_id
+    model = parsed["model"] or args.model
+
+    if parsed["error"]:
+        print(
+            json.dumps(
+                {
+                    "type": "cinipal_result",
+                    "ok": False,
+                    "backend": "cursor",
+                    "model": model,
+                    "session_id": sid,
+                    "error": parsed["error"],
+                }
+            )
+        )
+        return 2
+
+    obj = extract_last_json_object(parsed["final_text"])
+    if obj is None:
+        print(
+            json.dumps(
+                {
+                    "type": "cinipal_result",
+                    "ok": False,
+                    "backend": "cursor",
+                    "model": model,
+                    "session_id": sid,
+                    "error": "cursor output contained no JSON object",
+                }
+            )
+        )
+        return 1
+
+    schema = json.loads(Path(args.schema).read_text(encoding="utf-8"))
+    err = _validate(obj, schema)
+    if err is not None:
+        print(
+            json.dumps(
+                {
+                    "type": "cinipal_result",
+                    "ok": False,
+                    "backend": "cursor",
+                    "model": model,
+                    "session_id": sid,
+                    "error": err,
+                }
+            )
+        )
+        return 1
+
+    print(
+        json.dumps(
+            {
+                "type": "cinipal_result",
+                "ok": True,
+                "turn": args.turn,
+                "backend": "cursor",
+                "session_id": sid,
+                "auth": "subscription",
+                "usage": parsed["usage"],
+                "duration_ms": parsed["duration_ms"],
+                "num_turns": parsed["num_turns"],
+                "model": model,
+                "result": obj,
+            }
+        )
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

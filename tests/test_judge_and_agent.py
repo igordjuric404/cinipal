@@ -45,9 +45,12 @@ def test_container_name():
 def test_docker_command_passes_only_allowed_env_and_kb_read_only():
     cmd = agent.docker_command("C123", "investigate", "n")
     env_names = [cmd[i + 1] for i, part in enumerate(cmd) if part == "-e"]
-    assert set(env_names) == {"CLAUDE_CODE_OAUTH_TOKEN", "AGENT_BACKEND", "AGENT_MODEL", "AGENT_MODE",
-                              "LOKI_URL", "PROM_URL", "GRAFANA_URL"}
+    assert set(env_names) == {
+        "CLAUDE_CODE_OAUTH_TOKEN", "CURSOR_API_KEY", "AGENT_BACKEND", "AGENT_MODEL", "AGENT_MODE",
+        "LOKI_URL", "PROM_URL", "GRAFANA_URL",
+    }
     assert not any("SLACK" in name for name in env_names)
+    assert "--read-only" in cmd
     assert f"{agent.KB_VOLUME}:/kb:ro" in cmd
     assert "cinipal-agent-state-C123:/state" in cmd
     assert cmd[-1] == "investigate"

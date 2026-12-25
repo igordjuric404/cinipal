@@ -13,6 +13,7 @@ services:
       PYTHONDONTWRITEBYTECODE: "1"
     volumes:
       - ../pyproject.toml:/repo/pyproject.toml:ro
+      - ../.env.example:/repo/.env.example:ro
       - ../Makefile:/repo/Makefile:ro
       - ../docker-compose.yml:/repo/docker-compose.yml:ro
       - ../tests:/repo/tests:ro

@@ -35,7 +35,9 @@ def docker_command(incident_id: str, turn: str, name: str) -> list[str]:
         "--network", NETWORK,
         "--cap-drop=ALL",
         "--security-opt=no-new-privileges",
-        "-e", "CLAUDE_CODE_OAUTH_TOKEN", "-e", "AGENT_BACKEND", "-e", "AGENT_MODEL", "-e", "AGENT_MODE",
+        "--read-only",
+        "--tmpfs", "/tmp:rw,noexec,nosuid,size=64m",
+        "-e", "CLAUDE_CODE_OAUTH_TOKEN", "-e", "CURSOR_API_KEY", "-e", "AGENT_BACKEND", "-e", "AGENT_MODEL", "-e", "AGENT_MODE",
         "-e", "LOKI_URL", "-e", "PROM_URL", "-e", "GRAFANA_URL",
         "-v", f"cinipal-agent-state-{incident_id}:/state",
         # Feature B: the knowledge base volume, read-only for every turn (only a click writes to it).

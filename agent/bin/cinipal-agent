@@ -233,7 +233,72 @@ run_codex() {
 }
 
 run_cursor() {
-  fail "cursor backend is not yet wired in this image (see M13-07)"
+  [ -n "${CURSOR_API_KEY:-}" ] || fail "CURSOR_API_KEY is not set"
+
+  local model="${AGENT_MODEL:-composer-1}"
+  local sid=""
+  local session_args=()
+  if [ "$turn" != investigate ]; then
+    sid="$(printf '%s' "$input" | jq -r '.session_id // empty')"
+    [ -n "$sid" ] || fail "$turn input has no session_id"
+    session_args=(--resume "$sid")
+  fi
+
+  local prompt schema_text rc validated vrc repair_stream repair_prompt repair_sid
+  schema_text="$(cat "$APP/schema-$turn.json")"
+  prompt="$(build_prompt)
+
+## Output JSON Schema
+
+Respond with a single JSON object matching this exact JSON Schema as the final content of your message:
+
+\`\`\`json
+$schema_text
+\`\`\`"
+
+  local args=(
+    -p
+    --output-format stream-json
+    --model "$model"
+    --workspace /kb
+    "${session_args[@]}"
+  )
+
+  cd /kb || fail "cannot enter /kb"
+  printf '%s' "$prompt" | timeout "$limit" cursor-agent "${args[@]}" | tee -a "$stream"
+  rc=${PIPESTATUS[1]}
+  [ "$rc" = 124 ] && fail "cursor-agent timed out after $limit seconds"
+
+  validated="$(cinipal-cursor-validate --stream "$stream" --schema "$APP/schema-$turn.json" --turn "$turn" --model "$model" --session-id "$sid")"
+  vrc=$?
+  if [ "$vrc" = 0 ]; then
+    done_printed=1
+    printf '%s\n' "$validated"
+    exit 0
+  fi
+
+  # One schema-repair attempt by resuming the same Cursor chat with the validation error.
+  repair_sid="$(printf '%s' "$validated" | jq -r '.session_id // empty')"
+  [ -n "$repair_sid" ] || repair_sid="$sid"
+  if [ "$vrc" = 1 ] && [ -n "$repair_sid" ]; then
+    local err_text
+    err_text="$(printf '%s' "$validated" | jq -r '.error // "invalid JSON"')"
+    repair_prompt="Your previous output did not satisfy the required JSON Schema ($err_text). Return ONLY a valid JSON object matching the schema."
+    repair_stream="$(mktemp)"
+    printf '%s' "$repair_prompt" | timeout 90 cursor-agent -p --output-format stream-json --model "$model" --workspace /kb --resume "$repair_sid" | tee -a "$repair_stream"
+    validated="$(cinipal-cursor-validate --stream "$repair_stream" --schema "$APP/schema-$turn.json" --turn "$turn" --model "$model" --session-id "$repair_sid")"
+    vrc=$?
+    rm -f "$repair_stream"
+    if [ "$vrc" = 0 ]; then
+      done_printed=1
+      printf '%s\n' "$validated"
+      exit 0
+    fi
+  fi
+
+  done_printed=1
+  printf '%s\n' "$validated"
+  exit 1
 }
 
 case "$backend" in

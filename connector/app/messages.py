@@ -33,6 +33,7 @@ DASHBOARD_PATH = "/d/acme-overview"
 _TOKEN_RE = re.compile(
     r"(xox[abpre]-[A-Za-z0-9-]+|xapp-[A-Za-z0-9-]+|sk-ant-[A-Za-z0-9_-]+"
     r"|sk-proj-[A-Za-z0-9_-]+|sk-svcacct-[A-Za-z0-9_-]+|sk-[A-Za-z0-9]{20,}"
+    r"|key_[A-Za-z0-9_-]{16,}|crsr_[A-Za-z0-9_-]{16,}"
     r"|eyJ[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,})"
 )
 _SECRET_KEYS = (
@@ -40,6 +41,7 @@ _SECRET_KEYS = (
     "SLACK_APP_TOKEN",
     "STANDIN_SLACK_BOT_TOKEN",
     "CLAUDE_CODE_OAUTH_TOKEN",
+    "CURSOR_API_KEY",
     "OPENAI_API_KEY",
     "CODEX_AUTH_TOKEN",
     "CINIPAL_CONNECTOR_SERVICE_KEY",

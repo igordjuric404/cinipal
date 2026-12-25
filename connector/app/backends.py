@@ -5,12 +5,17 @@ from __future__ import annotations
 import datetime as dt
 import json
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Any, Callable
 
+_FENCED_JSON_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.S)
+
 CODEX_MODEL = "gpt-6-luna"
 CODEX_DAILY_TURN_CAP = 30
+CURSOR_DEFAULT_MODEL = "composer-1"
+CURSOR_MODELS = ("composer-1", "grok-code-fast-1")
 DEFAULT_USAGE_FILE = Path("/data/backend-usage.json")
 
 BACKENDS: dict[str, dict[str, Any]] = {
@@ -51,7 +56,8 @@ def resolve_model(backend: str, requested_model: str | None = None) -> tuple[str
         req = (requested_model or "").strip()
         ignored = bool(req and req != fixed)
         return str(fixed), ignored
-    return (requested_model or "").strip() or "sonnet", False
+    default = CURSOR_DEFAULT_MODEL if b == "cursor" else "sonnet"
+    return (requested_model or "").strip() or default, False
 
 
 def assert_eval_allowed(backend: str | None = None) -> None:
@@ -141,6 +147,213 @@ def normalize_codex_stream(
         },
         "num_turns": num_turns or 1,
         "result": structured_output,
+    }
+
+
+def build_cursor_command(
+    turn: str,
+    *,
+    requested_model: str | None = None,
+    session_id: str | None = None,
+    workdir: str = "/kb",
+) -> list[str]:
+    """Build the read-only `cursor-agent` CLI command line (never uses --force)."""
+    model, _ = resolve_model("cursor", requested_model)
+    cmd = [
+        "cursor-agent",
+        "-p",
+        "--output-format",
+        "stream-json",
+        "--model",
+        model,
+        "--workspace",
+        workdir,
+    ]
+    if turn != "investigate" and session_id:
+        cmd.extend(["--resume", session_id])
+    return cmd
+
+
+def extract_last_json_object(text: str) -> dict[str, Any] | None:
+    """Extract the last valid JSON object from Cursor assistant text (raw or fenced)."""
+    text = text.strip()
+    if not text:
+        return None
+    try:
+        parsed = json.loads(text)
+        if isinstance(parsed, dict):
+            return parsed
+    except json.JSONDecodeError:
+        pass
+
+    for candidate in reversed(_FENCED_JSON_RE.findall(text)):
+        try:
+            parsed = json.loads(candidate)
+            if isinstance(parsed, dict):
+                return parsed
+        except json.JSONDecodeError:
+            continue
+
+    decoder = json.JSONDecoder()
+    last_obj: dict[str, Any] | None = None
+    idx = 0
+    while idx < len(text):
+        brace = text.find("{", idx)
+        if brace == -1:
+            break
+        try:
+            obj, end = decoder.raw_decode(text, brace)
+            if isinstance(obj, dict):
+                last_obj = obj
+            idx = end
+        except json.JSONDecodeError:
+            idx = brace + 1
+    return last_obj
+
+
+def validate_structured_output(obj: dict[str, Any], schema: dict[str, Any]) -> str | None:
+    """Validate `obj` against JSON Schema `schema`. Returns None on success or an error string."""
+    try:
+        import jsonschema
+
+        jsonschema.validate(instance=obj, schema=schema)
+        return None
+    except ModuleNotFoundError:
+        # Lightweight fallback if jsonschema is not installed in the caller's environment.
+        required = schema.get("required") or []
+        missing = [k for k in required if k not in obj]
+        if missing:
+            return f"missing required fields: {', '.join(missing)}"
+        return None
+    except Exception as exc:  # jsonschema.ValidationError
+        return f"schema validation failed: {getattr(exc, 'message', str(exc))}"
+
+
+def normalize_cursor_stream(
+    lines: list[str],
+    *,
+    turn: str,
+    schema: dict[str, Any] | None = None,
+    requested_model: str | None = None,
+    session_id: str = "",
+) -> dict[str, Any]:
+    """Normalize Cursor `stream-json` lines into a `cinipal_result` object (M13-07)."""
+    sid = session_id
+    model = (requested_model or "").strip() or CURSOR_DEFAULT_MODEL
+    assistant_texts: list[str] = []
+    status_lines: list[str] = []
+    usage = {
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "cache_read_input_tokens": 0,
+        "cache_creation_input_tokens": 0,
+    }
+    duration_ms: int | None = None
+    num_turns = 0
+    error = ""
+
+    for raw in lines:
+        raw = raw.strip()
+        if not raw.startswith("{"):
+            continue
+        try:
+            ev = json.loads(raw)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(ev, dict):
+            continue
+
+        ev_sid = ev.get("session_id") or ev.get("chat_id") or ev.get("chatId")
+        if not sid and isinstance(ev_sid, str) and ev_sid:
+            sid = ev_sid
+        if isinstance(ev.get("model"), str) and ev["model"]:
+            model = ev["model"]
+
+        ev_type = ev.get("type")
+        if ev_type == "tool_call":
+            tool_name = ev.get("tool") or ev.get("name") or "tool"
+            status_lines.append(f"cursor tool_call: {tool_name}")
+        elif ev_type == "assistant":
+            num_turns += 1
+            msg = ev.get("message")
+            if isinstance(msg, dict):
+                content = msg.get("content")
+                if isinstance(content, str):
+                    assistant_texts.append(content)
+                elif isinstance(content, list):
+                    parts = [
+                        p.get("text", "")
+                        for p in content
+                        if isinstance(p, dict) and p.get("type") == "text"
+                    ]
+                    if parts:
+                        assistant_texts.append("\n".join(parts))
+            elif isinstance(ev.get("text"), str):
+                assistant_texts.append(ev["text"])
+        elif ev_type == "result":
+            if ev.get("is_error") or ev.get("subtype") == "error":
+                error = str(ev.get("error") or ev.get("result") or "cursor run failed")
+            elif isinstance(ev.get("result"), str) and ev["result"]:
+                assistant_texts.append(ev["result"])
+            if isinstance(ev.get("duration_ms"), (int, float)):
+                duration_ms = int(ev["duration_ms"])
+            u = ev.get("usage")
+            if isinstance(u, dict):
+                usage["input_tokens"] = int(u.get("input_tokens") or 0)
+                usage["output_tokens"] = int(u.get("output_tokens") or 0)
+                usage["cache_read_input_tokens"] = int(u.get("cache_read_input_tokens") or 0)
+                usage["cache_creation_input_tokens"] = int(u.get("cache_creation_input_tokens") or 0)
+
+    if error:
+        return {
+            "type": "cinipal_result",
+            "ok": False,
+            "turn": turn,
+            "backend": "cursor",
+            "model": model,
+            "session_id": sid,
+            "error": error,
+        }
+
+    final_text = assistant_texts[-1] if assistant_texts else ""
+    obj = extract_last_json_object(final_text)
+    if obj is None:
+        return {
+            "type": "cinipal_result",
+            "ok": False,
+            "turn": turn,
+            "backend": "cursor",
+            "model": model,
+            "session_id": sid,
+            "error": "cursor output contained no JSON object",
+        }
+
+    if schema is not None:
+        validation_err = validate_structured_output(obj, schema)
+        if validation_err:
+            return {
+                "type": "cinipal_result",
+                "ok": False,
+                "turn": turn,
+                "backend": "cursor",
+                "model": model,
+                "session_id": sid,
+                "error": validation_err,
+            }
+
+    return {
+        "type": "cinipal_result",
+        "ok": True,
+        "turn": turn,
+        "backend": "cursor",
+        "model": model,
+        "session_id": sid,
+        "auth": "subscription",
+        "usage": usage,
+        "duration_ms": duration_ms,
+        "num_turns": num_turns or 1,
+        "status_lines": status_lines,
+        "result": obj,
     }
 
 
