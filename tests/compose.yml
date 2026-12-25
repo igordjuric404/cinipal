@@ -27,6 +27,7 @@ services:
       - ../agent:/repo/agent:ro
       - ../gateway:/repo/gateway:ro
       - ../kb:/repo/kb:ro
+      - ../evals:/repo/evals:ro
       - ../mocks:/repo/mocks:ro
       - ../e2e:/repo/e2e:ro
       - ../deploy:/repo/deploy:ro

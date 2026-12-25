@@ -36,7 +36,8 @@ case "$turn" in
   investigate|verify) limit=300 ;;
   ask) limit=150 ;;  # a person waits in the channel
   runbook) limit=200 ;;  # the draft after "Recovered" (feature B)
-  *) fail "turn must be investigate, verify, ask or runbook" ;;
+  review) limit=120 ;;  # post-incident self-assessment (M13-05)
+  *) fail "turn must be investigate, verify, ask, runbook or review" ;;
 esac
 
 input="$(cat)"

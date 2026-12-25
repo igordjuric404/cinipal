@@ -81,6 +81,9 @@ EVENT_MAP: dict[str, tuple[str, str, str]] = {
     # Access control denials (M15-02)
     "follow_up_denied": ("auth", "follow_up_denied", "user"),
     "access_denied": ("auth", "access_denied", "user"),
+    # Post-incident self-assessment and repeat-work detection (M13-05)
+    "self_assessment": ("investigation", "self_assessment", "agent"),
+    "repeat_detected": ("investigation", "repeat_detected", "system"),
 }
 
 # Audit rows cannot be scrubbed later, so the payload takes only references and codes. Results,

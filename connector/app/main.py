@@ -195,6 +195,12 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    @api.get("/assessments")
+    def get_assessments(since: str | None = None):
+        from .assessments import list_assessments
+
+        return list_assessments(since=since)
+
     @api.get("/runs/{run_id}/usage")
     def get_run_usage(run_id: str):
         try:
