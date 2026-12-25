@@ -1,0 +1,41 @@
+# Single source of truth for Kubernetes read-only verb & resource allowlist (M09-10).
+# Every allowed verb MUST carry a non-empty `review_tag`.
+api_verbs:
+  - verb: get
+    review_tag: security-reviewed-m09-10
+  - verb: list
+    review_tag: security-reviewed-m09-10
+  - verb: watch
+    review_tag: security-reviewed-m09-10
+
+denied_verbs:
+  - create
+  - update
+  - patch
+  - delete
+  - deletecollection
+  - exec
+  - portforward
+  - attach
+  - impersonate
+
+denied_resources:
+  - secrets
+  - secret
+  - pods/exec
+  - pods/portforward
+  - pods/attach
+
+kubectl_read_verbs:
+  - verb: get
+    review_tag: security-reviewed-m09-10
+  - verb: describe
+    review_tag: security-reviewed-m09-10
+  - verb: logs
+    review_tag: security-reviewed-m09-10
+  - verb: top
+    review_tag: security-reviewed-m09-10
+  - verb: version
+    review_tag: security-reviewed-m09-10
+  - verb: api-resources
+    review_tag: security-reviewed-m09-10
