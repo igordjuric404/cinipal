@@ -67,6 +67,14 @@ def safe_error(error: Exception, url: str) -> str:
     return audit_redact.redact_text(text)[:MAX_ERROR_CHARS]
 
 
+def _read_result(resp, limit: int) -> bytes:
+    try:
+        return resp.read(limit)
+    except Exception as e:
+        print(f"response body not read: {M.redact(e)}", flush=True)
+        return b""
+
+
 class OutboundClient:
     def __init__(self, store, org_id: str, *, transport: Callable | None = None):
         self.store = store
@@ -84,9 +92,14 @@ class OutboundClient:
         timeout: float = 30,
         action_id: str | None = None,
         incident_id: str = "",
+        investigation_id: str | None = None,
         read_body: bool = False,
+        result_limit: int | None = None,
     ) -> OutboundResponse:
-        """Send one request. Any HTTP status is returned; a transport error is raised."""
+        """Send one request. Any HTTP status is returned; a transport error is raised.
+
+        `result_limit` is for writes: it returns up to that many bytes of the body, also for an
+        error status, and a failed read gives an empty body, because the call already ran."""
         started = time.monotonic()
         status = error = None
         try:
@@ -94,20 +107,26 @@ class OutboundClient:
             try:
                 with self._transport(req, timeout=timeout) as resp:
                     status = resp.status
+                    if result_limit is not None:
+                        return OutboundResponse(status, _read_result(resp, result_limit))
                     return OutboundResponse(status, resp.read() if read_body else b"")
             except urllib.error.HTTPError as e:
                 status = e.code
+                result = b"" if result_limit is None else _read_result(e, result_limit)
                 e.close()
-                return OutboundResponse(status)
+                return OutboundResponse(status, result)
         except Exception as e:
             error = e
             raise
         finally:
             duration_ms = round((time.monotonic() - started) * 1000)
             self._record(method, url, body or b"", status, error, duration_ms,
-                         integration_key, action_id, incident_id)
+                         integration_key, action_id, incident_id, investigation_id)
 
-    def _record(self, method, url, body, status, error, duration_ms, integration_key, action_id, incident_id) -> None:
+    def _record(
+        self, method, url, body, status, error, duration_ms,
+        integration_key, action_id, incident_id, investigation_id,
+    ) -> None:
         """A failed audit write must not hide the result of a call that already ran."""
         ok = error is None and status is not None and 200 <= status < 300
         try:
@@ -119,6 +138,7 @@ class OutboundClient:
                 integration_key=integration_key,
                 action_id=action_id,
                 incident_id=incident_id,
+                investigation_id=investigation_id,
                 payload={
                     "type": "integration_call",
                     "audit": True,

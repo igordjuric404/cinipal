@@ -24,9 +24,12 @@ COLUMNS: tuple[str, ...] = (
     "actor_type", "actor_id", "actor_surface",
     "action_id", "tool", "integration_key", "permission",
     "source_kind", "source_id", "team_id", "task_id", "credential_used", "outcome",
-    "incident_id", "payload",
+    "incident_id", "payload", "investigation_id",
 )
+# Postgres generates these from action_id and event_id (M01-05).
+GENERATED_COLUMNS: tuple[str, ...] = ("proposal_id", "dedupe_key")
 _COLUMN_SQL = ", ".join(COLUMNS)
+_SELECT_SQL = ", ".join(COLUMNS + GENERATED_COLUMNS)
 _INSERT_SQL = (
     f"INSERT INTO audit_events ({_COLUMN_SQL}) VALUES ({', '.join(['%s'] * len(COLUMNS))}) "
     "ON CONFLICT (event_id, time) DO NOTHING"
@@ -52,7 +55,10 @@ def _norm_audit(row: dict) -> dict:
     out = {c: copy.deepcopy(row[c]) for c in COLUMNS}
     out["event_id"] = str_uuid(row["event_id"])
     out["org_id"] = str_uuid(row["org_id"])
+    out["investigation_id"] = str_uuid(row["investigation_id"])
     out["time"] = to_iso(row["time"], timespec="milliseconds")
+    out["proposal_id"] = row["proposal_id"]
+    out["dedupe_key"] = str_uuid(row["dedupe_key"])
     return out
 
 
@@ -63,7 +69,7 @@ _REDACT_TEXT_COLS = (
 
 def _prepare_row(row: dict) -> dict:
     """Redact and allow-list a row's payload and text columns fail-closed before any write."""
-    prepared = dict(row)
+    prepared = {"investigation_id": None, **row}
     for col in _REDACT_TEXT_COLS:
         val = prepared.get(col)
         if isinstance(val, str):
@@ -93,7 +99,8 @@ def insert_in_memory(db, rows: Iterable[dict]) -> None:
     """Call with db.lock held."""
     prepared = [_prepare_row(r) for r in rows]
     for row in prepared:
-        db.audit_events.setdefault(row["event_id"], copy.deepcopy(row))
+        generated = {"proposal_id": row["action_id"], "dedupe_key": row["event_id"]}
+        db.audit_events.setdefault(row["event_id"], {**copy.deepcopy(row), **generated})
 
 
 def insert_audit_events(store, rows: Iterable[dict]) -> None:
@@ -149,7 +156,7 @@ def list_audit_events(
     where = " AND ".join(["org_id = %s", *(f"{k} = %s" for k in wanted)])
     with store.connection() as conn:
         rows = conn.execute(
-            f"SELECT {_COLUMN_SQL} FROM audit_events WHERE {where} ORDER BY time, event_id",
+            f"SELECT {_SELECT_SQL} FROM audit_events WHERE {where} ORDER BY time, event_id",
             [org_id, *wanted.values()],
         ).fetchall()
     return [_norm_audit(r) for r in rows]

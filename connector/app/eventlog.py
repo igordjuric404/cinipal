@@ -1,6 +1,6 @@
 """Event log backed by the Postgres events table (or in-memory store in unit tests).
 
-Each event also writes one append-only audit row (audit.py)."""
+Each event also writes one append-only audit row (audit.py) with the same id."""
 
 from . import audit
 from .store import DEFAULT_ORG_ID, MemoryStore
@@ -21,7 +21,9 @@ class EventLog:
         data: dict | None = None,
         *,
         investigation_id: str | None = None,
+        history_row: dict | None = None,
     ) -> dict:
+        """`history_row` (store/action_history.py) is stored in the same transaction."""
         audit_event = audit.build_event(
             self.store, self.org_id, incident_id, type_, data, investigation_id=investigation_id
         )
@@ -33,9 +35,12 @@ class EventLog:
             data=data,
             investigation_id=investigation_id,
             ts=audit_event.time,
+            event_id=audit_event.event_id,
             audit_row=audit_event.to_row(),
+            history_row=history_row,
         )
         ev = {
+            "id": row["id"],
             "ts": row["ts"],
             "incident_id": row["incident_id"],
             "type": row["type"],
@@ -52,6 +57,7 @@ class EventLog:
         )
         return [
             {
+                "id": r["id"],
                 "ts": r["ts"],
                 "incident_id": r["incident_id"],
                 "type": r["type"],

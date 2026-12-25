@@ -35,6 +35,7 @@ class MemoryDatabase:
         self.usage_counters: dict[tuple[str, str, str, str, str, object], dict] = {}
         self.cap_notifications: dict[tuple[str, str, str, str, str, object, int], dict] = {}
         self.audit_events: dict[str, dict] = {}
+        self.action_history: list[dict] = []
         self.audit_imports: dict[tuple[str, str], object] = {}
         self.legacy_state_imports: dict[tuple[str, str], dict] = {}
         self._event_seq = 0

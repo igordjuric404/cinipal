@@ -25,6 +25,7 @@ from .eventlog import EventLog
 from .outbound import OutboundClient
 from .runbook import Runbooks
 from .store import DEFAULT_ORG_ID, InvalidSessionTransitionError
+from .store import action_history as store_action_history
 from .store import events as store_events
 from .store import investigations as store_investigations
 from .store import ledger as store_ledger
@@ -35,6 +36,7 @@ from .store import sessions as store_sessions
 PREFIX = os.environ.get("INCIDENT_CHANNEL_PREFIX", "inc-")
 ORDERS_SYNC_URL = os.environ.get("ORDERS_SYNC_URL", "http://orders-sync:8080")
 ALERT_WAIT_SECONDS = 20
+MAX_RESULT_BYTES = 64 * 1024  # of a fix response, kept in action_history
 STATUS_MIN_GAP = 2.0  # seconds between two status updates
 SKIP_SUBTYPES = {"channel_join", "channel_topic", "channel_purpose", "channel_name"}
 
@@ -864,19 +866,21 @@ class Flow:
         decision = f"*{word} by <@{user_id}>*" + ("" if approve else ". No fix will run.")
         self.update_quiet(cid, ts, M.fix_proposal_message(fix, proposal_id, decision))
         if not approve:
-            self.events.add(cid, "fix_denied", {"user_id": user_id, "proposal_id": proposal_id})
+            self.events.add(cid, "fix_denied", {"user_id": user_id, "proposal_id": proposal_id},
+                            investigation_id=p.get("investigation_id"))
             return
         self.events.add(cid, "fix_approved", {
             "user_id": user_id, "user_name": user.get("real_name") or user.get("name", ""),
             "proposal_id": proposal_id, "click_source": source,
-        })
+        }, investigation_id=p.get("investigation_id"))
         self.execute(cid, p, proposal_id, user_id)
 
     def ended_click(self, p: dict, proposal_id: str, user_id: str, approve: bool, source: str, text: str) -> None:
         """A click on a proposal of an ended judge incident: no fix runs; the buttons go away."""
         cid = p["channel"]
         self.events.add(cid, "fix_click_after_end", {"user_id": user_id, "proposal_id": proposal_id,
-                                                     "approve": approve, "click_source": source})
+                                                     "approve": approve, "click_source": source},
+                        investigation_id=p.get("investigation_id"))
         self.update_quiet(cid, p["ts"], M.fix_proposal_message(p["fix"], proposal_id, f"*{text}*"))
         try:
             self.reply(cid, p["ts"], M.ended_click_message(text))
@@ -889,8 +893,20 @@ class Flow:
         """Run the approved fix: the path and the parameter come from the fixed table
         (messages.FIX_ACTIONS), never from free text of the agent."""
         fix, plan = p["fix"], p["plan"]
+        inv_id = p.get("investigation_id") or self.investigations.get((cid, ""))
+
+        def history_row(result: dict) -> dict:
+            return store_action_history.new_row(
+                self.org_id,
+                proposal_id=proposal_id,
+                investigation_id=inv_id,
+                content={"action": plan["action"], "target": plan["service"], "params": plan["params"]},
+                reason=str(fix.get("reason") or ""),
+                result=result,
+            )
+
         try:
-            status = self.outbound.request(
+            response = self.outbound.request(
                 "POST",
                 f"{ORDERS_SYNC_URL}/admin/fix/{plan['path']}",
                 body=json.dumps(plan["params"]).encode(),
@@ -898,16 +914,25 @@ class Flow:
                 integration_key=plan["service"],
                 action_id=proposal_id,
                 incident_id=cid,
-            ).status
+                investigation_id=inv_id,
+                result_limit=MAX_RESULT_BYTES,
+            )
         except Exception as e:
+            try:
+                store_action_history.insert(self.store, history_row({"http_status": None, "error": str(e)}))
+            except Exception as err:
+                print(f"action history row not written: {M.redact(err)}", flush=True)
             self.fail(cid, "The fix call did not reach orders-sync.", str(e))
             return
+        status = response.status
         executed_at = now_iso()
         param_names = sorted(plan["params"].keys()) if isinstance(plan.get("params"), dict) else []
         self.events.add(cid, "fix_executed", {
             "action": plan["action"], "target": plan["service"], "param_names": param_names,
             "http_status": status, "proposal_id": proposal_id,
-        })
+        }, investigation_id=inv_id, history_row=history_row({
+            "http_status": status, "body": response.body.decode("utf-8", errors="replace"),
+        }))
         self.update_quiet(cid, p["ts"], M.fix_proposal_message(fix, proposal_id, f"*Approved by <@{user_id}>*. Fix ran."))
         try:
             status_ts = self.post(cid, M.fix_result_message(fix, status, user_id))
@@ -921,7 +946,6 @@ class Flow:
             p["state"] = "executed"
         store_proposals.update_proposal_state(self.store, self.org_id, proposal_id, "executed")
 
-        inv_id = p.get("investigation_id") or self.investigations.get((cid, ""))
         if inv_id:
             self._transition_session(inv_id, "follow_up_running")
 
@@ -947,13 +971,14 @@ class Flow:
         body = res.get("result") or {}
         try:
             rec_ts = self.post(cid, M.recovery_message(body))
-            self.events.add(cid, "recovery_posted", {"message_ts": rec_ts, "result": body})
+            self.events.add(cid, "recovery_posted", {"message_ts": rec_ts, "result": body}, investigation_id=inv_id)
             self.update_quiet(cid, status_ts, M.fix_result_message(fix, status, user_id))
         except Exception as e:
             self.fail(cid, "I could not post the recovery message.", str(e))
         # Spec 4.3.1: agent_finished once, after the verify turn ended
         # (after recovery_posted, to keep the happy-path order).
-        self.events.add(cid, "agent_finished", {"session_id": res.get("session_id", session_id), "ok": True})
+        self.events.add(cid, "agent_finished", {"session_id": res.get("session_id", session_id), "ok": True},
+                        investigation_id=inv_id)
         # Feature B: after "Recovered", the runbook turn drafts a runbook for a person to approve.
         if body.get("recovered"):
             self.runbooks.draft(cid, fix, user_id)

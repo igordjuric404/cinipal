@@ -235,7 +235,7 @@ def persist_and_verify_events(
                         "data": copy.deepcopy(row["data"]),
                         "legacy_key": lkey,
                     })
-                staged_audit.append(row["audit_row"])
+                staged_audit.append({**row["audit_row"], "investigation_id": inv_id})
 
             final_keys = existing_keys | seen_staged_keys
             verified_events = sum(1 for k in expected_keys if k in final_keys)
@@ -289,7 +289,7 @@ def persist_and_verify_events(
             )
             if cur.rowcount:
                 inserted += cur.rowcount
-            audit_rows.append(row["audit_row"])
+            audit_rows.append({**row["audit_row"], "investigation_id": inv_id})
 
         if audit_rows:
             store_audit.insert_in_transaction(conn, audit_rows)
