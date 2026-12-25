@@ -5,7 +5,7 @@ epic: M08
 priority: P1
 status: todo
 size: S
-depends_on: [M08-09]
+depends_on: [M03-08, M08-09]
 reqs: [REQ-ENG-013, REQ-WF-013, REQ-VIS-163]
 ---
 
@@ -34,6 +34,7 @@ Let the org run Cinipal in shadow mode. For every alert, the decision Cinipal wo
 - [ ] The adapter write methods are refused in shadow mode even if called (guard test).
 - [ ] Shadow decisions show the reason, evidence and time-to-decision the same way live decisions do.
 - [ ] Switching from shadow to live is an admin action, needs write access and an enabled policy (M08-01), and is audited.
+- [ ] Keep live disabled until one end-to-end test against the PagerDuty mock proves both paths: a human approves through M03 and one write is dispatched; a page without approval reaches the on-call person via the existing paging timeout, with no Cinipal write. Verify the same fallback if approval arrives after timeout.
 
 ## Tests
 

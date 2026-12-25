@@ -9,6 +9,9 @@ import pytest
 from conftest import ROOT
 
 HOOK = ROOT / ".claude" / "hooks" / "no_codex_benchmark.py"
+if not HOOK.exists():
+    pytest.skip("Local Codex guard hook is not installed", allow_module_level=True)
+
 SPEC = importlib.util.spec_from_file_location("hook", HOOK)
 hook = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(hook)

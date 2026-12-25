@@ -5,7 +5,7 @@ epic: M08
 priority: P1
 status: todo
 size: M
-depends_on: [M01-01, M02-03, M03-03, M08-01]
+depends_on: [M01-04, M02-03, M03-03, M08-01, M09-15]
 reqs: [REQ-WF-007, REQ-WF-012, REQ-WF-020, REQ-WF-021, REQ-ENG-012, REQ-VIS-160]
 ---
 
@@ -23,7 +23,7 @@ Connect the paging tool. Pages route to Cinipal first, and a person is paged onl
 ## Scope
 
 - Add `connector/app/paging/` with one interface, `PagingAdapter`: `test_connection()`, `on_call()` (current primary), `page_state(page_id)`, `escalate(page_id, reason)`, `resolve(page_id, reason)`, and `capabilities` (read-only or read-write). Put the adapter behind the M03 policy check.
-- First adapter: PagerDuty. Opsgenie and incident.io use the same interface and are added after PagerDuty (see QUESTION in EPIC.md).
+- First adapter: PagerDuty, tested against M09-15. Opsgenie and incident.io use the same interface and follow PagerDuty. Live routing and writes stay disabled until M08-10 passes.
 - Add a `paging_connections` table (`org_id`, `provider`, `write_enabled` (from M08-01), `token_ref` (secret store from M02), `status`, `last_test_at`).
 - Setup flow: `test_connection()` runs first. The new primary on-call setup then creates one Investigate-level filter (M08-02) and nothing at Handle pages.
 - Routing rule: a page with a Cinipal decision is held until the decision or the timeout. The paging tool's escalation timeout stays as the fallback (ENG-012). Cinipal never changes a page state a person set. `page_state` is read before any write, and a page that is acknowledged, resolved or reassigned by a person is left unchanged (WF-012).
@@ -42,7 +42,7 @@ Connect the paging tool. Pages route to Cinipal first, and a person is paged onl
 
 ## Tests
 
-- Unit tests in `tests/` with a fake PagerDuty HTTP client (no network):
+- Unit tests in `tests/` with a fake PagerDuty HTTP client (no network); adapter contract tests against the M09-15 mock:
   - Adapter: `on_call` parsing, `page_state` mapping, write refused when read-only.
   - Human-handled page is left unchanged (state check before write).
   - Digest: 24-hour window, 09:00 Pacific scheduling (fixed clock), 10-channel cap.

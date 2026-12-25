@@ -28,18 +28,18 @@ header, keeps every secret in `.env`, and seeds the knowledge base from the repo
 | id | title | priority | size | depends_on | req count | build order |
 |---|---|---|---|---|---|---|
 | M09-01 | Connection registry, secrets and environment scoping | P0 | M | M01-01, M02-02, M02-03 | 4 | 1 |
-| M09-02 | Grafana, Loki and Mimir connection | P1 | M | M09-01 | 3 | 2 |
+| M09-02 | Grafana, Loki and Mimir connection | P1 | M | M09-01, M09-15 | 3 | 2 |
 | M09-03 | Knowledge source sync engine | P1 | M | M09-01 | 7 | 3 |
-| M09-04 | GitHub read-only connector and directory import | P1 | M | M09-01, M09-03, M03-01 | 11 | 4 |
-| M09-05 | Datadog connection | P1 | S | M09-01 | 3 | 5 |
-| M09-06 | Sentry read-only connection | P1 | S | M09-01 | 2 | 6 |
-| M09-07 | Elasticsearch and OpenSearch index allowlist | P1 | S | M09-01 | 1 | 7 |
+| M09-04 | GitHub read-only connector and directory import | P1 | M | M09-01, M09-03, M03-01, M09-15 | 11 | 4 |
+| M09-05 | Datadog connection | P1 | S | M09-01, M09-15 | 3 | 5 |
+| M09-06 | Sentry read-only connection | P1 | S | M09-01, M09-15 | 2 | 6 |
+| M09-07 | Elasticsearch and OpenSearch index allowlist | P1 | S | M09-01, M09-15 | 1 | 7 |
 | M09-08 | Generic MCP client and write classification | P1 | M | M02-12, M03-01, M02-14 | 2 | 8 |
-| M09-09 | Kubernetes connection, RBAC and namespaces | P1 | M | M09-01, M02-03, M02-05 | 7 | 9 |
+| M09-09 | Kubernetes connection, RBAC and namespaces | P1 | M | M09-01, M02-03, M02-05, M09-15 | 7 | 9 |
 | M09-10 | Kubernetes read-only verb allowlist | P1 | S | M09-09 | 3 | 10 |
-| M09-11 | AWS read connection (cross-account role) | P1 | M | M09-01 | 4 | 11 |
+| M09-11 | AWS read connection (cross-account role) | P1 | M | M09-01, M09-15 | 4 | 11 |
 | M09-12 | CloudWatch queries with region and log group limits | P1 | S | M09-11 | 2 | 12 |
-| M09-13 | AWS write and destructive gates | P1 | M | M09-11, M03-02, M03-03, M03-04 | 4 | 13 |
+| M09-13 | AWS write and destructive gates | P1 | M | M09-11, M03-08 | 4 | 13 |
 | M09-14 | Connector egress and sizing rules (dropped) | P1 | S | M09-01 | 0 | 14 |
 
 Total: 53 requirements (1 P0, 52 P1), each in exactly one child ticket.

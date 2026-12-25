@@ -5,7 +5,7 @@ epic: M05
 priority: P0
 status: todo
 size: M
-depends_on: [M01-01, M02-02]
+depends_on: [M01-02, M04-06, M02-03, M02-05, M17-07]
 reqs: [REQ-INT-120, REQ-INT-121, REQ-API-067, REQ-API-068]
 ---
 
@@ -24,7 +24,7 @@ Add a generic alert webhook per connection that checks an ingest token (bearer h
 
 - Table `alert_connections(id, org_id, name, kind (generic | sentry | grafana | cloudwatch | poller), template jsonb, token_hash, token_ref, created_at, disabled_at)`. `token_ref` points to the M02 encrypted credential store; `token_hash` (sha256 with a per-row salt) is what the webhook checks.
 - Table `alerts(id uuid, org_id, connection_id, source_id, fingerprint, action (fire | warn | resolve), alert_time timestamptz, labels jsonb, annotations jsonb, raw jsonb (redacted), created_at)`, unique on `(org_id, connection_id, fingerprint, action, alert_time)`. This replaces the `fingerprint` match on `incidents.json` for the new path.
-- Route `POST /hooks/alerts/{connection_id}` in a new FastAPI module `control/ingest/alerts.py`, mounted in the control plane (M04 later). Until M04 ships, a small FastAPI service in `control/` runs as a compose service on `127.0.0.1` only.
+- Route `POST /hooks/alerts/{connection_id}` in `control/ingest/alerts.py`, mounted in the control plane. Associate the normalized alert with its M01 investigation ID before submitting a job. The Grafana demo uses M02 connections, M04 Slack identity and M17 egress controls.
 - Auth: `Authorization: Bearer <token>` or `?token=<token>`; compare with `hmac.compare_digest` against `token_hash`; 401 on mismatch, no body detail.
 - Template: a JSON object per connection mapping `id`, `time`, `action` to JSON paths in the payload, plus an `action_map` (for example `firing -> fire`, `resolved -> resolve`, and a severity rule for `warn`). The Grafana payload gets a built-in template so the existing demo keeps working.
 - Rendering rejects output without `id`, `time` (ISO 8601 parse) or `action` in the allowed set, with HTTP 422 and the missing field names (REQ-API-068).

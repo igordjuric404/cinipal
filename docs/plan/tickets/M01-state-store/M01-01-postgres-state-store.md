@@ -29,7 +29,7 @@ Create the Postgres state store that holds sessions, proposals, events and a dur
 - Migrations as plain SQL files in `db/migrations/NNNN_name.sql`, applied at connector start by a small runner in `connector/app/store/migrate.py`. Applied versions recorded in `schema_migrations`.
 - Tables (all with `org_id uuid NOT NULL`, indexed on `(org_id, ...)`):
   - `orgs(id, name, created_at)`; a single seed org `default` for the self-hosted install.
-  - `investigations(id, org_id, slack_channel_id, alert_name, status, created_at, updated_at)`.
+  - `investigations(id, org_id, owner_id, status, created_at, updated_at, closed_at)`. M01 assigns an ID to every investigation independently of any Slack channel. Map Slack threads by `(org_id, slack_channel_id, thread_ts)` and alerts by their org-scoped alert record ID to that investigation. A channel alone is not an identity.
   - `sessions(id, org_id, investigation_id, agent_session_id, status session_status, updated_at)` where `session_status` is the enum `running | idle | follow_up_running | failed | cancelled`.
   - `proposals(id text primary key, org_id, investigation_id, slack_channel_id, slack_ts, action, target, params jsonb, reason, state, created_at, decided_by, decided_at)`. `id` keeps the `prop-` format.
   - `events(id uuid primary key, org_id, investigation_id, ts, type, data jsonb)`. The `id` is added here (see M01-05).
@@ -39,7 +39,7 @@ Create the Postgres state store that holds sessions, proposals, events and a dur
 - Session status transitions enforced in `connector/app/store/sessions.py` (for example `failed` and `cancelled` are terminal for a follow-up; `running -> idle | failed | cancelled`).
 - Replace the file reads in `restore()`: sessions, proposals and mentions come from Postgres. Proposals load as `pending` (or `ended`) so an Approve button works after a restart.
 - `EventLog.add()` and `EventLog.get()` keep their signatures and write to `events`. `GET :8070/events` returns the same JSON fields as today.
-- One-time import of an existing `events.jsonl` (idempotent: skip rows whose `(ts, incident_id, type)` already exist).
+- Legacy state import is a separate cut-over in M01-06, after redaction is available.
 
 ## Acceptance criteria
 
@@ -49,8 +49,8 @@ Create the Postgres state store that holds sessions, proposals, events and a dur
 - [ ] A pending proposal written before a connector restart is still `pending` after it, and its Approve click reaches the executor (`scripts/state_check.py`).
 - [ ] A ledger row of each kind (`message`, `evidence`, `analysis`, `sandbox`) can be written by one store client and read by a second, separate client with the same `org_id` (unit test with two clients on one database).
 - [ ] Evidence rows are readable by `investigation_id` and by source across investigations within one org; rows of another org are not returned.
+- [ ] Two simultaneous threads in one Slack channel map to distinct investigations; their owners, evidence, cancellation and resume do not cross threads.
 - [ ] `GET :8070/events?channel=<id>` returns the same fields as before (`ts`, `incident_id`, `type`, `data`), checked by the locked e2e suite.
-- [ ] The events import runs once; a second start adds no rows.
 
 ## Tests
 

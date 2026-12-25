@@ -65,13 +65,14 @@ investigation.
 | M02 Tool layer and connector framework | XL | M01 |
 | M03 Policy engine and approval lifecycle | L | M01, M02 |
 | M04 Web app shell, sign-in, roles | XL | M01 |
-| M05 Alert ingestion and triggers | M | M01, M02 |
+| M05 Alert ingestion and triggers | M | M01 queue, M02 connections, M04 identity, M17 egress |
 | M06 Audit log and redaction before storage | L | M01 |
 | M17 early slice: TLS, egress allow list and sandbox basics for Cinipal's own services | M | M02 |
 
 Exit criteria:
 - [ ] `make incident` → alert → investigation → Approve → fix → verify runs through the new path.
 - [ ] A connector restart keeps pending approvals; old buttons still work or say why not.
+- [ ] The demo proves M03 is the only write decision gate: restart, duplicate approval, revoked permission and unknown outcome are covered before enabling any real write.
 - [ ] Every agent read is recorded as evidence and can be reopened from the run view.
 - [ ] No credential reaches the agent container.
 - [ ] `make test`, `make lint` and the locked e2e suite pass unchanged.
@@ -95,6 +96,7 @@ knowledge loop, the API and MCP server, metering and an eval harness.
 Exit criteria:
 - [ ] A team connects Grafana, Kubernetes, GitHub and PagerDuty from the web app and sees health for each.
 - [ ] A week in shadow mode gives a decision log with "would close / would escalate" and feedback.
+- [ ] Live paging stays disabled until human approval and the existing paging timeout fallback are proven together.
 - [ ] Investigations show hypotheses, a causal chain, a timeline and citations that reopen their queries.
 - [ ] Coding agents can start and read investigations over MCP.
 - [ ] The eval harness scores every fault kind and reports accuracy, time and cost per run.
@@ -116,20 +118,13 @@ controls, polish. M19 Enterprise identity and M20 Enterprise deployment and comm
 
 ### Order and parallel tracks
 
-```
-M01 ─┬─ M02 ─┬─ M03 ─┬─ M08 ── M15
-     │       │       ├─ M09 ── M14 ── M16
-     │       │       └─ M10
-     │       ├─ M05
-     │       ├─ M07 ─┬─ M11
-     │       │       └─ M13
-     │       └─ M17
-     ├─ M04 ── M12
-     └─ M06
-```
+1. Build the M01 schema and M06 redaction before importing legacy state (M01-06). M13-08 → M13-07 can run in parallel.
+2. Build the M01 queue and crash recovery. Schema-only work does not have to wait for the legacy import.
+3. Bring together M04 identity, M02 connections and M17 deny-by-default egress for the M05 Grafana alert path.
+4. Prove the M03 policy gate and recovery path on the demo before enabling real writes.
+5. Build M09-15 mocks before vendor adapters, including PagerDuty. Run M07 investigations, M12 metering and M13 evals alongside M09–M11 expansion as their ticket prerequisites land. M08 runs in shadow before any live paging.
 
-With two engineers: track A runs M01 → M02 → M03 → M09 → M08, track B runs M04 → M06 → M05 → M07 → M11.
-M10, M12 and M13 fill in when their dependencies are done.
+Redact before import or persistence. The verifier reads the stored redacted result, not just its hash. Purge raw evidence copies from Postgres and agent volumes 24 hours after close; citation summaries are separate from both the raw evidence and the 30-day audit and Action History records (D11).
 
 ## 4. Working rules
 

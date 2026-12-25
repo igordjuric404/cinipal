@@ -23,12 +23,12 @@ Today the only write path is the six fixed `FIX_ACTIONS` in `connector/app/messa
 |---|---|---|---|---|---|---|
 | M03-01 | Tool registry and read/write classification | P0 | M | [M02-01] | 5 | 1 |
 | M03-02 | Policy table and effective permission | P0 | M | M03-01 | 11 | 2 |
-| M03-03 | Enforce permissions in code before request, approval and run | P0 | M | M03-01, M03-02 | 12 | 3 |
+| M03-03 | Enforce permissions in code before request, approval and run | P0 | M | M03-01, M03-02, M02-03, M04-02, M04-06 | 12 | 3 |
 | M03-04 | Connection write access and write credential isolation | P0 | M | [M02-02, M02-03, M03-02] | 5 | 4 |
 | M03-05 | Durable approval request record | P0 | M | [M01-01, M03-01] | 4 | 5 |
 | M03-06 | Approval surfaces: Slack card, web app, Teams hook | P0 | M | [M03-05, M04-01] | 4 | 6 |
 | M03-07 | Approval expiry and action states | P0 | M | M03-05 | 9 | 7 |
-| M03-08 | Execution outcomes and retry rules | P0 | M | M03-03, M03-04, M03-07 | 6 | 8 |
+| M03-08 | Execution outcomes and retry rules | P0 | M | M01-02, M02-06, M03-03, M03-04, M03-06, M03-07, M04-07, M05-01 | 6 | 8 |
 | M03-09 | Action history records | P0 | M | [M01-01, M03-08, M06-01] | 6 | 9 |
 | M03-10 | Admin permission controls | P0 | M | [M03-01, M03-02, M03-03, M04-01] | 5 | 10 |
 | M03-11 | Approver rules | P1 | M | [M03-03, M04-02, M04-06] | 9 | 11 |

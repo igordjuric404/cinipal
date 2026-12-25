@@ -5,7 +5,7 @@ epic: M07
 priority: P1
 status: todo
 size: M
-depends_on: [M07-01, M07-02]
+depends_on: [M04-09, M06-02, M07-01, M07-02]
 reqs: [REQ-ENG-059, REQ-ENG-060, REQ-ENG-061]
 ---
 
@@ -24,7 +24,7 @@ the channel.
 
 ## Scope
 - Code check in the connector (new `connector/app/verify.py`): for each evidence item, confirm that the excerpt is a
-  substring of one line returned by the helper call recorded in the evidence ledger (M02 result hash). A missing
+  substring of one line of the original redacted result retained in the evidence ledger. Keep the hash for integrity, not as a substitute for the result. A missing
   excerpt marks the evidence `unverified`.
 - Verifier turn `verify-findings` (new prompt `agent/prompt-verify-findings.md`, schema `agent/schema-verify-findings.json`):
   re-runs each root-cause query with the same time range and returns `reproduced: true|false` with the new result hash.
@@ -33,9 +33,11 @@ the channel.
   "no verified root cause" with the ruled-out list and confidence `low` (flagged by M07-06).
 - Re-run uses the read-only tool server only (no writes, M02 policy).
 - Existing `verify` turn after a fix is unchanged; the new turn is separate.
+- Apply M06 redaction before import or persistence. M04-09 purges raw evidence copies from Postgres and agent volumes 24 hours after close (D11). Keep redacted citation summaries and metadata separate from audit and Action History records, which expire after 30 days.
 
 ## Acceptance criteria
 - [ ] An excerpt that is not a substring of a stored helper line marks its evidence `unverified` (unit test with a fake ledger).
+- [ ] A matching excerpt verifies against the stored redacted result; a hash-only record or a missing result cannot verify the excerpt.
 - [ ] The verifier re-run returns `reproduced` per root-cause query; a non-reproduced root cause is not posted as a finding.
 - [ ] A discarded conclusion is stored (status and reason) and never posted to Slack as a finding.
 - [ ] The verifier cannot run a write tool (a test asserts the tool list is read-only).
@@ -59,4 +61,4 @@ the channel.
 ## Notes
 - The name `verify` is already used for the post-fix turn. The new turn must have another name (`verify-findings`) so the locked replay and the `verify` path stay as they are.
 - Question: When verification discards the only candidate, should the bot still post the root cause as "unverified" for a person to judge, or post only "no verified root cause"? The spec says discard; this ticket follows the spec and asks the owner to confirm. **Default (applies unless the owner objects):** "no verified root cause", as the spec says.
-- Dependency on M02: the evidence ledger (query, range, result hash) is required for the substring check. Without it, the check reads the helper output from the turn log and is weaker.
+- Dependency on M02: the evidence ledger (query, range, redacted result and hash) is required. Do not fall back to raw turn logs.

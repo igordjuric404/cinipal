@@ -5,7 +5,7 @@ epic: M03
 priority: P0
 status: todo
 size: M
-depends_on: [M03-03, M03-04, M03-07]
+depends_on: [M01-02, M02-06, M03-03, M03-04, M03-06, M03-07, M04-07, M05-01]
 reqs: [REQ-GOV-062, REQ-GOV-064, REQ-GOV-263, REQ-GOV-063, REQ-DEP-204, REQ-ENG-124]
 ---
 
@@ -23,10 +23,11 @@ After an approved action runs, record exactly one outcome (applied, no_op, not_a
 ## Scope
 
 - Outcome enum `applied`, `no_op`, `not_applied`, `partially_applied`, `unknown` on `approval_requests.outcome` and in `fix_executed` event data (`outcome`, `http_status`, `response_hash`).
+- After the M03 policy allows execution using M02-06's current connection and credential inputs, the M03 executor uses M01-02's lease and dispatch record to atomically claim the action ID before sending. Reject stale workers and duplicate claims, including repeated approval clicks. If the worker dies with a dispatch recorded but no durable outcome, record `unknown` and require human reconciliation against the target; never replay the write, even if the worker could have died before sending.
 - Mapping: 2xx from orders-sync with the expected change visible on verify = `applied`; 2xx and the change already in place = `no_op`; a 4xx/5xx that the target reports as not changed = `not_applied`; a partial response = `partially_applied`; timeout, connection reset after the request was sent, or unparsable response = `unknown`. The mapping function is pure and tested.
 - Failure recording: a failed call writes `fix_executed` (or `action_failed`) with the outcome; "No fix was run" text is used only when outcome is `not_applied` and the call never left the connector.
 - After `partially_applied` or `unknown`: post a card asking a person to check the target. No automatic retry, and the buttons for that request are replaced by "Check the target, then file a new request" (GOV-064).
-- Retry (GOV-063): a new request for the same action can be filed and approved only when the previous outcome is `not_applied`. Enforced in `policy.check` for stage `request`.
+- Retry (GOV-063): a new request to repeat the action is allowed only when the previous outcome is `not_applied`, enforced in `policy.check` for stage `request`. After `unknown` or `partially_applied`, reconcile against the target before considering a newly evaluated proposal; never resend the original dispatch.
 - Remediation order (DEP-204): the agent's fix list gets a rollback-first rule for deploy-type actions; the schema field `fix.rollback_first` is documented here. Staging target is out of scope (see Notes).
 - Recovery confirmation (ENG-124): the verify turn must also query the stopped-alert signal (the Grafana alert state) before the incident is closed. The `recovered` flag in `recovery_message` requires both checks.
 
@@ -39,6 +40,7 @@ After an approved action runs, record exactly one outcome (applied, no_op, not_a
 - [ ] A retry is accepted only when the previous outcome is `not_applied` (GOV-063); a test refuses retry after `unknown`.
 - [ ] Rollback-first: a deploy-type action is proposed with rollback before fix when a rollback exists in the registry; a test covers the ordering. Staging is not required in this ticket (DEP-204).
 - [ ] An incident is not closed as recovered until both the verify turn's metric check and the alert-stopped check pass (ENG-124).
+- [ ] Before any real write ships, demonstrate on the local demo: a pending approval survives restart, duplicate clicks dispatch at most once, a permission revoked after approval prevents dispatch, and a crash after the target accepts the fix but before Postgres records success yields `unknown` on restart, with one target write and no replay. Reconciliation is required before proposing another change for that action.
 - [ ] The existing `fix_result_message` and `recovery_message` still render.
 
 ## Tests
@@ -63,4 +65,4 @@ After an approved action runs, record exactly one outcome (applied, no_op, not_a
 - Cross-epic: DEP-204 has a staging half that needs a staging target. That half belongs to M17 (deployment hardening) and is out of scope here; this ticket covers the rollback-first ordering only.
 - Cross-epic: ENG-124 touches the verify turn, which is investigation (M07). This ticket adds the alert-stopped check in code; the prompt change is coordinated with M07.
 - Risk: `execute` currently treats a non-2xx as failure and does not call `fail` after sending. Changing the error path changes the order of Slack messages. Check `e2e/` expectations before changing text.
-- Waits on decision D18 ([DECISIONS.md](../../DECISIONS.md)): Should `unknown` block the next investigation of the same incident, or only block retry of that action? Proposed: only that action.
+- D18 blocks retry of the uncertain action, not further read-only investigation.
