@@ -67,6 +67,9 @@ def create_org(store, name: str, org_id: str | None = None, *, timezone_name: st
                 "org_id": oid,
                 "name": name,
                 "timezone": timezone_name,
+                "block_manual_work": False,
+                "cap_notify_channel": None,
+                "cap_thresholds": [80, 100],
                 "created_at": now_utc(),
             }
             store.db.orgs[oid] = row
@@ -77,7 +80,7 @@ def create_org(store, name: str, org_id: str | None = None, *, timezone_name: st
             INSERT INTO orgs (id, org_id, name, timezone)
             VALUES (%s, %s, %s, %s)
             ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name
-            RETURNING id, org_id, name, timezone, created_at
+            RETURNING id, org_id, name, timezone, block_manual_work, cap_notify_channel, cap_thresholds, created_at
             """,
             (oid, oid, name, timezone_name),
         ).fetchone()
@@ -86,6 +89,9 @@ def create_org(store, name: str, org_id: str | None = None, *, timezone_name: st
         "org_id": str(row["org_id"]),
         "name": row["name"],
         "timezone": row.get("timezone") or "UTC",
+        "block_manual_work": bool(row.get("block_manual_work", False)),
+        "cap_notify_channel": row.get("cap_notify_channel"),
+        "cap_thresholds": list(row.get("cap_thresholds") or [80, 100]),
         "created_at": row["created_at"],
     }
 
@@ -97,7 +103,11 @@ def get_org(store, org_id: str) -> dict | None:
             return dict(row) if row else None
     with store.connection() as conn:
         row = conn.execute(
-            "SELECT id, org_id, name, timezone, created_at FROM orgs WHERE org_id = %s",
+            """
+            SELECT id, org_id, name, timezone, block_manual_work, cap_notify_channel, cap_thresholds, created_at
+            FROM orgs
+            WHERE org_id = %s
+            """,
             (org_id,),
         ).fetchone()
     if not row:
@@ -107,5 +117,8 @@ def get_org(store, org_id: str) -> dict | None:
         "org_id": str(row["org_id"]),
         "name": row["name"],
         "timezone": row.get("timezone") or "UTC",
+        "block_manual_work": bool(row.get("block_manual_work", False)),
+        "cap_notify_channel": row.get("cap_notify_channel"),
+        "cap_thresholds": list(row.get("cap_thresholds") or [80, 100]),
         "created_at": row["created_at"],
     }
