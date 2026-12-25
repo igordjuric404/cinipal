@@ -28,6 +28,7 @@ from .runbook import Runbooks
 from .store import DEFAULT_ORG_ID, InvalidSessionTransitionError
 from .store import action_history as store_action_history
 from .store import events as store_events
+from .store import hypotheses as store_hypotheses
 from .store import investigations as store_investigations
 from .store import ledger as store_ledger
 from .store import limits as store_limits
@@ -691,12 +692,10 @@ class Flow:
         self._transition_session(inv_id, "idle")
         body = result.get("result") or {}
         try:
-            store_ledger.append_ledger_entry(
-                self.store, self.org_id, inv_id, "analysis", {"turn": "investigate", "result": body}
+            recorded = store_hypotheses.record_investigate_result(
+                self.store, self.org_id, inv_id, body
             )
-            ev_row = store_ledger.add_evidence(
-                self.store, self.org_id, inv_id, source="investigate", result=body
-            )
+            ev_row = recorded["summary_evidence"]
             # Feature B: "Seen before" is counted by plain code from the KB notes of the cited runbook.
             seen = kb.seen_before((body.get("seen_before") or {}).get("source"))
             rc_ts = self.post(cid, M.root_cause_message(body, seen))
@@ -708,6 +707,7 @@ class Flow:
                     "seen_before": seen,
                     "fix_action": (body.get("fix") or {}).get("action"),
                     "evidence_refs": [ev_row["id"]] if ev_row and ev_row.get("id") else [],
+                    "hypothesis_ids": [h["id"] for h in recorded["hypotheses"]],
                 },
                 investigation_id=inv_id,
             )

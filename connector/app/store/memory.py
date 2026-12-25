@@ -37,8 +37,12 @@ class MemoryDatabase:
         self.audit_events: dict[str, dict] = {}
         self.action_history: list[dict] = []
         self.audit_imports: dict[tuple[str, str], object] = {}
+        self.hypotheses: dict[str, dict] = {}
+        self.hypothesis_evidence: dict[tuple[str, str, str], dict] = {}
+        self.hypothesis_status_history: list[dict] = []
         self._event_seq = 0
         self._ledger_seq = 0
+        self._hypothesis_history_seq = 0
 
     def next_event_seq(self) -> int:
         self._event_seq += 1
@@ -47,6 +51,10 @@ class MemoryDatabase:
     def next_ledger_id(self) -> int:
         self._ledger_seq += 1
         return self._ledger_seq
+
+    def next_hypothesis_history_id(self) -> int:
+        self._hypothesis_history_seq += 1
+        return self._hypothesis_history_seq
 
 
 class MemoryStore:
