@@ -48,6 +48,7 @@ def test_docker_command_passes_only_allowed_env_and_kb_read_only():
     assert set(env_names) == {
         "CLAUDE_CODE_OAUTH_TOKEN", "CURSOR_API_KEY", "AGENT_BACKEND", "AGENT_MODEL", "AGENT_MODE",
         "CINIPAL_TOOLS_URL", "CINIPAL_TOOLS_TOKEN",
+        "CALL_TIMEOUT_TOOL_S", "CALL_RETRIES_TOOL",
     }
     assert not any("SLACK" in name for name in env_names)
     assert "--read-only" in cmd

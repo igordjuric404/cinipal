@@ -9,7 +9,8 @@ from contextlib import nullcontext
 from .db import now_utc, str_uuid, to_iso
 
 KNOWLEDGE_KINDS = ("runbook", "doc", "skill", "guidance", "memory", "upload")
-KNOWLEDGE_STATUSES = ("active", "publishing")
+KNOWLEDGE_STATUSES = ("active", "publishing", "published")
+PUBLISHED_STATUSES = ("active", "published")
 SUMMARY_MAX_CHARS = 240
 SNIPPET_MAX_CHARS = 240
 SEARCH_LIMIT_MAX = 20
@@ -295,23 +296,36 @@ def put_document_version(
     }
 
 
-def get_document(store, org_id: str, path: str) -> dict | None:
+def get_document(store, org_id: str, path: str, *, published_only: bool = False) -> dict | None:
     rel = clean_path(path)
     if store.is_memory:
         with store.db.lock:
             row = store.db.knowledge_documents.get((org_id, rel))
-            return _norm_document(row) if row else None
+            if not row:
+                return None
+            if published_only and row["status"] not in PUBLISHED_STATUSES:
+                return None
+            return _norm_document(row)
+    clauses = ["org_id = %s", "path = %s"]
+    params: list = [org_id, rel]
+    if published_only:
+        clauses.append("status IN ('active', 'published')")
     with store.connection() as conn:
         row = conn.execute(
-            """
+            f"""
             SELECT id, org_id, kind, path, title, summary, content_type, size_bytes, sha256, etag,
                    source, status, version, created_at, updated_at
             FROM knowledge_documents
-            WHERE org_id = %s AND path = %s
+            WHERE {' AND '.join(clauses)}
             """,
-            (org_id, rel),
+            params,
         ).fetchone()
     return _norm_document(row) if row else None
+
+
+def get_published_document(store, org_id: str, path: str) -> dict | None:
+    """Return a knowledge document only when it has finished publishing."""
+    return get_document(store, org_id, path, published_only=True)
 
 
 def list_documents(
@@ -321,6 +335,7 @@ def list_documents(
     prefix: str | None = None,
     kind: str | None = None,
     status: str | None = None,
+    published_only: bool = False,
 ) -> list[dict]:
     if store.is_memory:
         with store.db.lock:
@@ -331,6 +346,7 @@ def list_documents(
                 and (prefix is None or path.startswith(prefix))
                 and (kind is None or row["kind"] == kind)
                 and (status is None or row["status"] == status)
+                and (not published_only or row["status"] in PUBLISHED_STATUSES)
             ]
             rows.sort(key=lambda row: row["path"])
             return rows
@@ -346,6 +362,8 @@ def list_documents(
     if status is not None:
         clauses.append("status = %s")
         params.append(status)
+    if published_only:
+        clauses.append("status IN ('active', 'published')")
     sql = (
         "SELECT id, org_id, kind, path, title, summary, content_type, size_bytes, sha256, etag, "
         "source, status, version, created_at, updated_at FROM knowledge_documents "
@@ -354,6 +372,17 @@ def list_documents(
     with store.connection() as conn:
         rows = conn.execute(sql, params).fetchall()
     return [_norm_document(row) for row in rows]
+
+
+def list_published_documents(
+    store,
+    org_id: str,
+    *,
+    prefix: str | None = None,
+    kind: str | None = None,
+) -> list[dict]:
+    """List only published/active knowledge documents (excludes rows still publishing)."""
+    return list_documents(store, org_id, prefix=prefix, kind=kind, published_only=True)
 
 
 def get_document_version(
@@ -394,9 +423,122 @@ def get_document_version(
     return _norm_version(row) if row else None
 
 
-def get_document_body(store, org_id: str, path: str, version: int | None = None) -> str | None:
+def get_document_body(
+    store,
+    org_id: str,
+    path: str,
+    version: int | None = None,
+    *,
+    published_only: bool = False,
+) -> str | None:
+    if published_only:
+        doc = get_document(store, org_id, path, published_only=True)
+        if not doc:
+            return None
+        row = get_document_version(
+            store, org_id, document_id=doc["id"], version=version if version is not None else doc["version"]
+        )
+        return row["body"] if row else None
     row = get_document_version(store, org_id, path=path, version=version)
     return row["body"] if row else None
+
+
+def get_published_document_body(store, org_id: str, path: str, version: int | None = None) -> str | None:
+    """Return the document body only when the document has finished publishing."""
+    return get_document_body(store, org_id, path, version=version, published_only=True)
+
+
+def reserve_publishing_document(
+    store,
+    org_id: str,
+    *,
+    path: str,
+    kind: str | None = None,
+    title: str | None = None,
+    source: str | None = None,
+) -> tuple[dict, bool]:
+    """Ensure a `knowledge_documents` row exists for a new document being published,
+    marking newly created rows `status='publishing'` so retrieval hides them until
+    the write completes. Existing published documents keep their current status/version."""
+    rel = clean_path(path)
+    kind = kind or infer_kind(rel)
+    _validate(kind, "publishing")
+    title = title if title is not None else rel.rsplit("/", 1)[-1]
+    content_type = content_type_for_path(rel)
+
+    if store.is_memory:
+        with store.db.lock:
+            existing = store.db.knowledge_documents.get((org_id, rel))
+            if existing is not None:
+                return _norm_document(existing), False
+            now = now_utc()
+            doc = {
+                "id": str(uuid.uuid4()),
+                "org_id": org_id,
+                "kind": kind,
+                "path": rel,
+                "title": title,
+                "summary": "",
+                "content_type": content_type,
+                "size_bytes": 0,
+                "sha256": None,
+                "etag": None,
+                "source": source,
+                "status": "publishing",
+                "version": 0,
+                "created_at": now,
+                "updated_at": now,
+            }
+            store.db.knowledge_documents[(org_id, rel)] = doc
+            return _norm_document(doc), True
+
+    with store.connection() as conn, conn.transaction():
+        inserted = conn.execute(
+            """
+            INSERT INTO knowledge_documents (
+                id, org_id, kind, path, title, summary, content_type, source, status, version
+            )
+            VALUES (%s, %s, %s, %s, %s, '', %s, %s, 'publishing', 0)
+            ON CONFLICT (org_id, path) DO NOTHING
+            RETURNING id, org_id, kind, path, title, summary, content_type, size_bytes, sha256, etag,
+                      source, status, version, created_at, updated_at
+            """,
+            (str(uuid.uuid4()), org_id, kind, rel, title, content_type, source),
+        ).fetchone()
+        if inserted is not None:
+            return _norm_document(inserted), True
+        existing = conn.execute(
+            """
+            SELECT id, org_id, kind, path, title, summary, content_type, size_bytes, sha256, etag,
+                   source, status, version, created_at, updated_at
+            FROM knowledge_documents
+            WHERE org_id = %s AND path = %s
+            """,
+            (org_id, rel),
+        ).fetchone()
+    return _norm_document(existing), False
+
+
+def delete_publishing_placeholder(store, org_id: str, path: str) -> bool:
+    """Remove an unpublished version-0 placeholder row if a publish fails before writing."""
+    rel = clean_path(path)
+    if store.is_memory:
+        with store.db.lock:
+            row = store.db.knowledge_documents.get((org_id, rel))
+            if row and row["status"] == "publishing" and int(row["version"] or 0) == 0:
+                del store.db.knowledge_documents[(org_id, rel)]
+                return True
+            return False
+    with store.connection() as conn:
+        row = conn.execute(
+            """
+            DELETE FROM knowledge_documents
+            WHERE org_id = %s AND path = %s AND status = 'publishing' AND version = 0
+            RETURNING id
+            """,
+            (org_id, rel),
+        ).fetchone()
+    return row is not None
 
 
 # ---------- alert links and relevance retrieval ----------
@@ -494,7 +636,7 @@ def linked_document_for_alert(store, org_id: str, alert_rule: str) -> dict | Non
                  if row["org_id"] == org_id and row["id"] == document_id),
                 None,
             )
-            if not doc or doc.get("status") != "active":
+            if not doc or doc.get("status") not in PUBLISHED_STATUSES:
                 return None
             versions = [
                 row for row in store.db.knowledge_versions
@@ -518,7 +660,7 @@ def linked_document_for_alert(store, org_id: str, alert_rule: str) -> dict | Non
             FROM knowledge_alert_links l
             JOIN knowledge_documents d ON d.id = l.document_id AND d.org_id = l.org_id
             JOIN knowledge_versions v ON v.document_id = d.id AND v.version = d.version
-            WHERE l.org_id = %s AND l.alert_rule = %s AND d.status = 'active'
+            WHERE l.org_id = %s AND l.alert_rule = %s AND d.status IN ('active', 'published')
             """,
             (org_id, rule),
         ).fetchone()
@@ -597,7 +739,7 @@ def search_documents(store, org_id: str, query: str, limit: int = 5) -> list[dic
         with store.db.lock:
             scored = []
             for row in store.db.knowledge_documents.values():
-                if row["org_id"] != org_id or row.get("status") != "active":
+                if row["org_id"] != org_id or row.get("status") not in PUBLISHED_STATUSES:
                     continue
                 score = _memory_search_score(row, terms)
                 if score:
@@ -627,7 +769,7 @@ def search_documents(store, org_id: str, query: str, limit: int = 5) -> list[dic
             )
             SELECT path, title, summary, ts_rank({vector}, q.query) AS rank
             FROM knowledge_documents, q
-            WHERE org_id = %s AND status = 'active' AND {vector} @@ q.query
+            WHERE org_id = %s AND status IN ('active', 'published') AND {vector} @@ q.query
             ORDER BY rank DESC, path ASC
             LIMIT %s
             """,

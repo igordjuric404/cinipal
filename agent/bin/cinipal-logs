@@ -23,6 +23,41 @@ done
 : "${CINIPAL_TOOLS_URL:=http://tools:8075}"
 [[ -n "${CINIPAL_TOOLS_TOKEN:-}" ]] || { echo "error: CINIPAL_TOOLS_TOKEN is not set" >&2; exit 1; }
 
+# tool_read policy (M01-03): per-call timeout and retries from config keys.
+timeout_s="${CALL_TIMEOUT_TOOL_S:-20}"
+if ! [[ "$timeout_s" =~ ^[0-9]+([.][0-9]+)?$ ]] || [[ "$timeout_s" =~ ^0+([.]0+)?$ ]]; then
+  timeout_s="20"
+fi
+max_retries="${CALL_RETRIES_TOOL:-1}"
+if ! [[ "$max_retries" =~ ^[0-9]+$ ]]; then
+  max_retries="1"
+fi
+backoff_base="${CALL_BACKOFF_TOOL_S:-1}"
+if ! [[ "$backoff_base" =~ ^[0-9]+$ ]]; then
+  backoff_base="1"
+fi
+max_attempts=$(( max_retries + 1 ))
+
+redact_err() {
+  printf '%s' "$1" | tr '\r\n' '  ' | sed -E \
+    -e 's/(xox[abpre]-[A-Za-z0-9-]+|xapp-[A-Za-z0-9-]+|sk-ant-[A-Za-z0-9_-]+|sk-proj-[A-Za-z0-9_-]+|sk-svcacct-[A-Za-z0-9_-]+|sk-[A-Za-z0-9]{20,}|key_[A-Za-z0-9_-]{16,}|crsr_[A-Za-z0-9_-]{16,}|eyJ[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}|ct1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)/[redacted]/g' \
+    -e 's/([Bb]earer[[:space:]]+)[A-Za-z0-9._~+\/-]+=*/\1[redacted]/g'
+}
+
+log_attempt() {
+  local attempt="$1"
+  local ok_json="$2"
+  local safe_err="$3"
+  jq -nc \
+    --arg call_kind "tool_read" \
+    --arg tool "cinipal-logs" \
+    --argjson attempt "$attempt" \
+    --arg timeout_s "$timeout_s" \
+    --argjson ok "$ok_json" \
+    --arg error "$safe_err" \
+    '{event:"call_attempt",call_kind:$call_kind,tool:$tool,attempt:$attempt,timeout_s:($timeout_s|tonumber),ok:$ok,error:$error}' >&2
+}
+
 payload="$(jq -nc \
   --arg query "$query" \
   --arg since "$since" \
@@ -47,28 +82,80 @@ payload="$(jq -nc \
   }')"
 
 url="${CINIPAL_TOOLS_URL%/}/mcp"
-body="$(curl -sS --max-time 25 --fail-with-body \
-  -H "Content-Type: application/json" \
-  -H "Accept: application/json, text/event-stream" \
-  -H "Authorization: Bearer ${CINIPAL_TOOLS_TOKEN}" \
-  -d "$payload" \
-  "$url")"
+body_file="$(mktemp)"
+err_file="$(mktemp)"
+trap 'rm -f "$body_file" "$err_file"' EXIT
 
-if printf '%s' "$body" | jq -e '.error != null' >/dev/null 2>&1; then
-  printf 'error: %s\n' "$(printf '%s' "$body" | jq -r '.error.message // "tool server error"')" >&2
+succeeded=0
+last_err="no answer"
+for (( attempt = 1; attempt <= max_attempts; attempt++ )); do
+  : > "$body_file"
+  : > "$err_file"
+  rc=0
+  http_code="$(curl -sS --max-time "$timeout_s" -o "$body_file" -w '%{http_code}' \
+    -H "Content-Type: application/json" \
+    -H "Accept: application/json, text/event-stream" \
+    -H "Authorization: Bearer ${CINIPAL_TOOLS_TOKEN}" \
+    -d "$payload" \
+    "$url" 2>"$err_file")" || rc=$?
+
+  if [ "$rc" -eq 0 ] && [[ "$http_code" =~ ^2[0-9][0-9]$ ]]; then
+    log_attempt "$attempt" "true" ""
+    succeeded=1
+    break
+  fi
+
+  retryable=0
+  if [ "$rc" -ne 0 ]; then
+    retryable=1
+    raw_err="$(cat "$err_file")"
+    [ -n "$raw_err" ] || raw_err="curl exit ${rc}"
+  else
+    body_snippet="$(head -c 300 "$body_file")"
+    raw_err="HTTP ${http_code}${body_snippet:+: ${body_snippet}}"
+    if [ "$http_code" = "429" ] || [[ "$http_code" =~ ^5[0-9][0-9]$ ]]; then
+      retryable=1
+    fi
+  fi
+
+  safe_err="$(redact_err "$raw_err")"
+  safe_err="${safe_err:0:300}"
+  last_err="$safe_err"
+  log_attempt "$attempt" "false" "$safe_err"
+
+  if [ "$retryable" -eq 1 ] && [ "$attempt" -lt "$max_attempts" ]; then
+    delay=$(( backoff_base << (attempt - 1) ))
+    if [ "$delay" -gt 30 ]; then
+      delay=30
+    fi
+    if [ "$delay" -gt 0 ]; then
+      sleep "$delay"
+    fi
+    continue
+  fi
+  break
+done
+
+if [ "$succeeded" -ne 1 ]; then
+  echo "error: Loki request failed: ${last_err}" >&2
   exit 1
 fi
 
-if printf '%s' "$body" | jq -e '.result.isError == true' >/dev/null 2>&1; then
-  printf '%s\n' "$(printf '%s' "$body" | jq -r '.result.content[0].text // "tool call failed"')" >&2
+if jq -e '.error != null' < "$body_file" >/dev/null 2>&1; then
+  printf 'error: %s\n' "$(jq -r '.error.message // "tool server error"' < "$body_file")" >&2
   exit 1
 fi
 
-printf '%s' "$body" | jq -r '
+if jq -e '.result.isError == true' < "$body_file" >/dev/null 2>&1; then
+  printf '%s\n' "$(jq -r '.result.content[0].text // "tool call failed"' < "$body_file")" >&2
+  exit 1
+fi
+
+jq -r '
   if .result.structuredContent.text? != null then
     .result.structuredContent.text
   else
     (.result.content[0].text // "") as $raw
     | (try ($raw | fromjson | .text) catch $raw)
   end
-'
+' < "$body_file"

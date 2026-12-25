@@ -134,14 +134,24 @@ def test_metering_covers_every_agent_prompt_turn_and_all_billable_actions():
     assert set(metering.BILLABLE_ACTIONS) == {"chat", "task", "investigation", "incident", "triage"}
 
 
+def test_knowledge_proposal_schemas_match_store_constants():
+    from app.store import CHAT_PROPOSAL_KINDS
+
+    ask_schema = json.loads((ROOT / "agent/schema-ask.json").read_text())
+    proposal_kinds = ask_schema["properties"]["proposal"]["properties"]["kind"]["enum"]
+    assert tuple(proposal_kinds) == CHAT_PROPOSAL_KINDS
+
+    inv_schema = json.loads((ROOT / "agent/schema-investigate.json").read_text())
+    mem_props = inv_schema["properties"]["memory_candidates"]["items"]["properties"]
+    assert {"title", "body", "evidence_refs"} <= set(mem_props)
+
+
 def test_flow_runs_fixes_through_the_action_executor_only():
     tree = ast.parse((ROOT / "connector" / "app" / "flow.py").read_text())
-    [execute] = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "execute"]
-    source = ast.unparse(execute)
-    assert "executor.execute(" in source
+    functions = {n.name: ast.unparse(n) for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
+    assert "executor.execute(" in functions["_send_fix"]
+    source = "\n".join(functions[name] for name in ("execute", "run_execute_fix_step", "_send_fix"))
     assert "urllib" not in source and "self.outbound" not in source and "/admin/fix" not in source
-
-
 def test_kb_alert_front_matter_names_only_grafana_rules():
     titles = set()
     for path in sorted((ROOT / "demo" / "grafana" / "alerting").glob("*.yaml")):

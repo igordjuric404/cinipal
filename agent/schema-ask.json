@@ -72,6 +72,44 @@
           }
         ]
       }
+    },
+    "proposal": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "description": "Optional knowledge edit proposal when the person asks to update a knowledge document or guidance. Omit or set to null for ordinary questions.",
+      "required": [
+        "kind",
+        "path",
+        "title",
+        "body"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "doc_edit",
+            "guidance_edit"
+          ]
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Relative knowledge path under /kb, for example runbooks/stale-prices.md or services/orders-sync.md."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Short summary of the proposed change."
+        },
+        "body": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Complete proposed file contents."
+        }
+      }
     }
   }
 }

@@ -16,7 +16,7 @@ from tools.tokens import mint_turn_token
 
 IMAGE = os.environ.get("AGENT_IMAGE", "cinipal-agent:latest")
 NETWORK = os.environ.get("AGENT_NETWORK", "cinipal_default")
-TIMEOUT = int(os.environ.get("AGENT_TURN_TIMEOUT", "300"))
+TIMEOUT = int(os.environ.get("CALL_TIMEOUT_MODEL_S") or os.environ.get("AGENT_TURN_TIMEOUT") or "300")
 KB_VOLUME = "cinipal-kb"  # the exact Docker volume name (connector/compose.yml)
 
 # M02-05: Agents reach connectors only through the MCP tool server boundary.
@@ -43,8 +43,33 @@ def container_name(incident_id: str, turn: str, n: int) -> str:
     return f"cinipal-agent-{incident_id}-{turn}-{n}"
 
 
-def docker_command(incident_id: str, turn: str, name: str) -> list[str]:
-    return [
+def state_volume(incident_id: str) -> str:
+    return f"cinipal-agent-state-{incident_id}"
+
+
+def remove_volume_agents(volume: str) -> None:
+    """Remove agent containers that still use `volume`. A connector that died leaves its last one running."""
+    try:
+        found = subprocess.run(
+            ["docker", "ps", "-aq", "--filter", f"volume={volume}", "--filter", "name=^cinipal-agent-"],
+            capture_output=True, text=True,
+        )
+        ids = (found.stdout or "").split()
+        if ids:
+            subprocess.run(["docker", "rm", "-f", *ids], capture_output=True)
+    except OSError as e:
+        print(f"could not look for left-over agents: {e}", flush=True)
+
+
+def docker_command(
+    incident_id: str,
+    turn: str,
+    name: str,
+    volume: str | None = None,
+    *,
+    role: str | None = None,
+) -> list[str]:
+    cmd = [
         "docker", "run", "--rm", "-i",
         "--name", name,
         "--network", NETWORK,
@@ -54,21 +79,31 @@ def docker_command(incident_id: str, turn: str, name: str) -> list[str]:
         "--tmpfs", "/tmp:rw,noexec,nosuid,size=64m",
         "-e", "CLAUDE_CODE_OAUTH_TOKEN", "-e", "CURSOR_API_KEY", "-e", "AGENT_BACKEND", "-e", "AGENT_MODEL", "-e", "AGENT_MODE",
         "-e", "CINIPAL_TOOLS_URL", "-e", "CINIPAL_TOOLS_TOKEN",
-        "-v", f"cinipal-agent-state-{incident_id}:/state",
+        "-e", "CALL_TIMEOUT_TOOL_S", "-e", "CALL_RETRIES_TOOL",
+    ]
+    if role:
+        cmd.extend(["-e", "AGENT_ROLE"])
+    cmd.extend([
+        "-v", f"{volume or state_volume(incident_id)}:/state",
         # Feature B: the knowledge base volume, read-only for every turn (only a click writes to it).
         "-v", f"{KB_VOLUME}:/kb:ro",
         IMAGE, turn,
-    ]
+    ])
+    return cmd
 
 
 def run_turn(incident_id: str, turn: str, input_obj: dict, on_line: Callable[[dict], None],
-             name: str, timeout: int = TIMEOUT,
+             name: str, timeout: int | float = TIMEOUT,
              turn_counter: DailyTurnCounter | None = None,
+             volume: str | None = None,
+             role: str | None = None,
              org_id: str | None = None,
              investigation_id: str | None = None) -> dict:
     """Run one turn in the container `name`. Calls on_line(obj) for each JSON line of stdout.
     Returns the last `cinipal_result` object, or {"ok": False, "error": ...}."""
     env = dict(os.environ)
+    if role:
+        env["AGENT_ROLE"] = role
     # An empty value counts as not set.
     defaults = {
         "CINIPAL_TOOLS_URL": TOOLS_URL_DEFAULT,
@@ -107,7 +142,7 @@ def run_turn(incident_id: str, turn: str, input_obj: dict, on_line: Callable[[di
 
     try:
         proc = subprocess.Popen(
-            docker_command(incident_id, turn, name), env=env, text=True,
+            docker_command(incident_id, turn, name, volume, role=role), env=env, text=True,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=1,
         )
     except OSError as e:

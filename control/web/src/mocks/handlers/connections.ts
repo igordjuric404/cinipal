@@ -3,7 +3,9 @@ import { ApiError } from "../../api/client";
 import type {
   CustomMcpServer,
   SlackBehaviorConfig,
+  WebhookConnectionKind,
   WebhookEndpoint,
+  WebhookHealthCheckResult,
 } from "../../pages/integrations/opsApi";
 import { type Account, ORG_ID } from "../accounts";
 import { db, nextId } from "../db";
@@ -97,39 +99,78 @@ const customMcpServers: CustomMcpServer[] = [
   },
 ];
 
+let mockTokenSeq = 1;
+function makeMockWebhookToken(): string {
+  const n = String(mockTokenSeq++).padStart(4, "0");
+  return `cpwh_${n}_abcdefghijklmnopqrstuvwxyz01234567`;
+}
+
+function sourceToKind(source: WebhookEndpoint["source"], explicit?: WebhookConnectionKind): WebhookConnectionKind {
+  if (explicit) return explicit;
+  if (source === "grafana") return "grafana";
+  if (source === "sentry") return "sentry";
+  if (source === "cloudwatch") return "cloudwatch";
+  if (source === "incident_channel") return "channel";
+  return "generic";
+}
+
 const webhookEndpoints: WebhookEndpoint[] = [
   {
     id: "wh-1",
     name: "Grafana Alertmanager Primary",
+    kind: "grafana",
     source: "grafana",
-    endpoint_url: "https://cinipal.example.test/api/v1/webhooks/wh-1/alert",
-    signing_secret_hint: "whsec_••••9a4c",
+    endpoint_url: "https://cinipal.example.test/hooks/alerts/wh-1",
+    channel_endpoint_url: "https://cinipal.example.test/hooks/channels/wh-1",
+    token_prefix: "cpwh_9a4",
+    token_created_at: "2026-12-20T09:00:00Z",
+    created_at: "2026-12-20T09:00:00Z",
+    disabled_at: null,
     auto_investigate: true,
     min_severity: "warning",
     deliveries_24h: 42,
     enabled: true,
+    health_status: "healthy",
+    last_health_at: "2026-12-25T16:15:00Z",
+    last_health_errors: [],
   },
   {
     id: "wh-2",
     name: "PagerDuty Events v3",
+    kind: "generic",
     source: "pagerduty",
-    endpoint_url: "https://cinipal.example.test/api/v1/webhooks/wh-2/pd",
-    signing_secret_hint: "whsec_••••3f1b",
+    endpoint_url: "https://cinipal.example.test/hooks/alerts/wh-2",
+    channel_endpoint_url: "https://cinipal.example.test/hooks/channels/wh-2",
+    token_prefix: "cpwh_3f1",
+    token_created_at: "2026-12-21T11:30:00Z",
+    created_at: "2026-12-21T11:30:00Z",
+    disabled_at: null,
     auto_investigate: true,
     min_severity: "critical",
     deliveries_24h: 11,
     enabled: true,
+    health_status: null,
+    last_health_at: null,
+    last_health_errors: [],
   },
   {
     id: "wh-3",
     name: "Datadog Monitor Feed",
+    kind: "generic",
     source: "datadog",
-    endpoint_url: "https://cinipal.example.test/api/v1/webhooks/wh-3/dd",
-    signing_secret_hint: "whsec_••••7e02",
+    endpoint_url: "https://cinipal.example.test/hooks/alerts/wh-3",
+    channel_endpoint_url: "https://cinipal.example.test/hooks/channels/wh-3",
+    token_prefix: "cpwh_7e0",
+    token_created_at: "2026-12-19T14:00:00Z",
+    created_at: "2026-12-19T14:00:00Z",
+    disabled_at: "2026-12-24T08:00:00Z",
     auto_investigate: false,
     min_severity: "warning",
     deliveries_24h: 0,
     enabled: false,
+    health_status: "unhealthy",
+    last_health_at: "2026-12-24T07:55:00Z",
+    last_health_errors: ["Missing or invalid required field: time"],
   },
 ];
 
@@ -247,36 +288,155 @@ export const handlers = [
     server.last_checked_at = new Date().toISOString();
     return server;
   }),
-  route("get", "/api/v1/integrations/webhooks", ADMIN, () => ({ items: webhookEndpoints })),
-  route("post", "/api/v1/integrations/webhooks", { ...ADMIN, status: 201 }, async ({ body }) => {
+  route("get", "/api/v1/alert-connections", ADMIN, () => ({
+    items: webhookEndpoints.map((item) => ({ ...item })),
+    next_cursor: null,
+  })),
+  route("get", "/api/v1/alert-connections/:id", ADMIN, ({ params }) => {
+    const endpoint = webhookEndpoints.find((item) => item.id === params.id);
+    if (!endpoint) throw notFound("alert connection");
+    return { ...endpoint };
+  }),
+  route("post", "/api/v1/alert-connections", { ...ADMIN, status: 201 }, async ({ body }) => {
     const payload = await body<{
       name: string;
       source: WebhookEndpoint["source"];
+      kind?: WebhookConnectionKind;
       auto_investigate: boolean;
       min_severity: WebhookEndpoint["min_severity"];
     }>();
     const cleanName = checkName(payload.name);
     const id = nextId("wh");
+    const source = payload.source || "custom";
+    const kind = sourceToKind(source, payload.kind);
+    const token = makeMockWebhookToken();
+    const now = new Date().toISOString();
+    const alertUrl = `https://cinipal.example.test/hooks/alerts/${id}`;
+    const channelUrl = `https://cinipal.example.test/hooks/channels/${id}`;
     const created: WebhookEndpoint = {
       id,
       name: cleanName,
-      source: payload.source || "custom",
-      endpoint_url: `https://cinipal.example.test/api/v1/webhooks/${id}/ingest`,
-      signing_secret_hint: "whsec_••••new1",
+      kind,
+      source,
+      endpoint_url: kind === "channel" ? channelUrl : alertUrl,
+      channel_endpoint_url: channelUrl,
+      token_prefix: token.slice(0, 8),
+      token_created_at: now,
+      created_at: now,
+      disabled_at: null,
       auto_investigate: payload.auto_investigate ?? true,
       min_severity: payload.min_severity || "warning",
       deliveries_24h: 0,
       enabled: true,
+      health_status: null,
+      last_health_at: null,
+      last_health_errors: [],
     };
     webhookEndpoints.unshift(created);
-    return created;
+    return { ...created, token };
   }),
-  route("put", "/api/v1/integrations/webhooks/:id", ADMIN, async ({ params, body }) => {
+  route("put", "/api/v1/alert-connections/:id", ADMIN, async ({ params, body }) => {
     const endpoint = webhookEndpoints.find((item) => item.id === params.id);
-    if (!endpoint) throw notFound("webhook endpoint");
-    const { enabled } = await body<{ enabled: boolean }>();
-    endpoint.enabled = Boolean(enabled);
-    return endpoint;
+    if (!endpoint) throw notFound("alert connection");
+    const patch = await body<{ enabled?: boolean; auto_investigate?: boolean; min_severity?: WebhookEndpoint["min_severity"] }>();
+    if (patch.enabled !== undefined) {
+      endpoint.enabled = Boolean(patch.enabled);
+      endpoint.disabled_at = endpoint.enabled ? null : new Date().toISOString();
+    }
+    if (patch.auto_investigate !== undefined) {
+      endpoint.auto_investigate = Boolean(patch.auto_investigate);
+    }
+    if (patch.min_severity !== undefined) {
+      endpoint.min_severity = patch.min_severity;
+    }
+    return { ...endpoint };
+  }),
+  route("post", "/api/v1/alert-connections/:id/rotate-token", ADMIN, ({ params }) => {
+    const endpoint = webhookEndpoints.find((item) => item.id === params.id);
+    if (!endpoint) throw notFound("alert connection");
+    const token = makeMockWebhookToken();
+    const now = new Date().toISOString();
+    endpoint.token_prefix = token.slice(0, 8);
+    endpoint.token_created_at = now;
+    return { ...endpoint, token };
+  }),
+  route("post", "/api/v1/alert-connections/:id/test", ADMIN, async ({ params, body }): Promise<WebhookHealthCheckResult> => {
+    const endpoint = webhookEndpoints.find((item) => item.id === params.id);
+    if (!endpoint) throw notFound("alert connection");
+    const now = new Date().toISOString();
+    const raw = await body<{ payload?: unknown }>();
+    let sample: unknown = raw && "payload" in raw ? raw.payload : raw;
+    if (typeof sample === "string") {
+      try {
+        sample = JSON.parse(sample);
+      } catch (err) {
+        const errors = [`Invalid JSON: ${err instanceof Error ? err.message : "parse error"}`];
+        endpoint.health_status = "unhealthy";
+        endpoint.last_health_at = now;
+        endpoint.last_health_errors = errors;
+        return { ok: false, status: "unhealthy", errors, missing_fields: [], alerts: [], checked_at: now };
+      }
+    }
+    const items =
+      endpoint.kind === "grafana" && sample && typeof sample === "object" && Array.isArray((sample as { alerts?: unknown[] }).alerts)
+        ? (sample as { alerts: unknown[] }).alerts
+        : Array.isArray(sample)
+          ? sample
+          : sample && typeof sample === "object"
+            ? [sample]
+            : [];
+    const first = items[0] as Record<string, unknown> | undefined;
+    if (!first || typeof first !== "object") {
+      const errors = ["Missing or invalid required field: id", "Missing or invalid required field: time", "Missing or invalid required field: action"];
+      endpoint.health_status = "unhealthy";
+      endpoint.last_health_at = now;
+      endpoint.last_health_errors = errors;
+      return { ok: false, status: "unhealthy", errors, missing_fields: ["id", "time", "action"], alerts: [], checked_at: now };
+    }
+    const missing: string[] = [];
+    const rawId = endpoint.kind === "grafana" ? first.fingerprint ?? (first.labels as Record<string, unknown> | undefined)?.alertname : first.id;
+    const rawTime = endpoint.kind === "grafana" ? first.startsAt ?? first.endsAt : first.time;
+    const rawAction = String(endpoint.kind === "grafana" ? first.status ?? "" : first.action ?? "").toLowerCase();
+    const actionMap: Record<string, "fire" | "warn" | "resolve"> = {
+      fire: "fire",
+      firing: "fire",
+      warn: "warn",
+      warning: "warn",
+      resolve: "resolve",
+      resolved: "resolve",
+    };
+    const mappedAction = actionMap[rawAction];
+    if (!rawId || String(rawId).trim() === "") missing.push("id");
+    if (typeof rawTime !== "string" || Number.isNaN(Date.parse(rawTime))) missing.push("time");
+    if (!mappedAction) missing.push("action");
+    if (missing.length > 0) {
+      const errors = missing.map((f) => `Missing or invalid required field: ${f}`);
+      endpoint.health_status = "unhealthy";
+      endpoint.last_health_at = now;
+      endpoint.last_health_errors = errors;
+      return { ok: false, status: "unhealthy", errors, missing_fields: missing, alerts: [], checked_at: now };
+    }
+    endpoint.health_status = "healthy";
+    endpoint.last_health_at = now;
+    endpoint.last_health_errors = [];
+    return {
+      ok: true,
+      status: "healthy",
+      errors: [],
+      missing_fields: [],
+      alerts: [
+        {
+          id: String(rawId),
+          source_id: String(rawId),
+          fingerprint: String(first.fingerprint ?? rawId),
+          action: mappedAction,
+          time: new Date(String(rawTime)).toISOString(),
+          labels: (first.labels as Record<string, unknown>) ?? {},
+          annotations: (first.annotations as Record<string, unknown>) ?? {},
+        },
+      ],
+      checked_at: now,
+    };
   }),
   route("get", "/api/v1/integrations/slack-behavior", ADMIN, () => slackBehavior),
   route("put", "/api/v1/integrations/slack-behavior", ADMIN, async ({ body }) => {
