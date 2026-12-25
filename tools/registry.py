@@ -598,6 +598,7 @@ class AgentReadTool:
 AGENT_READ_TOOLS = (
     AgentReadTool("cinipal-logs", "eaccee82-7a71-56cc-834f-6668c51e1f11", "Bash(cinipal-logs *)"),
     AgentReadTool("cinipal-metrics", "d268a8f7-3ab9-5d50-a187-7e23d0321776", "Bash(cinipal-metrics *)"),
+    AgentReadTool("cinipal-knowledge", "c57f1399-eaa1-5ce7-ba17-63cf245ab3b9", "Bash(cinipal-knowledge *)"),
     AgentReadTool("kb-read", "8187f121-cda2-5000-8cc6-0501846d64c9", "Read(//kb/**)"),
 )
 
