@@ -3,14 +3,31 @@ import type { Connection } from "../../api/connections";
 
 export type CatalogVendorId =
   | "grafana"
+  | "prometheus"
+  | "loki"
   | "datadog"
-  | "pagerduty"
-  | "aws"
-  | "kubernetes"
-  | "github"
-  | "slack"
+  | "newrelic"
+  | "splunk"
+  | "elasticsearch"
+  | "honeycomb"
+  | "dynatrace"
   | "sentry"
-  | "opsgenie";
+  | "jaeger"
+  | "pagerduty"
+  | "opsgenie"
+  | "incidentio"
+  | "rootly"
+  | "aws"
+  | "cloudwatch"
+  | "kubernetes"
+  | "slack"
+  | "teams"
+  | "discord"
+  | "mattermost"
+  | "github"
+  | "gitlab"
+  | "jira"
+  | "linear";
 
 export interface CreateCatalogConnectionBody {
   vendor: CatalogVendorId;
