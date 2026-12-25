@@ -21,6 +21,7 @@ from .judge import START_ACTION, JudgeButton
 from .messages import redact
 from .sandbox import SandboxManager
 from .store import DEFAULT_ORG_ID, PostgresStore, database_url_from_env, migrate
+from .store import feedback as store_feedback
 from .store import investigations as store_investigations
 
 
@@ -140,6 +141,21 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
     def on_runbook_submit(ack, body, view):
         flow.runbooks.on_submit(ack, body, view)
 
+    # M10-13: thumbs up / thumbs down feedback on investigation reports and chat answers.
+    @app.action("feedback_up")
+    def on_feedback_up(ack, body):
+        ack()
+        flow.start(flow.feedback.on_click, body, "up")
+
+    @app.action("feedback_down")
+    def on_feedback_down(ack, body):
+        ack()
+        flow.start(flow.feedback.on_click, body, "down")
+
+    @app.view("feedback_modal")
+    def on_feedback_submit(ack, body, view):
+        flow.feedback.on_submit(ack, body, view)
+
     @app.command("/cinipal")
     def on_cinipal_command(ack, command, respond):
         ack()
@@ -233,6 +249,30 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
         if not summary["events"]:
             raise HTTPException(status_code=404, detail="run not found")
         return summary
+
+    @api.get("/investigations/{investigation_id}/feedback")
+    def get_investigation_feedback(
+        investigation_id: str,
+        include_history: bool = False,
+        include_lineage: bool = False,
+    ):
+        if include_lineage:
+            rows = store_feedback.list_feedback_for_lineage(
+                store, org_id, investigation_id, include_history=include_history
+            )
+            lineage = store_feedback.get_investigation_lineage(store, org_id, investigation_id)
+            return {
+                "investigation_id": investigation_id,
+                "lineage": lineage,
+                "feedback": rows,
+            }
+        rows = store_feedback.list_feedback(
+            store, org_id, investigation_id, include_history=include_history
+        )
+        return {
+            "investigation_id": investigation_id,
+            "feedback": rows,
+        }
 
     @api.post("/test/slack-action")
     def test_slack_action(request: Request, payload: dict = Body(...)):

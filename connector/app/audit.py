@@ -92,6 +92,10 @@ EVENT_MAP: dict[str, tuple[str, str, str]] = {
     # Post-incident self-assessment and repeat-work detection (M13-05)
     "self_assessment": ("investigation", "self_assessment", "agent"),
     "repeat_detected": ("investigation", "repeat_detected", "system"),
+    # Investigation thumbs feedback capture (M10-13)
+    "feedback_recorded": ("feedback", "feedback_recorded", "user"),
+    "feedback_modal_opened": ("feedback", "feedback_modal_opened", "user"),
+    "feedback_click_ignored": ("feedback", "feedback_click_ignored", "user"),
 }
 
 # Audit rows cannot be scrubbed later, so the payload takes only references and codes. Results,
@@ -100,7 +104,7 @@ PAYLOAD_KEYS = frozenset({
     "message_ts", "reply_ts", "ts", "thread_ts", "session_id", "container", "http_status",
     "allowed", "approve", "click_source", "ok", "turn", "retry", "runbook_id", "draft_id",
     "trigger_class", "trigger_source", "origin", "reset", "pending_proposals",
-    "proactive_posting", "pin_summary", "setting", "proactive",
+    "proactive_posting", "pin_summary", "setting", "proactive", "feedback_id", "direction",
 })
 
 _NO_CHANGE_TYPES = frozenset({

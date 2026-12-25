@@ -204,6 +204,126 @@ def ack_message() -> tuple[str, list]:
 SETTING_PROACTIVE_ACTION = "setting_proactive"
 SETTING_PIN_ACTION = "setting_pin"
 
+FEEDBACK_UP_ACTION = "feedback_up"
+FEEDBACK_DOWN_ACTION = "feedback_down"
+FEEDBACK_BLOCK_ID = "cinipal_feedback"
+FEEDBACK_MODAL_CALLBACK = "feedback_modal"
+FEEDBACK_DESC_BLOCK = "feedback_description_block"
+FEEDBACK_DESC_ACTION = "feedback_description"
+
+
+def feedback_value(investigation_id: str | None = None, session_id: str | None = None) -> str:
+    """Encode investigation and session identifiers for feedback button values."""
+    return json.dumps(
+        {
+            "investigation_id": str(investigation_id or ""),
+            "session_id": str(session_id or ""),
+        },
+        separators=(",", ":"),
+    )
+
+
+def parse_feedback_value(value: str | None) -> tuple[str, str | None]:
+    """Decode (investigation_id, session_id) from a feedback button value or modal metadata."""
+    raw = str(value or "").strip()
+    if not raw:
+        return "", None
+    if raw.startswith("{"):
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            return "", None
+        if isinstance(data, dict):
+            inv_id = str(data.get("investigation_id") or "").strip()
+            sess_id = str(data.get("session_id") or "").strip() or None
+            return inv_id, sess_id
+        return "", None
+    return raw, None
+
+
+def feedback_actions_block(
+    investigation_id: str | None = None,
+    session_id: str | None = None,
+) -> dict:
+    """Slack actions block with thumbs up and thumbs down feedback buttons."""
+    val = feedback_value(investigation_id, session_id)
+    return {
+        "type": "actions",
+        "block_id": FEEDBACK_BLOCK_ID,
+        "elements": [
+            {
+                "type": "button",
+                "action_id": FEEDBACK_UP_ACTION,
+                "text": {"type": "plain_text", "text": ":+1: Thumbs up", "emoji": True},
+                "value": val,
+            },
+            {
+                "type": "button",
+                "action_id": FEEDBACK_DOWN_ACTION,
+                "text": {"type": "plain_text", "text": ":-1: Thumbs down", "emoji": True},
+                "value": val,
+            },
+        ],
+    }
+
+
+def feedback_modal_view(
+    investigation_id: str,
+    *,
+    session_id: str | None = None,
+    channel_id: str = "",
+    message_ts: str = "",
+    initial_description: str = "",
+) -> dict:
+    """Modal opened on thumbs down; requires a non-empty written description."""
+    metadata = json.dumps(
+        {
+            "investigation_id": str(investigation_id or ""),
+            "session_id": str(session_id or ""),
+            "channel_id": str(channel_id or ""),
+            "message_ts": str(message_ts or ""),
+        },
+        separators=(",", ":"),
+    )
+    element: dict = {
+        "type": "plain_text_input",
+        "action_id": FEEDBACK_DESC_ACTION,
+        "multiline": True,
+        "placeholder": {"type": "plain_text", "text": "Describe what was wrong or missing."},
+        "max_length": 2000,
+    }
+    if initial_description:
+        element["initial_value"] = initial_description[:2000]
+    return {
+        "type": "modal",
+        "callback_id": FEEDBACK_MODAL_CALLBACK,
+        "private_metadata": metadata,
+        "title": {"type": "plain_text", "text": "What went wrong?"},
+        "submit": {"type": "plain_text", "text": "Submit"},
+        "close": {"type": "plain_text", "text": "Cancel"},
+        "blocks": [
+            {
+                "type": "context",
+                "elements": [
+                    {
+                        "type": "mrkdwn",
+                        "text": (
+                            "Tell us what was wrong with this investigation or answer. "
+                            "A written description is required for thumbs down."
+                        ),
+                    }
+                ],
+            },
+            {
+                "type": "input",
+                "block_id": FEEDBACK_DESC_BLOCK,
+                "optional": False,
+                "label": {"type": "plain_text", "text": "Description"},
+                "element": element,
+            },
+        ],
+    }
+
 
 def status_message(line: str) -> tuple[str, list]:
     text = f":hourglass_flowing_sand: {line}"
@@ -289,7 +409,13 @@ def _ruled_out_entries(result: dict) -> list[dict]:
     return entries
 
 
-def root_cause_message(result: dict, seen: dict | None = None) -> tuple[str, list]:
+def root_cause_message(
+    result: dict,
+    seen: dict | None = None,
+    *,
+    investigation_id: str | None = None,
+    session_id: str | None = None,
+) -> tuple[str, list]:
     """`seen`: kb.seen_before() of the runbook the agent cites (the count is plain code), or None.
     The agent's text is escaped (a `<!channel>` in it pings nobody); the evidence block too,
     which Slack shows as the exact log text."""
@@ -367,6 +493,7 @@ def root_cause_message(result: dict, seen: dict | None = None) -> tuple[str, lis
             else:
                 lines.append(f"• `{comp}`: {why}")
         blocks += [DIVIDER, _section("cinipal_root_cause_ruled_out", "\n".join(lines))]
+    blocks.append(feedback_actions_block(investigation_id, session_id))
     return f"Root cause: {esc(rc.get('summary', 'n/a'))}", blocks
 
 
@@ -484,7 +611,12 @@ def ask_outside_message() -> tuple[str, list]:
     return OUTSIDE_TEXT, [_section("cinipal_answer_outside", OUTSIDE_TEXT)]
 
 
-def ask_answer_message(result: dict) -> tuple[str, list]:
+def ask_answer_message(
+    result: dict,
+    *,
+    investigation_id: str | None = None,
+    session_id: str | None = None,
+) -> tuple[str, list]:
     """The answer to a question: block `cinipal_answer`, then log lines in `cinipal_answer_evidence`
     (one per line, in backticks), then metric points in `cinipal_answer_metrics`."""
     answer = _cut_words(redact(str(result.get("answer") or "").strip()), ASK_MAX_WORDS) or "I have no answer."
@@ -503,6 +635,7 @@ def ask_answer_message(result: dict) -> tuple[str, list]:
         lines = [f"• {_time(ev.get('ts'))}  metric `{_slack_escape(redact(str(ev.get('query', ''))).replace('`', "'"))}` = "
                  f"*{_num(ev.get('value'))}*" for ev in metrics]
         blocks.append(_section("cinipal_answer_metrics", "\n".join(lines), verbatim=True))
+    blocks.append(feedback_actions_block(investigation_id, session_id))
     return _cut(answer, 300), blocks
 
 

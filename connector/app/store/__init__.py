@@ -5,6 +5,7 @@ from . import (
     audit,
     channel_settings,
     events,
+    feedback,
     hypotheses,
     investigations,
     ledger,
@@ -15,6 +16,7 @@ from . import (
     sessions,
 )
 from .db import DEFAULT_ORG_ID, DEFAULT_ORG_NAME, PostgresStore, create_org, database_url_from_env, get_org
+from .feedback import FEEDBACK_DIRECTIONS, FEEDBACK_SOURCES, FeedbackValidationError
 from .hypotheses import (
     CANDIDATE_COMPONENTS,
     HYPOTHESIS_EVIDENCE_ROLES,
@@ -29,6 +31,9 @@ __all__ = [
     "CANDIDATE_COMPONENTS",
     "DEFAULT_ORG_ID",
     "DEFAULT_ORG_NAME",
+    "FEEDBACK_DIRECTIONS",
+    "FEEDBACK_SOURCES",
+    "FeedbackValidationError",
     "HYPOTHESIS_EVIDENCE_ROLES",
     "HYPOTHESIS_STATUSES",
     "HypothesisValidationError",
@@ -43,6 +48,7 @@ __all__ = [
     "create_org",
     "database_url_from_env",
     "events",
+    "feedback",
     "get_org",
     "hypotheses",
     "investigations",
