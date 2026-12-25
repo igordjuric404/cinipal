@@ -34,6 +34,27 @@ runbook: db-pool
 this line is not counted.
 Runbooks and service cards have no front matter.
 
+## Skills
+
+A skill is one `SKILL.md` in Postgres (`connector/app/skills.py`), saved through the connector's `/skills` routes
+(`connector/README.md`). It is stored as `skills/<name>/SKILL.md`, whatever the uploaded file was called, and is
+published at once. It is not copied to the `cinipal-kb` volume, so agents do not read it as a plain file.
+
+```markdown
+---
+name: checkout-triage
+description: When the checkout service alerts on failures or latency.
+---
+1. ...
+```
+
+- `name`: 1 to 64 lower case letters, digits and single hyphens, and equal to the folder name.
+- `description`: 1 to 1024 characters.
+- `license`, `compatibility` and `metadata` are optional and kept. YAML aliases and repeated keys are refused;
+  the front matter may be up to 64 KiB.
+- The whole file is UTF-8 text, up to 10 MiB (10,485,760 bytes). The same limit applies to each supporting file.
+- Supporting files need the skill first, one request per file. They are stored, not loaded.
+
 ## Rules
 
 - The connector and the agent prompts must not name the 7 test incident kinds

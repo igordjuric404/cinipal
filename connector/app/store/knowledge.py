@@ -3,6 +3,7 @@
 import hashlib
 import mimetypes
 import uuid
+from contextlib import nullcontext
 
 from .db import now_utc, str_uuid, to_iso
 
@@ -102,8 +103,11 @@ def put_document_version(
     status: str = "active",
     created_by: str | None = None,
     skip_if_same: bool = False,
+    conn=None,
 ) -> dict:
     """Append one version of a document and update its current metadata.
+
+    With `conn`, the write joins the caller's open Postgres transaction.
 
     With `skip_if_same`, unchanged bytes are a no-op (used by seeding). Returns
     {document, version, created_document, created_version}; version is None for a no-op.
@@ -171,7 +175,7 @@ def put_document_version(
                 "created_version": True,
             }
 
-    with store.connection() as conn:
+    with (nullcontext(conn) if conn is not None else store.connection()) as conn:
         with conn.transaction():
             inserted = conn.execute(
                 """
