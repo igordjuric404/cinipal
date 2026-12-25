@@ -174,4 +174,33 @@ describe("Actions page (M04-13)", () => {
     await user.click(retry);
     expect(await screen.findByText("No actions in the catalog")).toBeVisible();
   });
+
+  it("renders per-integration tool permissions matrix with disabled reasons, Runs as identity selector, and expandable activity audit trail", async () => {
+    const { user } = renderApp("/actions", "admin");
+    await screen.findByRole("table");
+
+    const identitySelect = (await screen.findByLabelText("Runs as identity")) as HTMLSelectElement;
+    expect(identitySelect.value).toBe("svc-cinipal-ro");
+    await user.selectOptions(identitySelect, "delegated-approver");
+    expect(await screen.findByText("Identity updated")).toBeVisible();
+
+    const matrix = screen.getByRole("region", { name: "Per-integration tool permissions matrix" });
+    const deployGroup = within(matrix).getByRole("group", { name: "Permission for Restart deployment" });
+    const allowBtn = within(deployGroup).getByRole("button", { name: "Allow" });
+    expect(allowBtn).toBeDisabled();
+    expect(allowBtn).toHaveAttribute("title", expect.stringMatching(/M03 write-gate/));
+
+    const denyBtn = within(deployGroup).getByRole("button", { name: "Deny" });
+    await user.click(denyBtn);
+    await waitFor(() => expect(denyBtn).toHaveAttribute("aria-pressed", "true"));
+
+    await user.click(screen.getByRole("tab", { name: "Activity" }));
+    await screen.findByRole("table");
+
+    await user.click(screen.getByRole("button", { name: "Inspect audit for prop-5" }));
+    const auditPanel = await screen.findByRole("region", { name: "Audit trail for prop-5" });
+    expect(within(auditPanel).getByText("Redacted arguments")).toBeVisible();
+    expect(within(auditPanel).getByText("Audit trail")).toBeVisible();
+    expect(within(auditPanel).getByText(/northwind/)).toBeVisible();
+  });
 });

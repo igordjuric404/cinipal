@@ -210,4 +210,38 @@ describe("Integrations setup page (M04-15)", () => {
     await user2.click(retry);
     expect(await screen.findByText("No integrations connected")).toBeVisible();
   });
+
+  it("supports expanded catalog setup (Datadog/PagerDuty/AWS/K8s/Opsgenie), detail drawer, custom MCP, webhooks, and Slack behavior", async () => {
+    const { user } = renderApp("/integrations", "admin");
+    const grafanaCard = await screen.findByRole("article", { name: "Grafana connection" });
+
+    // Open detail drawer and verify health checks + scopes + test connection.
+    await user.click(within(grafanaCard).getByRole("button", { name: "Details" }));
+    const drawer = await screen.findByRole("dialog", { name: "Grafana details" });
+    expect(within(drawer).getByText("Health checks")).toBeVisible();
+    expect(within(drawer).getByText("datasources:read")).toBeVisible();
+    await user.click(within(drawer).getByRole("button", { name: "Run test connection" }));
+    expect(await within(drawer).findByText(/All read-only health probes passed/)).toBeVisible();
+    await user.click(within(drawer).getByRole("button", { name: "Close" }));
+
+    // Expanded catalog includes Datadog, PagerDuty, AWS, Kubernetes, Opsgenie.
+    expect(screen.getByRole("button", { name: "Configure Datadog" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Configure PagerDuty" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Configure AWS" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Configure Kubernetes" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Configure Opsgenie" })).toBeVisible();
+
+    await user.click(screen.getByRole("button", { name: "Configure PagerDuty" }));
+    expect(await screen.findByRole("heading", { name: "Connect PagerDuty" })).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+
+    // Custom MCP, Alert webhooks, and Slack channel behavior tabs.
+    expect(await screen.findByText("internal-runbooks-mcp")).toBeVisible();
+    await user.click(screen.getByRole("tab", { name: "Alert webhooks" }));
+    expect(await screen.findByText("Grafana Alertmanager Primary")).toBeVisible();
+    await user.click(screen.getByRole("tab", { name: "Slack channel behavior" }));
+    expect(await screen.findByLabelText("Incident channel prefix")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Save Slack behavior" }));
+    expect(await screen.findByText("Slack channel behavior saved")).toBeVisible();
+  });
 });
