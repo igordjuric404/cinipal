@@ -89,18 +89,40 @@ function shortDateLabel(iso: string): string {
   return new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", timeZone: "UTC" }).format(d);
 }
 
-function buildTrend(range: AnalyticsRangePreset, endIso: string, pointCount: number): AnalyticsTrendPoint[] {
+function parseIsoDate(iso: string, fallback: Date): Date {
+  const parsed = new Date(`${iso}T00:00:00Z`);
+  return Number.isNaN(parsed.getTime()) ? fallback : parsed;
+}
+
+function buildTrend(
+  range: AnalyticsRangePreset,
+  fromIso: string,
+  endIso: string,
+  baseMttr: number,
+  pointCount: number,
+): AnalyticsTrendPoint[] {
+  const start = new Date(`${fromIso}T00:00:00Z`);
   const end = new Date(`${endIso}T00:00:00Z`);
-  const baseMttr = RANGE_CONFIG[range].mttrMin;
+  const spanDays = Math.max(0, Math.round((end.getTime() - start.getTime()) / 86_400_000));
+  const actualCount = range === "custom" ? Math.min(14, spanDays + 1) : pointCount;
   const stepDays = range === "90d" ? 6 : range === "30d" ? 2 : 1;
   const points: AnalyticsTrendPoint[] = [];
 
-  for (let i = pointCount - 1; i >= 0; i -= 1) {
-    const date = isoDateOffset(end, -i * stepDays);
-    const wave = Math.sin((pointCount - i) * 0.7) * 3 + Math.cos((pointCount - i) * 0.35) * 2;
+  for (let idx = 0; idx < actualCount; idx += 1) {
+    let date: string;
+    if (range === "custom") {
+      const offset = actualCount <= 1 ? 0 : Math.round((idx / (actualCount - 1)) * spanDays);
+      date = isoDateOffset(start, offset);
+    } else {
+      const rev = actualCount - 1 - idx;
+      date = isoDateOffset(end, -rev * stepDays);
+    }
+    const wave = Math.sin((idx + 1) * 0.7) * 3 + Math.cos((idx + 1) * 0.35) * 2;
     const investigations = Math.max(4, Math.round((range === "90d" ? 36 : range === "30d" ? 14 : 9) + wave));
-    const auto_resolved = Math.min(investigations, Math.max(2, Math.round(investigations * (0.6 + ((i % 4) * 0.04)))));
-    const mttr_minutes = Number(Math.max(6.5, baseMttr + ((i - pointCount / 2) * 0.35) + Math.sin(i) * 1.4).toFixed(1));
+    const auto_resolved = Math.min(investigations, Math.max(2, Math.round(investigations * (0.6 + ((idx % 4) * 0.04)))));
+    const mttr_minutes = Number(
+      Math.max(6.5, baseMttr + ((actualCount / 2 - idx) * 0.35) + Math.sin(idx) * 1.4).toFixed(1),
+    );
     points.push({
       date,
       label: shortDateLabel(date),
@@ -160,16 +182,49 @@ function buildBurndown(usedCredits: number, allowance: number): AnalyticsBurndow
 }
 
 function buildOverview(range: AnalyticsRangePreset, customFrom?: string, customTo?: string): AnalyticsOverview {
-  const cfg = RANGE_CONFIG[range];
+  const baseCfg = RANGE_CONFIG[range];
   const today = new Date("2026-12-25T12:00:00Z");
-  const to = range === "custom" && customTo ? customTo : today.toISOString().slice(0, 10);
-  const from =
-    range === "custom" && customFrom
-      ? customFrom
-      : isoDateOffset(new Date(`${to}T00:00:00Z`), -(cfg.days - 1));
+  const defaultTo = today.toISOString().slice(0, 10);
+  const defaultFrom = isoDateOffset(new Date(`${defaultTo}T00:00:00Z`), -(baseCfg.days - 1));
 
-  const pointCount = range === "7d" ? 7 : range === "30d" ? 15 : range === "90d" ? 15 : 10;
-  const trend = buildTrend(range, to, pointCount);
+  let from = range === "custom" && customFrom ? customFrom : defaultFrom;
+  let to = range === "custom" && customTo ? customTo : defaultTo;
+
+  const startDate = parseIsoDate(from, new Date(`${defaultFrom}T00:00:00Z`));
+  const endDate = parseIsoDate(to, new Date(`${defaultTo}T00:00:00Z`));
+  if (startDate.getTime() > endDate.getTime()) {
+    from = endDate.toISOString().slice(0, 10);
+    to = startDate.toISOString().slice(0, 10);
+  } else {
+    from = startDate.toISOString().slice(0, 10);
+    to = endDate.toISOString().slice(0, 10);
+  }
+
+  let cfg = baseCfg;
+  if (range === "custom") {
+    const customDays = Math.max(
+      1,
+      Math.round((new Date(`${to}T00:00:00Z`).getTime() - new Date(`${from}T00:00:00Z`).getTime()) / 86_400_000) + 1,
+    );
+    const ratio = customDays / 14;
+    const dayShift = (customDays % 7) * 0.2;
+    const invCount = Math.max(6, Math.round(customDays * 8.4 + (customDays % 5)));
+    const mttrMin = Number(Math.max(8.2, Math.min(22.5, 11.4 + Math.min(customDays, 45) * 0.14 + dayShift)).toFixed(1));
+    const autoPct = Number(Math.max(48.0, Math.min(82.0, 71.5 - Math.min(customDays, 45) * 0.35)).toFixed(1));
+    const accPct = Number(Math.max(84.0, Math.min(97.5, 94.8 - Math.min(customDays, 45) * 0.16)).toFixed(1));
+    cfg = {
+      ...baseCfg,
+      days: customDays,
+      scale: Number(Math.max(0.5, baseCfg.scale * ratio).toFixed(2)),
+      invCount,
+      mttrMin,
+      autoPct,
+      accPct,
+    };
+  }
+
+  const pointCount = range === "7d" ? 7 : range === "30d" ? 15 : range === "90d" ? 15 : Math.min(14, cfg.days);
+  const trend = buildTrend(range, from, to, cfg.mttrMin, pointCount);
   const heatmap = buildHeatmap(cfg.scale);
 
   const alertCount = Math.round(cfg.invCount * 0.46);

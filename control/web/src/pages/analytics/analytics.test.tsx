@@ -38,7 +38,21 @@ describe("Analytics Dashboard (/analytics)", () => {
 
     await user.click(within(rangeGroup).getByRole("button", { name: "Custom" }));
     await waitFor(() => expect(router.state.location.search).toContain("range=custom"));
-    expect(screen.getByRole("group", { name: "Custom date range" })).toBeVisible();
+    const customGroup = screen.getByRole("group", { name: "Custom date range" });
+    expect(customGroup).toBeVisible();
+
+    const kpisRegionBefore = await screen.findByRole("region", { name: "Key performance indicators" });
+    const kpisBefore = kpisRegionBefore.textContent;
+    const fromInput = within(customGroup).getByLabelText("From");
+    await user.clear(fromInput);
+    await user.type(fromInput, "2026-12-20");
+    await waitFor(() => expect(router.state.location.search).toContain("from=2026-12-20"));
+    await waitFor(() =>
+      expect(screen.getByRole("region", { name: "Key performance indicators" }).textContent).not.toBe(kpisBefore),
+    );
+    const trendChart = await screen.findByRole("img", { name: "Investigation volume and median MTTR trend chart" });
+    expect(trendChart.textContent).toContain("Dec 20");
+    expect(trendChart.textContent).not.toContain("Dec 16");
   });
 
   it("supports click-to-drill-down from origin, service, and team panels and clears filter", async () => {
