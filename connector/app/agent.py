@@ -29,7 +29,25 @@ def container_name(incident_id: str, turn: str, n: int) -> str:
     return f"cinipal-agent-{incident_id}-{turn}-{n}"
 
 
-def docker_command(incident_id: str, turn: str, name: str) -> list[str]:
+def state_volume(incident_id: str) -> str:
+    return f"cinipal-agent-state-{incident_id}"
+
+
+def remove_volume_agents(volume: str) -> None:
+    """Remove agent containers that still use `volume`. A connector that died leaves its last one running."""
+    try:
+        found = subprocess.run(
+            ["docker", "ps", "-aq", "--filter", f"volume={volume}", "--filter", "name=^cinipal-agent-"],
+            capture_output=True, text=True,
+        )
+        ids = (found.stdout or "").split()
+        if ids:
+            subprocess.run(["docker", "rm", "-f", *ids], capture_output=True)
+    except OSError as e:
+        print(f"could not look for left-over agents: {e}", flush=True)
+
+
+def docker_command(incident_id: str, turn: str, name: str, volume: str | None = None) -> list[str]:
     return [
         "docker", "run", "--rm", "-i",
         "--name", name,
@@ -41,7 +59,7 @@ def docker_command(incident_id: str, turn: str, name: str) -> list[str]:
         "-e", "CLAUDE_CODE_OAUTH_TOKEN", "-e", "CURSOR_API_KEY", "-e", "AGENT_BACKEND", "-e", "AGENT_MODEL", "-e", "AGENT_MODE",
         "-e", "LOKI_URL", "-e", "PROM_URL", "-e", "GRAFANA_URL",
         "-e", "CALL_TIMEOUT_TOOL_S", "-e", "CALL_RETRIES_TOOL",
-        "-v", f"cinipal-agent-state-{incident_id}:/state",
+        "-v", f"{volume or state_volume(incident_id)}:/state",
         # Feature B: the knowledge base volume, read-only for every turn (only a click writes to it).
         "-v", f"{KB_VOLUME}:/kb:ro",
         IMAGE, turn,
@@ -50,7 +68,7 @@ def docker_command(incident_id: str, turn: str, name: str) -> list[str]:
 
 def run_turn(incident_id: str, turn: str, input_obj: dict, on_line: Callable[[dict], None],
              name: str, timeout: int | float = TIMEOUT,
-             turn_counter: DailyTurnCounter | None = None) -> dict:
+             turn_counter: DailyTurnCounter | None = None, volume: str | None = None) -> dict:
     """Run one turn in the container `name`. Calls on_line(obj) for each JSON line of stdout.
     Returns the last `cinipal_result` object, or {"ok": False, "error": ...}."""
     env = dict(os.environ)
@@ -74,7 +92,7 @@ def run_turn(incident_id: str, turn: str, input_obj: dict, on_line: Callable[[di
 
     try:
         proc = subprocess.Popen(
-            docker_command(incident_id, turn, name), env=env, text=True,
+            docker_command(incident_id, turn, name, volume), env=env, text=True,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=1,
         )
     except OSError as e:
