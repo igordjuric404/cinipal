@@ -10,8 +10,6 @@ import re
 import socket
 import threading
 import time
-import urllib.error
-import urllib.request
 import uuid
 from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -24,6 +22,7 @@ from . import messages as M
 from .actor import ActorResult
 from .agent import TIMEOUT, container_name, run_turn
 from .eventlog import EventLog
+from .outbound import OutboundClient
 from .runbook import Runbooks
 from .store import DEFAULT_ORG_ID, InvalidSessionTransitionError
 from .store import events as store_events
@@ -71,6 +70,7 @@ class Flow:
         self.limit_store = limit_store if limit_store is not None else self.store
         self.paging_adapter = paging_adapter
         self.org_id = org_id
+        self.outbound = OutboundClient(self.store, org_id)
         self.actor_client = actor_client
         self.lock = threading.Lock()
         self.seen_channels: set[str] = set()
@@ -889,15 +889,16 @@ class Flow:
         """Run the approved fix: the path and the parameter come from the fixed table
         (messages.FIX_ACTIONS), never from free text of the agent."""
         fix, plan = p["fix"], p["plan"]
-        req = urllib.request.Request(
-            f"{ORDERS_SYNC_URL}/admin/fix/{plan['path']}", data=json.dumps(plan["params"]).encode(), method="POST",
-            headers={"Content-Type": "application/json", "X-Approved-By": user_id, "X-Proposal-Id": proposal_id},
-        )
         try:
-            with urllib.request.urlopen(req, timeout=30) as r:
-                status = r.status
-        except urllib.error.HTTPError as e:
-            status = e.code
+            status = self.outbound.request(
+                "POST",
+                f"{ORDERS_SYNC_URL}/admin/fix/{plan['path']}",
+                body=json.dumps(plan["params"]).encode(),
+                headers={"Content-Type": "application/json", "X-Approved-By": user_id, "X-Proposal-Id": proposal_id},
+                integration_key=plan["service"],
+                action_id=proposal_id,
+                incident_id=cid,
+            ).status
         except Exception as e:
             self.fail(cid, "The fix call did not reach orders-sync.", str(e))
             return
