@@ -114,6 +114,7 @@ class AuditEvent:
     credential_used: str | None = None
     outcome: str | None = None
     incident_id: str = ""
+    investigation_id: str | None = None
     payload: dict = field(default_factory=dict)
 
     def __post_init__(self) -> None:
@@ -181,6 +182,7 @@ def from_legacy(
     event_id: str | None = None,
     proposal: dict | None = None,
     trigger_source: str | None = None,
+    investigation_id: str | None = None,
 ) -> AuditEvent:
     """Turn an old-style event into an audit event. `proposal` and `trigger_source` fill what the
     event itself does not carry."""
@@ -216,6 +218,7 @@ def from_legacy(
         credential_used=_text(data.get("credential_used")),
         outcome=_outcome(type_, data),
         incident_id=_text(incident_id) or "",
+        investigation_id=investigation_id,
         payload=_payload(category, activity_type, type_, data),
     )
 
@@ -239,7 +242,10 @@ def build_event(
         if investigation_id:
             investigation = store_investigations.get_investigation(store, org_id, investigation_id)
             trigger_source = (investigation or {}).get("trigger_source")
-    return from_legacy(org_id, incident_id, type_, data, proposal=proposal, trigger_source=trigger_source)
+    return from_legacy(
+        org_id, incident_id, type_, data,
+        proposal=proposal, trigger_source=trigger_source, investigation_id=investigation_id,
+    )
 
 
 def legacy_event_id(org_id: str, ts, incident_id, type_, line_number: int) -> str:
