@@ -33,6 +33,7 @@ COPY api ./api
 COPY common ./common
 COPY gateway ./gateway
 COPY secrets_store ./secrets_store
+COPY tools ./tools
 COPY control/*.py ./control/
 COPY control/api ./control/api
 COPY --from=web-build /web/dist ./control/web/dist
