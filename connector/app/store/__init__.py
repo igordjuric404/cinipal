@@ -1,6 +1,6 @@
 """Postgres state store package for the Cinipal connector."""
 
-from . import events, investigations, ledger, migrate, proposals, sessions
+from . import events, investigations, ledger, limits, migrate, proposals, sessions
 from .db import DEFAULT_ORG_ID, DEFAULT_ORG_NAME, PostgresStore, create_org, database_url_from_env, get_org
 from .memory import MemoryDatabase, MemoryStore
 from .sessions import ALLOWED_TRANSITIONS, SESSION_STATUSES, InvalidSessionTransitionError
@@ -20,6 +20,7 @@ __all__ = [
     "get_org",
     "investigations",
     "ledger",
+    "limits",
     "migrate",
     "proposals",
     "sessions",
