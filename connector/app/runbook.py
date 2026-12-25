@@ -349,8 +349,8 @@ class Runbooks:
         if actor is not None:
             if actor.is_bot:
                 return None, "the user is a bot", False
-            if not actor.mapped or not actor.can_approve:
-                return None, self.flow._not_linked_message(actor.reason), True
+            if not actor.has_role() or not actor.can_approve:
+                return None, self.flow._refusal_message(actor, action="approve runbooks"), True
         return user, "", False
 
     def ignored(self, cid: str, what: str, draft_id: str, user_id: str, why: str, source: str) -> None:

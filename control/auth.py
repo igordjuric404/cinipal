@@ -33,6 +33,7 @@ class Principal:
     key_id: str | None = None
     auth_method: str = "oidc"
     session_id: str | None = None
+    kind: str = "person"
 
     @property
     def token_id(self) -> str | None:
