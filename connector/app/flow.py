@@ -117,6 +117,8 @@ class Flow:
         trigger_source: str = "alert",
         starter_id: str | None = None,
         parent_investigation_id: str | None = None,
+        origin: str = "slack",
+        name: str = "",
     ) -> str:
         key = (cid, thread_ts)
         with self.lock:
@@ -133,6 +135,8 @@ class Flow:
             trigger_source=trigger_source,
             starter_id=starter_id,
             parent_investigation_id=parent_investigation_id,
+            origin=origin,
+            name=name,
         )
         with self.lock:
             self.investigations[key] = inv["id"]
@@ -455,6 +459,8 @@ class Flow:
             trigger_class=trigger_class,
             trigger_source=trigger_source,
             starter_id=starter_id,
+            origin="slack",
+            name=name,
         )
         try:
             metering.record_investigation_unit(
@@ -587,6 +593,7 @@ class Flow:
             start_data = {
                 "session_id": session_id, "container": container,
                 "host": socket.gethostname(), "auth": auth, "api_key_source": key_source,
+                "origin": "slack",
             }
             if investigation_id:
                 inv_row = store_investigations.get_investigation(self.store, self.org_id, investigation_id)
@@ -594,6 +601,7 @@ class Flow:
                     start_data["trigger_class"] = inv_row["trigger_class"]
                     start_data["trigger_source"] = inv_row["trigger_source"]
                     start_data["starter_id"] = inv_row["starter_id"]
+                    start_data["origin"] = inv_row.get("origin") or "slack"
             self.events.add(cid, "agent_started", start_data, investigation_id=investigation_id)
 
         def on_line(obj: dict, container: str) -> None:

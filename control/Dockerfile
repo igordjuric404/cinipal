@@ -25,6 +25,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY connector/app/__init__.py ./app/__init__.py
 COPY connector/app/store ./app/store
 COPY db/migrations /opt/cinipal/migrations
+COPY analytics ./analytics
 COPY api ./api
 COPY gateway ./gateway
 COPY control/*.py ./control/
