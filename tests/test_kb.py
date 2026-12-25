@@ -115,3 +115,13 @@ def test_seed_copies_postmortem_skill_and_preserves_volume_edits(tmp_path):
     # Simulate connector restart re-running seed()
     kb.seed(str(kb_dir), str(seed_dir))
     assert tmpl_path.read_text() == custom_text
+
+
+def test_metadata_falls_back_to_plain_files(tmp_path):
+    write(tmp_path, "runbooks/plain.md", "# Plain\n")
+    meta = kb.metadata("runbooks/plain.md", str(tmp_path))
+    assert meta["path"] == "runbooks/plain.md"
+    assert meta["content_type"] == "text/markdown"
+    assert len(meta["sha256"]) == 64
+    assert meta["etag"] == f'"{meta["sha256"]}"'
+    assert meta["size_bytes"] == len("# Plain\n".encode())
