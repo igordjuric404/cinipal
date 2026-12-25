@@ -45,7 +45,7 @@ def _build_config(args: argparse.Namespace) -> OrchestratorConfig:
         large_model=getattr(args, "large_model", "swe-2-1-high"),
         risky_model=getattr(args, "risky_model", "swe-2-1-max"),
         max_attempts=getattr(args, "max_attempts", 2),
-        attempt_timeout_s=getattr(args, "timeout", 1500),
+        attempt_timeout_s=getattr(args, "timeout", 3600),
         review_enabled=not getattr(args, "no_review", False),
         review_model=getattr(args, "review_model", "swe-2-1-max"),
         review_batch_size=getattr(args, "review_every", 3),
@@ -91,11 +91,15 @@ def cmd_run(args: argparse.Namespace) -> int:
     print(f"Run {summary.run_id} finished: {summary.stopped_reason}")
     print(f"  Completed: {', '.join(summary.completed) or 'none'}")
     print(f"  Needs attention: {', '.join(summary.failed_needs_attention) or 'none'}")
+    if summary.failed_attempts:
+        print(f"  Failed attempts: {', '.join(summary.failed_attempts)}")
     if summary.reviews:
         rev_str = ", ".join(f"{r.outcome}({','.join(r.tickets)})" for r in summary.reviews)
         print(f"  Reviews: {rev_str}")
     if summary.report_path:
         print(f"  Report: {summary.report_path}")
+    if args.once and summary.failed_attempts:
+        return 1
     return 0
 
 
@@ -244,7 +248,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="SWE-2.1 model slug for risky core tickets (M01 queue/recovery, M06 redaction, M03 write gate)",
     )
     p_run.add_argument("--max-attempts", type=int, default=2, help="Hard retry cap per ticket (default: 2)")
-    p_run.add_argument("--timeout", type=int, default=1500, help="Wall-clock timeout per attempt in seconds (default: 1500)")
+    p_run.add_argument("--timeout", type=int, default=3600, help="Wall-clock timeout per attempt in seconds (default: 3600)")
     p_run.add_argument("--review-model", default="swe-2-1-max", help="SWE-2.1 model slug for automated local review passes")
     p_run.add_argument(
         "--review-every",

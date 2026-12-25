@@ -44,7 +44,7 @@ class OrchestratorConfig:
     large_model: str = "swe-2-1-high"
     risky_model: str = "swe-2-1-max"
     max_attempts: int = 2
-    attempt_timeout_s: int = 1500
+    attempt_timeout_s: int = 3600
     review_enabled: bool = True
     review_model: str = "swe-2-1-max"
     review_batch_size: int = 3

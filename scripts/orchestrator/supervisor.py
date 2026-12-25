@@ -27,6 +27,7 @@ class RunSummary:
     run_id: str
     completed: list[str] = field(default_factory=list)
     failed_needs_attention: list[str] = field(default_factory=list)
+    failed_attempts: list[str] = field(default_factory=list)
     recovered_on_startup: list[str] = field(default_factory=list)
     reviews: list[ReviewResult] = field(default_factory=list)
     report_path: Path | None = None
@@ -250,8 +251,10 @@ class Orchestrator:
                         ok, detail = False, "exception"
                     if ok:
                         summary.completed.append(tid)
-                    elif detail == "needs-attention":
-                        summary.failed_needs_attention.append(tid)
+                    else:
+                        summary.failed_attempts.append(tid)
+                        if detail == "needs-attention":
+                            summary.failed_needs_attention.append(tid)
 
                 if self.config.review_enabled:
                     should_review, reason = self.state.should_trigger_review(self.config.review_batch_size)

@@ -241,6 +241,10 @@ else:
 # ---------------------------------------------------------------------------
 
 
+def test_default_worker_timeout_is_one_hour(tmp_path):
+    assert OrchestratorConfig(repo_root=tmp_path).attempt_timeout_s == 3600
+
+
 def test_model_routing_risky_core_uses_local_swe21_max(tmp_path):
     cfg = OrchestratorConfig(repo_root=tmp_path)
     for tid, epic in [
@@ -577,8 +581,38 @@ def test_integration_worker_timeout_kills_process_group(tmp_path):
     )
     orch = Orchestrator(cfg)
     summary = orch.run()
+    assert summary.failed_attempts == ["M02-01"]
     assert summary.failed_needs_attention == ["M02-01"]
     assert "timeout" in orch.state.get_ticket("M02-01")["last_error"].lower()
+
+
+def test_cli_once_returns_nonzero_on_failed_attempt(tmp_path, capsys):
+    epics = [{"id": "M02", "slug": "tool-layer", "title": "Tool layer"}]
+    tickets = [
+        {"id": "M02-01", "slug": "failing", "title": "Failing worker", "epic": "M02", "priority": "P0", "size": "S", "depends_on": [], "reqs": ["REQ-1"]},
+    ]
+    repo, _ = _create_test_repo(tmp_path, epics=epics, tickets=tickets, with_remote=False)
+    scenario_path = tmp_path / "scenario.json"
+    calls_log = tmp_path / "calls.jsonl"
+    scenario_path.write_text(json.dumps({
+        "M02-01": {"action": "fail", "message": "simulated worker failure"},
+    }), encoding="utf-8")
+    fake_devin = _create_fake_devin(tmp_path, scenario_path, calls_log)
+
+    rc = cli.main([
+        "--repo", str(repo),
+        "--devin-bin", str(fake_devin),
+        "run",
+        "--workers", "1",
+        "--max-tickets", "1",
+        "--once",
+        "--no-review",
+    ])
+
+    assert rc == 1
+    out = capsys.readouterr().out
+    assert "Completed: none" in out
+    assert "Failed attempts: M02-01" in out
 
 
 def test_integration_continuous_execution_without_pausing(tmp_path):

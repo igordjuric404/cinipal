@@ -42,7 +42,8 @@ python3 scripts/local_orchestrator.py run --workers 3 --push-cadence epic
 | **Standard (L/XL)** | All other `size: L` / `XL` tickets | Free local **SWE-2.1 High** (`--large-model`) | Retry once locally; escalate after 2 local failures |
 | **Standard (S/M)** | All other `size: S` / `M` tickets | Free local **SWE-2.1 Medium** (`--standard-model`) | Retry once locally; escalate after 2 local failures |
 
-- **Timeout:** Each worker attempt is killed (entire process group) after 25 minutes (`--timeout 1500`).
+- **Timeout:** Each worker attempt is killed (entire process group) after 60 minutes (`--timeout 3600`).
+- **`--once` exit status:** A single-pass run exits non-zero when any ticket attempt in that pass fails or times out, even if the ticket still has retry budget remaining.
 - **On 2nd failure:** The ticket is marked `needs-attention` in `.local-orchestrator/state.json`, its worktree `.worktrees/<ticket-id>` is preserved for inspection, and a self-contained escalation bundle is written to `.local-orchestrator/runs/<UTC>/escalations/<ticket-id>/`.
 - **Weekly cloud ACU cap (100 ACU):** Local SWE-2.1 runs consume 0 ACUs. When you hand an escalated ticket to a cloud session, record its ACU spend so the cap is tracked:
   ```bash
