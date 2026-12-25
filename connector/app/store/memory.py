@@ -49,6 +49,8 @@ class MemoryDatabase:
         self.issues: dict[str, dict] = {}
         self.issue_links: dict[tuple[str, str], dict] = {}
         self.issue_proposals: dict[str, dict] = {}
+        self.knowledge_documents: dict[tuple[str, str], dict] = {}
+        self.knowledge_versions: list[dict] = []
         self._event_seq = 0
         self._ledger_seq = 0
         self._hypothesis_history_seq = 0

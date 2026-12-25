@@ -323,7 +323,8 @@ def main() -> None:
     print(f"connector: applied {len(applied)} migrations: {applied}", flush=True)
     store = PostgresStore(database_url)
     try:
-        print(kb.seed(), flush=True)  # feature B: copy missing kb/ seed files into the cinipal-kb volume
+        # Feature B: copy missing kb/ seed files into the cinipal-kb volume and import the volume once.
+        print(kb.seed(store=store, org_id=DEFAULT_ORG_ID), flush=True)
     except Exception as e:
         print(f"KB seed failed: {type(e).__name__}: {e}", flush=True)
     handler, api, judge = build(auth, store=store)
