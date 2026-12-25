@@ -2,14 +2,71 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import signal
 import subprocess
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
 from .config import OrchestratorConfig, is_credential_path
 from .state import StateStore
+
+TRANSIENT_ERROR_RE = re.compile(
+    r"(Error:\s*Agent error:\s*Connection error"
+    r"|send a message to continue retrying"
+    r"|429\s+Too Many Requests"
+    r"|rate[ _-]?limit"
+    r"|502\s+Bad Gateway"
+    r"|503\s+Service Unavailable"
+    r"|504\s+Gateway Timeout"
+    r"|ECONNRESET|ETIMEDOUT|EAI_AGAIN|ConnectionResetError)",
+    re.IGNORECASE,
+)
+
+
+def is_transient_error(text: str) -> str | None:
+    """Return the matched transient network/API error snippet, or None."""
+    if not text:
+        return None
+    m = TRANSIENT_ERROR_RE.search(text)
+    return m.group(0) if m else None
+
+
+def _tail_log_info(log_path: Path, max_bytes: int = 4096) -> tuple[int, str, str]:
+    """Return (file_size, last_nonempty_line, tail_text) for a worker log file."""
+    try:
+        size = log_path.stat().st_size
+        if size == 0:
+            return 0, "", ""
+        with log_path.open("rb") as fh:
+            fh.seek(max(0, size - max_bytes))
+            raw = fh.read().decode("utf-8", errors="replace")
+    except OSError:
+        return 0, "", ""
+    lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
+    last_line = lines[-1] if lines else ""
+    return size, last_line, raw
+
+
+def _kill_process_group(proc: subprocess.Popen[str]) -> None:
+    """Terminate a worker's process group cleanly, escalating to SIGKILL if needed."""
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
 
 
 @dataclass
@@ -28,6 +85,8 @@ class WorkerResult:
     prompt_path: Path
     error: str = ""
     diff_summary: str = ""
+    transient_error: bool = False
+    stalled: bool = False
 
 
 def _git(repo_dir: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
@@ -117,8 +176,11 @@ def build_worker_prompt(
         "5. Do NOT modify locked files (`e2e/`, `agent/fixtures/`, `deploy/sim/`) unless this ticket explicitly "
         "authorizes a lock update.",
         "6. Write focused unit tests in `tests/` covering the ticket's acceptance criteria.",
-        "7. Before finishing, run verification checks (`env -u BASH_ENV make lint` and `env -u BASH_ENV make test`, "
-        "or the relevant pytest subset) and commit your changes cleanly on `work/" + ticket["id"] + "`.",
+        "7. Keep verification fast: run ONLY targeted unit tests for the files you changed (e.g. `pytest tests/test_<relevant>.py` "
+        "or targeted vitest) and lint on changed files — do NOT run full `make test` across the entire repo, because the "
+        "serialized integrator runs the full check suite before committing to `main`. Commit your changes cleanly on `work/"
+        + ticket["id"]
+        + "`.",
         "",
     ]
 
@@ -255,6 +317,8 @@ def run_worker_attempt(
     ]
 
     timed_out = False
+    stalled = False
+    transient_err = False
     returncode = -1
     error_msg = ""
 
@@ -287,30 +351,89 @@ def run_worker_attempt(
             )
 
         state.set_worker_pid(tid, proc.pid)
+        state.update_worker_heartbeat(tid, phase="working", last_line="Started worker", idle_s=0, log_path=log_path)
+        start_ts = time.monotonic()
+        last_growth_ts = start_ts
+        last_hb_ts = start_ts
+        last_size = 0
+        transient_seen_ts: float | None = None
+        transient_match = ""
+        poll_interval = min(1.0, max(0.05, config.attempt_timeout_s / 10.0))
+
         try:
-            returncode = proc.wait(timeout=config.attempt_timeout_s)
-        except subprocess.TimeoutExpired:
-            timed_out = True
-            error_msg = f"Worker exceeded wall-clock timeout ({config.attempt_timeout_s}s); killed process group."
-            log_fh.write(f"\n[orchestrator] {error_msg}\n")
-            log_fh.flush()
-            try:
-                os.killpg(proc.pid, signal.SIGTERM)
-            except ProcessLookupError:
-                pass
-            try:
-                proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                try:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                proc.wait(timeout=5)
-            returncode = -15
+            while True:
+                rc = proc.poll()
+                if rc is not None:
+                    returncode = rc
+                    break
+
+                now = time.monotonic()
+                elapsed = now - start_ts
+
+                if elapsed >= config.attempt_timeout_s:
+                    timed_out = True
+                    error_msg = f"Worker exceeded wall-clock timeout ({config.attempt_timeout_s}s); killed process group."
+                    log_fh.write(f"\n[orchestrator] {error_msg}\n")
+                    log_fh.flush()
+                    _kill_process_group(proc)
+                    returncode = -15
+                    break
+
+                size, last_line, tail_text = _tail_log_info(log_path)
+                if size > last_size:
+                    last_size = size
+                    last_growth_ts = now
+                    transient_seen_ts = None
+                    transient_match = ""
+
+                idle_s = now - last_growth_ts
+
+                # Fast detection of hung transient/connection errors (e.g. "Connection error, send a message to continue retrying")
+                matched = is_transient_error(tail_text)
+                if matched:
+                    if transient_seen_ts is None:
+                        transient_seen_ts = now
+                        transient_match = matched
+                    elif (now - transient_seen_ts) >= config.transient_error_grace_s:
+                        transient_err = True
+                        error_msg = (
+                            f"Detected hung transient error ({transient_match}) idle for "
+                            f"{int(now - transient_seen_ts)}s; killed process group for auto-retry."
+                        )
+                        log_fh.write(f"\n[orchestrator] {error_msg}\n")
+                        log_fh.flush()
+                        _kill_process_group(proc)
+                        returncode = -15
+                        break
+
+                # Idle / silent stall watchdog
+                if config.idle_timeout_s > 0 and idle_s >= config.idle_timeout_s:
+                    stalled = True
+                    error_msg = (
+                        f"Worker stalled with no output for {int(idle_s)}s "
+                        f"(idle_timeout={config.idle_timeout_s}s); killed process group."
+                    )
+                    log_fh.write(f"\n[orchestrator] {error_msg}\n")
+                    log_fh.flush()
+                    _kill_process_group(proc)
+                    returncode = -15
+                    break
+
+                if (now - last_hb_ts) >= max(2.0, min(10.0, float(config.heartbeat_interval_s))):
+                    state.update_worker_heartbeat(
+                        tid,
+                        phase="working",
+                        last_line=last_line,
+                        idle_s=int(idle_s),
+                        log_path=log_path,
+                    )
+                    last_hb_ts = now
+
+                time.sleep(poll_interval)
         finally:
             state.set_worker_pid(tid, None)
 
-    if not timed_out and returncode == 0:
+    if not timed_out and not stalled and not transient_err and returncode == 0:
         commit_err = _commit_dirty_worktree(worktree_path, tid)
         if commit_err:
             return WorkerResult(
@@ -365,6 +488,8 @@ def run_worker_attempt(
         )
 
     tail = log_path.read_text(encoding="utf-8", errors="replace")[-4000:]
+    if not transient_err and is_transient_error(tail):
+        transient_err = True
     if not error_msg:
         error_msg = f"Devin CLI exited with code {returncode}.\n{tail}"
     summary = diff_summary(worktree_path, config.main_branch, branch)
@@ -383,4 +508,6 @@ def run_worker_attempt(
         prompt_path=prompt_path,
         error=error_msg,
         diff_summary=summary,
+        transient_error=transient_err,
+        stalled=stalled,
     )

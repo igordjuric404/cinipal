@@ -29,6 +29,20 @@ RISKY_CORE_TICKETS: frozenset[str] = frozenset({
 RISKY_CORE_EPICS: frozenset[str] = frozenset({"M03", "M06"})
 
 LOCKED_PREFIXES: tuple[str, ...] = ("e2e/", "agent/fixtures/", "deploy/sim/")
+
+# Human-review checkpoints required before the unattended run may continue past
+# durability, external-write, or live-paging boundaries. Values are stable checkpoint names.
+CHECKPOINT_AFTER_COMPLETION: dict[str, str] = {
+    "M01-04": "m01-durable-recovery",
+}
+CHECKPOINT_BEFORE_DISPATCH: dict[str, str] = {
+    "M03-08": "external-writes",
+    "M08-10": "live-paging",
+}
+CHECKPOINT_NAMES: frozenset[str] = frozenset(CHECKPOINT_AFTER_COMPLETION.values()) | frozenset(
+    CHECKPOINT_BEFORE_DISPATCH.values()
+)
+
 SHARED_CORE_DIRS: tuple[str, ...] = (
     "connector/app/",
     "api/",
@@ -49,6 +63,11 @@ class OrchestratorConfig:
     risky_model: str = "swe-2-1-max"
     max_attempts: int = 2
     attempt_timeout_s: int = 3600
+    idle_timeout_s: int = 300
+    transient_error_grace_s: int = 15
+    max_transient_retries: int = 2
+    transient_backoff_s: int = 15
+    heartbeat_interval_s: int = 30
     review_enabled: bool = True
     review_model: str = "swe-2-1-max"
     review_batch_size: int = 3
@@ -59,6 +78,7 @@ class OrchestratorConfig:
     main_branch: str = "main"
     exclude_epics: tuple[str, ...] = ()
     only_epics: tuple[str, ...] | None = None
+    allowed_checkpoints: tuple[str, ...] = ()
     state_dir: Path | None = None
     worktree_dir: Path | None = None
     check_commands: list[list[str]] | None = None
@@ -85,6 +105,11 @@ class OrchestratorConfig:
         if self.only_epics and set(self.only_epics) & set(self.exclude_epics):
             overlap = sorted(set(self.only_epics) & set(self.exclude_epics))
             raise ValueError(f"Epics in both --only-epic and --exclude-epic: {', '.join(overlap)}")
+        unknown_checkpoints = sorted(set(self.allowed_checkpoints) - set(CHECKPOINT_NAMES))
+        if unknown_checkpoints:
+            raise ValueError(
+                f"Unknown checkpoint(s): {', '.join(unknown_checkpoints)}; expected one of {', '.join(sorted(CHECKPOINT_NAMES))}"
+            )
         if self.state_dir is None:
             self.state_dir = self.repo_root / ".local-orchestrator"
         else:
@@ -105,6 +130,14 @@ class OrchestratorConfig:
     @property
     def runs_dir(self) -> Path:
         return self.state_dir / "runs"
+
+    @property
+    def live_status_file(self) -> Path:
+        return self.state_dir / "live-status.json"
+
+    @property
+    def events_file(self) -> Path:
+        return self.state_dir / "events.jsonl"
 
 
 def apply_epic_filter_file(config: OrchestratorConfig) -> bool:

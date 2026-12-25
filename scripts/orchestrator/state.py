@@ -170,6 +170,128 @@ class StateStore:
                 self.data["tickets"][ticket_id]["updated_at"] = utc_now_iso()
                 self.save()
 
+    def update_worker_heartbeat(
+        self,
+        ticket_id: str,
+        *,
+        phase: str = "working",
+        last_line: str = "",
+        idle_s: int = 0,
+        log_path: Path | None = None,
+    ) -> None:
+        """Update live telemetry for a running worker (saved atomically)."""
+        with self._lock:
+            if ticket_id not in self.data["tickets"]:
+                return
+            rec = self.data["tickets"][ticket_id]
+            rec["phase"] = phase
+            rec["idle_s"] = int(idle_s)
+            if last_line:
+                rec["last_log_line"] = last_line[:240]
+            if log_path is not None:
+                rec["log_path"] = str(log_path)
+            rec["last_heartbeat_at"] = utc_now_iso()
+            self.save()
+
+    def rollback_transient_attempt(self, ticket_id: str, *, error: str) -> None:
+        """Undo attempt counter increment after a transient network/API error so retries don't burn attempts."""
+        with self._lock:
+            rec = self.data["tickets"].get(ticket_id)
+            if not rec:
+                return
+            rec["attempts"] = max(0, int(rec.get("attempts", 1)) - 1)
+            rec["status"] = "retrying-transient"
+            rec["phase"] = "retrying"
+            rec["pid"] = None
+            rec["last_error"] = error[:1000]
+            rec["transient_retries"] = int(rec.get("transient_retries", 0)) + 1
+            rec["updated_at"] = utc_now_iso()
+            self.save()
+
+    def record_event(self, kind: str, ticket_id: str, message: str) -> None:
+        """Append a structured timeline event to .local-orchestrator/events.jsonl."""
+        events_path = self.path.parent / "events.jsonl"
+        entry = {
+            "at": utc_now_iso(),
+            "kind": kind,
+            "ticket_id": ticket_id,
+            "message": message[:500],
+        }
+        with self._lock:
+            try:
+                events_path.parent.mkdir(parents=True, exist_ok=True)
+                with events_path.open("a", encoding="utf-8") as fh:
+                    fh.write(json.dumps(entry, sort_keys=True) + "\n")
+            except OSError:
+                pass
+
+    def read_recent_events(self, limit: int = 12) -> list[dict[str, Any]]:
+        """Read the most recent timeline events from events.jsonl."""
+        events_path = self.path.parent / "events.jsonl"
+        if not events_path.exists():
+            return []
+        try:
+            lines = events_path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            return []
+        out: list[dict[str, Any]] = []
+        for raw in lines[-limit:]:
+            try:
+                out.append(json.loads(raw))
+            except json.JSONDecodeError:
+                continue
+        return out
+
+    def write_live_status(
+        self,
+        *,
+        run_id: str,
+        active_ticket_ids: list[str],
+        skipped: dict[str, str],
+        completed: list[str],
+        failed_needs_attention: list[str],
+        max_workers: int,
+    ) -> None:
+        """Write an atomic live-status.json snapshot for `status` and `watch`."""
+        live_path = self.path.parent / "live-status.json"
+        with self._lock:
+            workers: list[dict[str, Any]] = []
+            for tid in active_ticket_ids:
+                rec = self.data["tickets"].get(tid, {})
+                workers.append({
+                    "ticket_id": tid,
+                    "model": rec.get("model", ""),
+                    "attempt": rec.get("attempts", 0),
+                    "phase": rec.get("phase", "working"),
+                    "pid": rec.get("pid"),
+                    "pid_alive": _pid_alive(rec.get("pid")),
+                    "started_at": rec.get("started_at", ""),
+                    "idle_s": rec.get("idle_s", 0),
+                    "last_log_line": rec.get("last_log_line", ""),
+                    "log_path": rec.get("log_path", ""),
+                })
+            snapshot = {
+                "run_id": run_id,
+                "updated_at": utc_now_iso(),
+                "orchestrator_pid": os.getpid(),
+                "max_workers": max_workers,
+                "active_workers": workers,
+                "skipped": dict(sorted(skipped.items())),
+                "completed_count": len(completed),
+                "completed": list(completed[-10:]),
+                "needs_attention_count": len(failed_needs_attention),
+                "needs_attention": list(failed_needs_attention[-10:]),
+            }
+            try:
+                live_path.parent.mkdir(parents=True, exist_ok=True)
+                fd, tmp_name = tempfile.mkstemp(prefix=".live-", suffix=".tmp", dir=str(live_path.parent))
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    fh.write(json.dumps(snapshot, indent=2, sort_keys=True) + "\n")
+                    fh.flush()
+                os.replace(tmp_name, live_path)
+            except OSError:
+                pass
+
     def mark_completed(self, ticket_id: str, *, commit_sha: str, model: str) -> None:
         with self._lock:
             rec = self.data["tickets"].setdefault(ticket_id, {"attempts": 1, "history": []})
