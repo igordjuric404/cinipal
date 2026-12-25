@@ -1,0 +1,254 @@
+"""Connection save-verify-rollback application flow."""
+
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass, field
+from typing import Any, Mapping
+
+from secrets_store import SECRET_PURPOSES, SecretStore, redact_text
+
+from .base import (
+    ConfigValidationError,
+    ConnectorPlugin,
+    HealthResult,
+    SecretValues,
+    redact_with_secrets,
+    validate_plugin_config,
+)
+from .plugins import built_in_plugins
+from .store import ConnectionRecord, ConnectionStoreBase, normalize_environments
+
+
+class ConnectionValidationError(ValueError):
+    """A connection request failed validation before persistence."""
+
+
+@dataclass(frozen=True)
+class ConnectionSaveResult:
+    """Outcome of one save. ``error`` and ``health.detail`` are redacted and contain no secret."""
+
+    connection: ConnectionRecord
+    ok: bool
+    health: HealthResult | None = None
+    error: str = ""
+    rolled_back: Mapping[str, int | None] = field(default_factory=dict)
+    created: bool = False
+
+    def public_dict(self) -> dict[str, Any]:
+        return {
+            "connection": self.connection.public_dict(),
+            "ok": self.ok,
+            "health": {
+                "ok": self.health.ok,
+                "detail": self.health.detail,
+                "latency_ms": self.health.latency_ms,
+            } if self.health else None,
+            "error": self.error,
+            "rolled_back": dict(self.rolled_back),
+            "created": self.created,
+        }
+
+
+def normalize_credentials(credentials: Mapping[str, str | bytes] | None) -> dict[str, str | bytes]:
+    if credentials is None:
+        return {}
+    if not isinstance(credentials, Mapping):
+        raise ConnectionValidationError("credentials must be an object keyed by purpose")
+    normalized: dict[str, str | bytes] = {}
+    for raw_purpose, value in credentials.items():
+        purpose = str(raw_purpose or "").strip().lower()
+        if purpose not in SECRET_PURPOSES:
+            raise ConnectionValidationError("credential purpose must be one of read, write or mcp_auth")
+        if isinstance(value, bytes):
+            if not value:
+                raise ConnectionValidationError(f"credential {purpose} must not be empty")
+            normalized[purpose] = value
+        elif isinstance(value, str):
+            if not value.strip():
+                raise ConnectionValidationError(f"credential {purpose} must not be empty")
+            normalized[purpose] = value
+        else:
+            raise ConnectionValidationError(f"credential {purpose} must be text or bytes")
+    return normalized
+
+
+def validate_connection_input(name: str, environments) -> tuple[str, tuple[str, ...]]:
+    clean_name = str(name or "").strip()
+    if not clean_name:
+        raise ConnectionValidationError("connection name must not be blank")
+    if len(clean_name) > 120:
+        raise ConnectionValidationError("connection name must be at most 120 characters")
+    try:
+        envs = normalize_environments(environments)
+    except ValueError as exc:
+        raise ConnectionValidationError(str(exc)) from exc
+    return clean_name, envs
+
+
+def redact_health_text(text: object, secrets: SecretValues) -> str:
+    """Apply exact-credential redaction first, then the shared token/env redactor."""
+    return redact_text(redact_with_secrets(text, secrets))
+
+
+class ConnectionService:
+    """Application service implementing REQ-INT-001 and REQ-INT-004."""
+
+    def __init__(
+        self,
+        connections: ConnectionStoreBase,
+        secret_store: SecretStore,
+        plugins: Mapping[str, ConnectorPlugin] | None = None,
+    ):
+        self.connections = connections
+        self.secret_store = secret_store
+        self.plugins = dict(plugins if plugins is not None else built_in_plugins())
+
+    def plugin_for(self, plugin_id: str) -> ConnectorPlugin:
+        key = str(plugin_id or "").strip()
+        plugin = self.plugins.get(key)
+        if plugin is None:
+            raise ConnectionValidationError(f"unknown connection plugin: {key or '<empty>'}")
+        return plugin
+
+    def validate(self, *, name: str, plugin_id: str, environments, config: Mapping[str, Any],
+                 credentials: Mapping[str, str | bytes] | None) -> tuple[str, tuple[str, ...], ConnectorPlugin, dict[str, str | bytes]]:
+        clean_name, envs = validate_connection_input(name, environments)
+        plugin = self.plugin_for(plugin_id)
+        try:
+            validate_plugin_config(plugin, config)
+        except ConfigValidationError as exc:
+            raise ConnectionValidationError(str(exc)) from exc
+        return clean_name, envs, plugin, normalize_credentials(credentials)
+
+    def save(
+        self,
+        org_id: str,
+        *,
+        name: str,
+        plugin_id: str,
+        environments=None,
+        config: Mapping[str, Any] | None = None,
+        credentials: Mapping[str, str | bytes] | None = None,
+        connection_id: str | None = None,
+        write_enabled: bool | None = None,
+    ) -> ConnectionSaveResult:
+        """Validate, persist, verify, then either mark healthy or roll credentials back.
+
+        Schema and input validation happen before the first write. The connection row is
+        deliberately committed as ``unverified`` before ``health()`` runs, so a plugin can
+        observe the row and a crashed verification never looks like a verified save.
+        """
+        raw_config = config if config is not None else {}
+        plugin_key = str(plugin_id or "").strip()
+        clean_name, envs, plugin, secret_values = self.validate(
+            name=name,
+            plugin_id=plugin_id,
+            environments=environments,
+            config=raw_config,
+            credentials=credentials,
+        )
+        config = dict(raw_config)
+
+        created = connection_id is None
+        if created:
+            connection = self.connections.create_connection(
+                org_id,
+                clean_name,
+                plugin_key,
+                envs,
+                config,
+                write_enabled=bool(write_enabled) if write_enabled is not None else False,
+            )
+        else:
+            connection = self.connections.update_connection(
+                str(connection_id),
+                org_id,
+                name=clean_name,
+                plugin=plugin_key,
+                environments=envs,
+                config=config,
+                status="unverified",
+                write_enabled=write_enabled,
+            )
+
+        previous_active = {
+            purpose: self.secret_store.active_secret(connection.id, purpose, org=org_id)
+            for purpose in secret_values
+        }
+        for purpose, value in secret_values.items():
+            self.secret_store.put(org_id, connection.id, purpose, value)
+
+        started = time.monotonic()
+        try:
+            health = plugin.health(config, secret_values)
+        except Exception as exc:
+            elapsed = int((time.monotonic() - started) * 1000)
+            health = HealthResult(False, f"health check raised {type(exc).__name__}: {exc}", elapsed)
+        if health.latency_ms <= 0:
+            health = HealthResult(health.ok, health.detail, int((time.monotonic() - started) * 1000))
+        detail = redact_health_text(health.detail or ("ok" if health.ok else "health check failed"), secret_values)
+        health = HealthResult(bool(health.ok), detail, max(0, int(health.latency_ms)))
+
+        if health.ok:
+            self.connections.record_health(
+                org_id,
+                connection.id,
+                ok=True,
+                detail_redacted=detail,
+                latency_ms=health.latency_ms,
+                status="healthy",
+            )
+            connection = self.connections.get_connection(connection.id, org_id=org_id) or connection
+            return ConnectionSaveResult(connection, True, health, created=created)
+
+        rolled_back: dict[str, int | None] = {}
+        for purpose in secret_values:
+            self.secret_store.rollback(connection.id, purpose, org=org_id)
+            previous = previous_active.get(purpose)
+            if previous is not None:
+                self.secret_store.activate(previous.id)
+            rolled_back[purpose] = previous.version if previous is not None else None
+        self.connections.record_health(
+            org_id,
+            connection.id,
+            ok=False,
+            detail_redacted=detail,
+            latency_ms=health.latency_ms,
+            status=None,
+        )
+        connection = self.connections.get_connection(connection.id, org_id=org_id) or connection
+        return ConnectionSaveResult(connection, False, health, error=detail, rolled_back=rolled_back, created=created)
+
+    def check_health(self, org_id: str, connection_id: str) -> ConnectionSaveResult:
+        """Re-run health using the active read credential and store healthy/unhealthy status.
+
+        Save failures intentionally leave the row unverified. This separate check is the
+        operation that classifies an existing connection as healthy or unhealthy.
+        """
+        connection = self.connections.get_connection(connection_id, org_id=org_id)
+        if connection is None:
+            raise KeyError(connection_id)
+        plugin = self.plugin_for(connection.plugin)
+        secret_values: dict[str, bytes] = {}
+        active = self.secret_store.active_secret(connection.id, "read", org=org_id)
+        if active is not None:
+            secret_values["read"] = self.secret_store.get_for_use(active.id, "tool_server")
+        started = time.monotonic()
+        try:
+            health = plugin.health(connection.config, secret_values)
+        except Exception as exc:
+            health = HealthResult(False, f"health check raised {type(exc).__name__}: {exc}",
+                                  int((time.monotonic() - started) * 1000))
+        detail = redact_health_text(health.detail or ("ok" if health.ok else "health check failed"), secret_values)
+        health = HealthResult(bool(health.ok), detail, max(0, int(health.latency_ms)))
+        self.connections.record_health(
+            org_id,
+            connection.id,
+            ok=health.ok,
+            detail_redacted=detail,
+            latency_ms=health.latency_ms,
+            status="healthy" if health.ok else "unhealthy",
+        )
+        updated = self.connections.get_connection(connection.id, org_id=org_id) or connection
+        return ConnectionSaveResult(updated, health.ok, health, error="" if health.ok else detail)
