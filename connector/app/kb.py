@@ -14,6 +14,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import shutil
 import threading
 import uuid
@@ -47,6 +48,37 @@ _NOTE_REF_RE = re.compile(r"incidents/([A-Za-z0-9._-]+?\.md)")
 
 def root(kb_dir: str | None = None) -> str:
     return kb_dir or KB_DIR
+
+
+# The connector and agent containers share the read-only KB mount. This dot file is
+# not part of the knowledge set; it only authenticates the snippet search route.
+KNOWLEDGE_SEARCH_TOKEN_FILE = ".knowledge-search-token"
+
+
+def knowledge_search_token(kb_dir: str | None = None) -> str:
+    """The shared token of the internal knowledge-search route.
+
+    An explicit KNOWLEDGE_SEARCH_TOKEN wins (useful in tests). Otherwise the token
+    lives in a dot file in the KB volume, so agent containers need no extra env keys
+    (the locked container contract has an exact env allowlist).
+    """
+    explicit = os.environ.get("KNOWLEDGE_SEARCH_TOKEN", "").strip()
+    if explicit:
+        return explicit
+    path = os.path.join(root(kb_dir), KNOWLEDGE_SEARCH_TOKEN_FILE)
+    try:
+        with open(path, encoding="utf-8") as f:
+            token = f.read().strip()
+        if len(token) >= 20:
+            return token
+    except OSError:
+        pass
+    token = secrets.token_urlsafe(32)
+    try:
+        _atomic_write(path, token + "\n")
+    except OSError as e:
+        print(f"knowledge search token file could not be written: {type(e).__name__}: {e}", flush=True)
+    return token
 
 
 # ---------- seeding ----------
@@ -192,12 +224,13 @@ def import_volume_documents(base: str, store, org_id: str = DEFAULT_ORG_ID,
         except OSError:
             counts["unreadable"] += 1
             continue
+        text = data.decode("utf-8", errors="replace")
         try:
             result = knowledge.put_document_version(
                 store,
                 org_id,
                 path=rel,
-                body=data.decode("utf-8", errors="replace"),
+                body=text,
                 source="seed" if rel in seeds else "volume-import",
                 created_by="seed" if rel in seeds else "volume-import",
                 skip_if_same=True,
@@ -205,6 +238,8 @@ def import_volume_documents(base: str, store, org_id: str = DEFAULT_ORG_ID,
         except ValueError as e:
             print(f"KB knowledge import skipped {rel}: {e}", flush=True)
             continue
+        if rel.startswith("runbooks/") and not rel.startswith("runbooks/history/") and rel.endswith(".md"):
+            knowledge.sync_alert_links(store, org_id, rel, front_matter_alerts(text))
         counts["created_documents"] += 1 if result["created_document"] else 0
         counts["created_versions"] += 1 if result["created_version"] else 0
     return counts
@@ -224,6 +259,34 @@ def front_matter(text: str) -> dict[str, str]:
         if sep:
             out[key.strip().lower()] = value.strip().strip("\"'")
     return {}  # no closing line: not front matter
+
+
+def front_matter_list(text: str, key: str) -> list[str]:
+    """An inline front-matter list (`key: [one, two]`) as clean strings."""
+    raw = front_matter(text).get(key.strip().lower(), "")
+    if not raw:
+        return []
+    value = raw.strip()
+    if value.startswith("[") and value.endswith("]"):
+        value = value[1:-1]
+    parts = value.split(",") if "," in value else value.split()
+    return [part.strip().strip("\"'") for part in parts if part.strip().strip("\"'")]
+
+
+def front_matter_alerts(text: str) -> list[str]:
+    """The `alerts:` front-matter key of a runbook."""
+    return front_matter_list(text, "alerts")
+
+
+_ALERT_RULE_RE = re.compile(r"Alert firing:\s*`*([A-Za-z0-9][A-Za-z0-9_. -]*)`*", re.IGNORECASE)
+
+
+def alert_rule_from_text(alert_text: str) -> str | None:
+    """The Grafana rule name in the stand-in's alert message, or None."""
+    match = _ALERT_RULE_RE.search(str(alert_text or ""))
+    if not match:
+        return None
+    return knowledge.clean_alert_rule(match.group(1).strip())
 
 
 def _read(path: str, limit: int = 20000) -> str:

@@ -190,13 +190,18 @@ run_claude() {
     "Bash(python*)" "Bash(perl*)" "Bash(curl *)" "Bash(wget *)"
   )
 
+  # The investigate turn must search first, so it has no Grep or Glob. Later turns of the
+  # same incident keep them (their prompts still use them).
+  local file_tools="Bash,Read,Grep,Glob"
+  [ "$turn" = investigate ] && file_tools="Bash,Read"
+
   local args=(
     -p
     --output-format stream-json --verbose
     --model "${AGENT_MODEL:-sonnet}"
     --permission-mode dontAsk
-    --tools "Bash,Read,Grep,Glob"
-    --allowedTools "Bash(cinipal-logs *)" "Bash(cinipal-metrics *)" "Read(//kb/**)"
+    --tools "$file_tools"
+    --allowedTools "Bash(cinipal-logs *)" "Bash(cinipal-metrics *)" "Bash(cinipal-knowledge *)" "Read(//kb/**)"
     --disallowedTools "${deny[@]}"
     --json-schema "$(cat "$APP/schema-$turn.json")"
     "${session_args[@]}"

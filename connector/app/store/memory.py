@@ -55,8 +55,11 @@ class MemoryDatabase:
         self.knowledge_documents: dict[tuple[str, str], dict] = {}
         self.knowledge_versions: list[dict] = []
         self.knowledge_proposals: dict[str, dict] = {}
+        self.knowledge_alert_links: dict[tuple[str, str], dict] = {}
         self.skills: dict[tuple[str, str], dict] = {}
         self.skill_files: dict[tuple[str, str], dict] = {}
+        self.tool_policies: dict[tuple[str, str, str, str | None], dict] = {}
+        self.worker_policies: dict[tuple[str, str], dict] = {}
         self._event_seq = 0
         self._ledger_seq = 0
         self._hypothesis_history_seq = 0

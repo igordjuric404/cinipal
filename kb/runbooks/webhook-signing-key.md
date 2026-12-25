@@ -1,3 +1,8 @@
+---
+alerts: [PaymentWebhookFailures]
+summary: PaymentWebhookFailures runbook for payment callback signatures rejected after a signing-key rotation; reload_signing_key with the missing kid.
+---
+
 # Runbook: payment callbacks fail the signature check (payment-webhook)
 
 Alert: `PaymentWebhookFailures` (`payment_webhook_failure_ratio > 0.2`).

@@ -21,7 +21,13 @@ from typing import Any, Callable
 from slack_sdk import WebClient
 
 from connectors.demo import ensure_builtin_connections_for_store
-from tools.registry import ToolBlockedError, demo_connection_id, registry_for_store, seed_builtin_tools
+from tools.registry import (
+    ToolBlockedError,
+    ToolPermission,
+    demo_connection_id,
+    registry_for_store,
+    seed_builtin_tools,
+)
 
 from . import audit, budget, caps, causal, kb, limits, metering
 from . import messages as M
@@ -32,6 +38,7 @@ from .feedback import FeedbackHandler
 from .issues import Issues
 from .knowledge_proposals import KnowledgeProposals
 from .outbound import OutboundClient
+from .policy import policy_store_for_store, seed_default_policies
 from .runbook import Runbooks
 from .store import DEFAULT_ORG_ID, InvalidSessionTransitionError
 from .store import action_history as store_action_history
@@ -39,6 +46,7 @@ from .store import channel_settings as store_channel_settings
 from .store import events as store_events
 from .store import hypotheses as store_hypotheses
 from .store import investigations as store_investigations
+from .store import knowledge as store_knowledge
 from .store import ledger as store_ledger
 from .store import limits as store_limits
 from .store import proposals as store_proposals
@@ -117,6 +125,7 @@ class Flow:
         paging_adapter=None,
         clock: Callable[[], datetime] | None = None,
         tool_registry=None,
+        policy_store=None,
     ):
         self.client = client
         self.bot_user_id = bot_user_id
@@ -133,6 +142,9 @@ class Flow:
         if tool_registry is None:
             ensure_builtin_connections_for_store(self.store, org_id)
             seed_builtin_tools(self.tool_registry, org_id)
+        self.policy_store = policy_store or policy_store_for_store(self.store)
+        if policy_store is None:
+            seed_default_policies(self.policy_store, org_id, registry=self.tool_registry)
         self.lock = threading.Lock()
         self.seen_channels: set[str] = set()
         self.investigations: dict[tuple[str, str], str] = {}  # (channel id, thread_ts) -> investigation id
@@ -214,6 +226,7 @@ class Flow:
             "fix": fix,
             "plan": M.fix_plan(fix),
             "investigation_id": row["investigation_id"],
+            "frozen_permission": row.get("frozen_permission"),
         }
 
     def ensure_investigation(
@@ -778,6 +791,25 @@ class Flow:
             time.sleep(2)
         return ""
 
+    def linked_runbook_input(self, alert_text: str) -> dict | None:
+        """The alert-linked runbook for an investigate input, capped per file at 20,000 chars."""
+        rule = kb.alert_rule_from_text(alert_text)
+        if not rule:
+            return None
+        try:
+            linked = store_knowledge.linked_document_for_alert(self.store, self.org_id, rule)
+        except Exception as e:
+            print(f"knowledge alert-link lookup failed: {M.redact(e)}", flush=True)
+            return None
+        if not linked:
+            return None
+        return {
+            "alert_rule": rule,
+            "path": linked["path"],
+            "title": linked.get("title") or "",
+            "text": str(linked.get("text") or "")[:20000],
+        }
+
     def run_incident(self, cid: str, name: str) -> None:
         judge_user = self.get_judge_starter(cid) if self.get_judge_starter else None
         actor = None
@@ -1035,9 +1067,19 @@ class Flow:
         inv_id: str,
         step_run: dict,
     ) -> dict:
-        result = self.agent_turn(cid, "investigate", status_ts, {
+        input_obj = {
             "incident_id": cid, "channel_name": name, "alert_text": alert_text, "started_at": now_iso(),
+        }
+        linked_runbook = self.linked_runbook_input(alert_text)
+        if linked_runbook:
+            input_obj["linked_runbook"] = linked_runbook
+        self.events.add(cid, "investigate_input", {
+            "alert_rule": kb.alert_rule_from_text(alert_text),
+            "linked_runbook_path": linked_runbook.get("path") if linked_runbook else None,
+            "linked_runbook_text": linked_runbook.get("text") if linked_runbook else "",
         }, investigation_id=inv_id)
+        result = self.agent_turn(cid, "investigate", status_ts, input_obj,
+                                 investigation_id=inv_id)
         if result is None:
             self._transition_session(inv_id, "failed")
             hook = self.on_investigate_failed
@@ -1123,9 +1165,10 @@ class Flow:
             target_warning = rc_info.get("fix_target_mismatch")
             plan = M.fix_plan(fix)
             blocked_error = None
+            frozen_perm = None
             if plan["runnable"]:
                 try:
-                    self._request_action_for_plan(plan)
+                    frozen_perm = self._request_action_for_plan(plan)
                 except ToolBlockedError as e:
                     blocked_error = str(e)
             ts = None
@@ -1148,6 +1191,7 @@ class Flow:
                         self.proposals[proposal_id] = {
                             "state": prop_state, "channel": cid, "ts": ts or "", "fix": fix, "plan": plan,
                             "investigation_id": inv_id,
+                            "frozen_permission": frozen_perm.value if frozen_perm is not None else None,
                         }
                     store_proposals.create_proposal(
                         self.store,
@@ -1161,6 +1205,7 @@ class Flow:
                         params=plan["params"],
                         reason=str(fix.get("reason") or ""),
                         state=prop_state,
+                        frozen_permission=frozen_perm.value if frozen_perm is not None else None,
                     )
                     if late and ts:
                         self.update_quiet(
@@ -1310,13 +1355,22 @@ class Flow:
             self.update_quiet(cid, p["ts"], M.fix_proposal_message(p["fix"], pid, f"*{text}*"))
         self.events.add(cid, "proposals_ended", {"reset": reset, "pending_proposals": len(stale)})
 
-    def _request_action_for_plan(self, plan: dict):
-        """Check the registry permission for the demo write tool behind this fix plan."""
+    def _request_action_for_plan(self, plan: dict, *, task_id: str | None = None) -> ToolPermission:
+        """Check registry and policy effective permission for the demo write tool behind this fix plan."""
         connection_id = demo_connection_id(plan.get("service"))
         row = None
         if connection_id:
             row = self.tool_registry.find_by_name(self.org_id, connection_id, str(plan.get("action") or ""))
-        return self.tool_registry.request_action(row.id if row else None, org_id=self.org_id)
+        self.tool_registry.request_action(row.id if row else None, org_id=self.org_id)
+        perm = self.policy_store.effective_permission(
+            row if row is not None else str(plan.get("action") or ""),
+            task_id=task_id,
+            org_id=self.org_id,
+            registry=self.tool_registry,
+        )
+        if perm is ToolPermission.BLOCKED:
+            raise ToolBlockedError(row.id if row else plan.get("action"), self.org_id)
+        return perm
 
     def _ended_text(self, p: dict) -> str | None:
         """Call with self.lock held. The text when the proposal belongs to an ended judge

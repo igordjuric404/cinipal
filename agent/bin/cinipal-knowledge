@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# Read-only relevance search of the knowledge store. GET requests only.
+# Usage: cinipal-knowledge search '<query>' [--limit 5]
+# Output: one JSON object per hit: {"path":...,"title":...,"snippet":...}. Never full text.
+set -euo pipefail
+
+usage() { echo "usage: cinipal-knowledge search '<query>' [--limit 5]" >&2; exit 2; }
+
+[ $# -ge 1 ] || usage
+command_name="$1"; shift
+[ "$command_name" = "search" ] || usage
+[ $# -ge 1 ] || usage
+query="$1"; shift
+[ -n "$query" ] || usage
+case "$query" in -*) usage ;; esac
+
+limit="5"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --limit) [ $# -ge 2 ] || usage; limit="$2"; shift 2 ;;
+    *) usage ;;
+  esac
+done
+
+[[ "$limit" =~ ^[0-9]{1,2}$ ]] && [ "$limit" -ge 1 ] && [ "$limit" -le 20 ] \
+  || { echo "refused: --limit must be 1 to 20" >&2; exit 2; }
+
+# Unit tests point this at a static JSON object of the same shape as the search API answer.
+if [ -n "${CINIPAL_KNOWLEDGE_FAKE_INDEX:-}" ]; then
+  [ -r "$CINIPAL_KNOWLEDGE_FAKE_INDEX" ] || { echo "error: fake index is not readable" >&2; exit 1; }
+  body="$(cat "$CINIPAL_KNOWLEDGE_FAKE_INDEX")"
+else
+  url="${KNOWLEDGE_SEARCH_URL:-http://connector:8070/internal/knowledge/search}"
+  token="${KNOWLEDGE_SEARCH_TOKEN:-}"
+  if [ -z "$token" ] && [ -r /kb/.knowledge-search-token ]; then
+    token="$(tr -d "\r\n" < /kb/.knowledge-search-token)"
+  fi
+  [[ "$url" =~ ^https?:// ]] || { echo "refused: knowledge search URL is not http(s)" >&2; exit 2; }
+  [ -n "$token" ] || { echo "refused: no knowledge search token in /kb" >&2; exit 2; }
+  body="$(curl -sS -G --max-time 20 --fail-with-body "${url%/}" \
+    -H "Authorization: Bearer ${token}" \
+    --data-urlencode "q=${query}" \
+    --data-urlencode "limit=${limit}")" \
+    || { echo "error: knowledge search request failed: ${body:-no answer}" >&2; exit 1; }
+fi
+
+printf '%s' "$body" | jq -e 'type == "object" and (.results | type == "array")' >/dev/null \
+  || { echo "error: knowledge search gave an unexpected answer" >&2; exit 1; }
+printf '%s' "$body" | jq -c --argjson limit "$limit" '
+  .results[:$limit][]
+  | {
+      path: ((.path // "") | tostring),
+      title: ((.title // "") | tostring),
+      snippet: (((.snippet // "") | tostring)[0:240])
+    }
+'
