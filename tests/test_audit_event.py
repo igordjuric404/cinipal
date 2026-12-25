@@ -55,7 +55,7 @@ def test_every_row_has_identity_and_utc_time(world):
     assert len(rows) == len(audit.EVENT_MAP) + 1
     assert len({uuid.UUID(r["event_id"]) for r in rows}) == len(rows)
     for r in rows:
-        assert set(r) == set(store_audit.COLUMNS)
+        assert set(r) == set(store_audit.COLUMNS + store_audit.GENERATED_COLUMNS)
         assert r["org_id"] == org_id
         assert r["category"] and r["activity_type"]
         time = datetime.fromisoformat(r["time"])
@@ -117,7 +117,7 @@ def test_event_log_keeps_its_shape_and_old_type_names(world):
     log = EventLog(store=store, org_id=org_id)
     types = ["agent_started", "root_cause_posted", "fix_proposed", "fix_approved", "fix_executed"]
     for type_ in types:
-        assert set(log.add("C1", type_, {"k": "v"})) == {"ts", "incident_id", "type", "data"}
+        assert set(log.add("C1", type_, {"k": "v"})) == {"id", "ts", "incident_id", "type", "data"}
     assert [e["type"] for e in log.get("C1")] == types
     assert [e["ts"] for e in log.get("C1")] == [r["time"] for r in store_audit.list_audit_events(store, org_id)]
 

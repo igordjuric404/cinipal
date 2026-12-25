@@ -29,9 +29,11 @@ Channels named `inc-preflight-...` get a one-button message instead (preflight s
 | `GET /events?channel=<id>` | Event log of one incident. Without `channel`: all events. |
 | `POST /test/slack-action` | Only with `E2E_TEST_HOOKS=1`. Body: a `block_actions` payload. The event `fix_approved` then has `click_source: "test-hook"`. |
 
-Event log: Postgres table `events`, read at `GET /events` as `{ts, incident_id, type, data}`. Each event also writes one
-append-only row to `audit_events` (`app/audit.py`): identity fields and references only, no results or parameters. An old
-`/data/events.jsonl` is imported into `audit_events` once, at the first start.
+Event log: Postgres table `events`, read at `GET /events` as `{id, ts, incident_id, type, data}`. Each event also writes one
+append-only row to `audit_events` (`app/audit.py`): the same id, identity fields and references only, no results or parameters. The parameters,
+result and reason of a run fix go to `action_history` (`app/store/action_history.py`), joined on `proposal_id`. No API or
+Slack message reads it: only admins may see it. An old `/data/events.jsonl` is imported into `audit_events` once, at the
+first start.
 
 ## Code
 

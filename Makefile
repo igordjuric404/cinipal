@@ -11,7 +11,7 @@ HOOKS := $(if $(filter inject,$(CLICK)),1,0)
 INVITE := $(if $(filter wait,$(CLICK)),1,0)
 
 .PHONY: help build up down ps logs incident reset preflight preflight-click e2e e2e-demo e2e-agent \
-	test lint plan web-mock web-oidc-test admin-create e2e-scenarios-hermetic demo-ready gate status
+	test lint plan web-mock web-oidc-test admin-create mocks-up mocks-down e2e-scenarios-hermetic demo-ready gate status
 
 help:
 	@echo "Run the system"
@@ -26,6 +26,7 @@ help:
 	@echo "  make test                    unit tests in tests/ (Python and web app)"
 	@echo "  make lint                    ruff (Python), tsc (web app) and shellcheck (shell scripts)"
 	@echo "  make web-mock                the web app on mock data, live reload: http://localhost:3102"
+	@echo "  make mocks-up | mocks-down   start or stop the vendor API mocks and local stand-ins (M09-15)"
 	@echo "  make web-oidc-test           the real web app with a test sign-in provider: http://localhost:3100"
 	@echo "  make admin-create ARGS=...   bootstrap the initial Admin user (e.g. ARGS='--email a@b.test')"
 	@echo "  make plan                    rebuild the board in docs/plan/TRACKER.md and check the plan"
@@ -87,6 +88,13 @@ lint:
 # The web app without any backend: mock sign-in, mock API, synthetic data (control/README.md).
 web-mock:
 	$(DC) --profile mock up --build web-mock
+
+# Vendor API mocks and real local open-source stand-ins (M09-15).
+mocks-up:
+	$(DC) --profile mocks up -d --build
+
+mocks-down:
+	$(DC) --profile mocks down --remove-orphans
 
 # The built web app, Postgres and a sign-in provider with synthetic accounts. No Slack, no model.
 # `make up` puts the normal sign-in settings back.

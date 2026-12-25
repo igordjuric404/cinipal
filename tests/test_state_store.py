@@ -213,11 +213,11 @@ def test_eventlog_keeps_get_events_shape_and_writes_to_store():
     store = MemoryStore()
     evlog = EventLog("/tmp/unused-events.jsonl", store=store)
     written = evlog.add("C999", "channel_seen", {"name": "inc-0001-test"})
-    assert set(written.keys()) == {"ts", "incident_id", "type", "data"}
+    assert set(written.keys()) == {"id", "ts", "incident_id", "type", "data"}
 
     got = evlog.get("C999")
     assert len(got) == 1
-    assert set(got[0].keys()) == {"ts", "incident_id", "type", "data"}
+    assert set(got[0].keys()) == {"id", "ts", "incident_id", "type", "data"}
     assert got[0]["incident_id"] == "C999"
     assert got[0]["type"] == "channel_seen"
     assert got[0]["data"] == {"name": "inc-0001-test"}
