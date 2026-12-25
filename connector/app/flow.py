@@ -35,7 +35,7 @@ from . import agent as agent_mod
 from . import agent, audit, budget, calls, caps, causal, kb, limits, metering, parallel_tests
 from . import messages as M
 from .actor import ActorResult
-from .agent import run_turn
+from .agent import run_turn, turn_context
 from .eventlog import EventLog
 from .feedback import FeedbackHandler
 from .issues import Issues
@@ -777,11 +777,12 @@ class Flow:
                     on_line(obj, n)
 
                 try:
-                    if step_run_id is not None:
-                        with store_workflows.step_run_context(step_run_id):
+                    with turn_context(self.org_id, resolved_inv_id):
+                        if step_run_id is not None:
+                            with store_workflows.step_run_context(step_run_id):
+                                res = run_turn(cid, turn, input_obj, _on_line, attempt_name, timeout_s, **volume)
+                        else:
                             res = run_turn(cid, turn, input_obj, _on_line, attempt_name, timeout_s, **volume)
-                    else:
-                        res = run_turn(cid, turn, input_obj, _on_line, attempt_name, timeout_s, **volume)
                 except StaleWorkerError:
                     raise
                 except Exception as exc:
@@ -798,7 +799,6 @@ class Flow:
                         except StaleWorkerError:
                             pass
                     raise
-
                 if meter is not None:
                     try:
                         meter.finish(res)

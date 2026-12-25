@@ -1,5 +1,7 @@
 """Start one agent turn with `docker run` (spec 4.4) and read its output."""
 
+import contextlib
+import contextvars
 import json
 import os
 import subprocess
@@ -10,18 +12,30 @@ from typing import Callable
 from .backends import DailyTurnCounter, normalize_backend
 from .injection import wrap_turn_input
 from .messages import redact
+from tools.tokens import mint_turn_token
 
 IMAGE = os.environ.get("AGENT_IMAGE", "cinipal-agent:latest")
 NETWORK = os.environ.get("AGENT_NETWORK", "cinipal_default")
 TIMEOUT = int(os.environ.get("CALL_TIMEOUT_MODEL_S") or os.environ.get("AGENT_TURN_TIMEOUT") or "300")
 KB_VOLUME = "cinipal-kb"  # the exact Docker volume name (connector/compose.yml)
 
-# Spec 4.3.1: the URLs to use when a key is empty (see demo/README.md).
-URL_DEFAULTS = {
-    "LOKI_URL": "http://lgtm:3100",
-    "PROM_URL": "http://lgtm:9090",
-    "GRAFANA_URL": "http://lgtm:3000",
-}
+# M02-05: Agents reach connectors only through the MCP tool server boundary.
+TOOLS_URL_DEFAULT = "http://tools:8075"
+
+_turn_binding: contextvars.ContextVar[tuple[str | None, str | None]] = contextvars.ContextVar(
+    "cinipal_agent_turn_binding",
+    default=(None, None),
+)
+
+
+@contextlib.contextmanager
+def turn_context(org_id: str | None, investigation_id: str | None):
+    """Bind (org_id, investigation_id) for the active run_turn call on this thread."""
+    tok = _turn_binding.set((org_id, investigation_id))
+    try:
+        yield
+    finally:
+        _turn_binding.reset(tok)
 
 
 def container_name(incident_id: str, turn: str, n: int) -> str:
@@ -64,7 +78,7 @@ def docker_command(
         "--read-only",
         "--tmpfs", "/tmp:rw,noexec,nosuid,size=64m",
         "-e", "CLAUDE_CODE_OAUTH_TOKEN", "-e", "CURSOR_API_KEY", "-e", "AGENT_BACKEND", "-e", "AGENT_MODEL", "-e", "AGENT_MODE",
-        "-e", "LOKI_URL", "-e", "PROM_URL", "-e", "GRAFANA_URL",
+        "-e", "CINIPAL_TOOLS_URL", "-e", "CINIPAL_TOOLS_TOKEN",
         "-e", "CALL_TIMEOUT_TOOL_S", "-e", "CALL_RETRIES_TOOL",
     ]
     if role:
@@ -82,16 +96,36 @@ def run_turn(incident_id: str, turn: str, input_obj: dict, on_line: Callable[[di
              name: str, timeout: int | float = TIMEOUT,
              turn_counter: DailyTurnCounter | None = None,
              volume: str | None = None,
-             role: str | None = None) -> dict:
+             role: str | None = None,
+             org_id: str | None = None,
+             investigation_id: str | None = None) -> dict:
     """Run one turn in the container `name`. Calls on_line(obj) for each JSON line of stdout.
     Returns the last `cinipal_result` object, or {"ok": False, "error": ...}."""
     env = dict(os.environ)
     if role:
         env["AGENT_ROLE"] = role
     # An empty value counts as not set.
-    for k, v in {**URL_DEFAULTS, "AGENT_BACKEND": "claude", "AGENT_MODEL": "sonnet", "AGENT_MODE": "real"}.items():
+    defaults = {
+        "CINIPAL_TOOLS_URL": TOOLS_URL_DEFAULT,
+        "AGENT_BACKEND": "claude",
+        "AGENT_MODEL": "sonnet",
+        "AGENT_MODE": "real",
+    }
+    for k, v in defaults.items():
         if not env.get(k):
             env[k] = v
+    ctx_org, ctx_inv = _turn_binding.get()
+    effective_org = org_id or ctx_org
+    effective_inv = investigation_id or ctx_inv
+    if effective_org and effective_inv:
+        env["CINIPAL_TOOLS_TOKEN"] = mint_turn_token(
+            effective_org,
+            effective_inv,
+            turn=turn,
+            ttl_s=max(int(timeout) + 60, 120),
+        )
+    elif not env.get("CINIPAL_TOOLS_TOKEN"):
+        env["CINIPAL_TOOLS_TOKEN"] = ""
 
     if env.get("AGENT_MODE") != "replay":
         try:
