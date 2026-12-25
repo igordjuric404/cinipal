@@ -36,8 +36,19 @@ def _default_repo_root() -> Path:
     return Path(__file__).resolve().parent.parent
 
 
+def _parse_epic_list(values: list[str] | None) -> tuple[str, ...]:
+    """Parse repeatable, comma-separated epic args like `--exclude-epic M04,M07`."""
+    out: list[str] = []
+    for v in values or []:
+        out.extend(e.strip() for e in v.split(",") if e.strip())
+    return tuple(out)
+
+
 def _build_config(args: argparse.Namespace) -> OrchestratorConfig:
+    only = _parse_epic_list(getattr(args, "only_epic", None))
     return OrchestratorConfig(
+        exclude_epics=_parse_epic_list(getattr(args, "exclude_epic", None)),
+        only_epics=only or None,
         repo_root=Path(args.repo).resolve(),
         max_workers=getattr(args, "workers", 3),
         devin_bin=getattr(args, "devin_bin", "devin"),
@@ -266,6 +277,20 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_run.add_argument("--remote", default="origin", help="Git remote name (default: origin)")
     p_run.add_argument("--main-branch", default="main", help="Main branch name (default: main)")
+    p_run.add_argument(
+        "--exclude-epic",
+        action="append",
+        default=None,
+        metavar="EPIC",
+        help="Never schedule tickets of these epics (repeatable or comma-separated, e.g. --exclude-epic M04,M07)",
+    )
+    p_run.add_argument(
+        "--only-epic",
+        action="append",
+        default=None,
+        metavar="EPIC",
+        help="Only schedule tickets of these epics (repeatable or comma-separated)",
+    )
     p_run.add_argument("--max-tickets", type=int, default=None, help="Stop after dispatching N tickets")
     p_run.add_argument("--once", action="store_true", help="Run one parallel batch and exit")
     p_run.add_argument("--dry-run", action="store_true", help="Show which tickets would be scheduled without running")
@@ -278,6 +303,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_status.add_argument("--risky-model", default="swe-2-1-max")
     p_status.add_argument("--review-model", default="swe-2-1-max")
     p_status.add_argument("--review-every", type=int, default=3)
+    p_status.add_argument("--exclude-epic", action="append", default=None, metavar="EPIC")
+    p_status.add_argument("--only-epic", action="append", default=None, metavar="EPIC")
     p_status.set_defaults(func=cmd_status)
 
     p_rev = sub.add_parser("review", help="Run a local SWE-2.1 Max review pass on all pending unreviewed tickets")
