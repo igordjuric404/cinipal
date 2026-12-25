@@ -1,6 +1,6 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { Link, useSearchParams } from "react-router";
+import { Link, Outlet, useSearchParams } from "react-router";
 import {
   type Alert,
   type Investigation,
@@ -14,6 +14,7 @@ import type { PageModule } from "../../app/pages";
 import { can, useMe } from "../../auth/session";
 import { PageHeader } from "../../ui/PageHeader";
 import { EmptyState, ErrorNotice, Loading } from "../../ui/states";
+import { InvestigationRunPage } from "./InvestigationRunPage";
 import "./investigations.css";
 
 type Tab = "investigations" | "alerts";
@@ -360,5 +361,9 @@ export const page: PageModule = {
   title: "Investigations",
   path: "investigations",
   navOrder: 10,
-  element: <InvestigationsPage />,
+  element: <Outlet />,
+  children: [
+    { index: true, element: <InvestigationsPage /> },
+    { path: ":id", element: <InvestigationRunPage /> },
+  ],
 };
