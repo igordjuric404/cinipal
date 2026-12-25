@@ -14,7 +14,7 @@ from starlette.routing import Match
 
 from api.errors import ApiError, ErrorCode, register_error_handlers
 
-from .api import auth, keys
+from .api import auth, keys, slack_actor
 from .auth import allowed_methods_for_request, enforce_request_auth
 from .oidc import OidcClient
 from .security import add_security_headers
@@ -58,8 +58,11 @@ def create_app(settings: Settings, store: AuthStore, org_id: str, *, oidc: OidcC
 
     @app.middleware("http")
     async def protect(request: Request, call_next):
-        rejected = enforce_request_auth(request, settings, store, org_id, sessions)
-        response = rejected if rejected is not None else await call_next(request)
+        if request.url.path.startswith(slack_actor.INTERNAL_SLACK_PREFIX):
+            response = await call_next(request)
+        else:
+            rejected = enforce_request_auth(request, settings, store, org_id, sessions)
+            response = rejected if rejected is not None else await call_next(request)
         if response.status_code == 405:
             allowed = allowed_methods_for_request(request.app, request.scope)
             if allowed:
@@ -75,6 +78,7 @@ def create_app(settings: Settings, store: AuthStore, org_id: str, *, oidc: OidcC
 
     app.include_router(auth.router)
     app.include_router(keys.router)
+    app.include_router(slack_actor.router)
     for router in routers:
         app.include_router(router)
     _serve_web(app, settings.web_dist)

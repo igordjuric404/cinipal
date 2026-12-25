@@ -6,6 +6,7 @@ PostgresAuthStore is the real store; MemoryAuthStore has the same behaviour for 
 
 import threading
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Protocol
@@ -14,6 +15,7 @@ DEFAULT_ORG_ID = "00000000-0000-4000-8000-000000000001"
 VALID_ROLES = frozenset({"admin", "member"})
 VALID_STATUSES = frozenset({"active", "disabled"})
 VALID_KEY_KINDS = frozenset({"personal", "mcp"})
+VALID_LINKED_BY = frozenset({"email_match", "explicit_link", "admin"})
 
 
 @dataclass(frozen=True)
@@ -23,7 +25,29 @@ class Org:
     name: str
     local_sign_in_enabled: bool = False
     oidc_enabled: bool = True
+    slack_allowed_email_domains: tuple[str, ...] = ()
     created_at: datetime | None = None
+
+
+@dataclass(frozen=True)
+class SlackIdentity:
+    org_id: str
+    slack_team_id: str
+    slack_user_id: str
+    user_id: str
+    linked_by: str
+    linked_at: datetime
+    verified_email: str | None = None
+
+
+@dataclass(frozen=True)
+class SlackLinkCode:
+    code_hash: str
+    org_id: str
+    user_id: str
+    created_at: datetime
+    expires_at: datetime
+    used_at: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -96,6 +120,18 @@ class AuthStore(Protocol):
     def set_org_sign_in(self, org_id: str, *, local_sign_in_enabled: bool | None = None,
                         oidc_enabled: bool | None = None) -> Org | None: ...
 
+    def set_org_slack_email_domains(self, org_id: str, domains: Sequence[str]) -> Org | None: ...
+
+    def get_slack_identity(self, org_id: str, slack_team_id: str, slack_user_id: str) -> SlackIdentity | None: ...
+
+    def list_slack_identities_for_user(self, org_id: str, user_id: str) -> list[SlackIdentity]: ...
+
+    def upsert_slack_identity(self, row: SlackIdentity) -> SlackIdentity: ...
+
+    def create_slack_link_code(self, row: SlackLinkCode, now: datetime) -> None: ...
+
+    def consume_slack_link_code(self, org_id: str, code_hash: str, now: datetime) -> SlackLinkCode | None: ...
+
     def add_login_state(self, row: LoginState, now: datetime) -> None:
         """Save a login and drop expired ones."""
 
@@ -161,6 +197,8 @@ class MemoryAuthStore:
         self.sessions: dict[str, WebSession] = {}
         self.login_attempts: list[LoginAttempt] = []
         self.api_keys: dict[str, ApiKey] = {}
+        self.slack_identities: dict[tuple[str, str, str], SlackIdentity] = {}
+        self.slack_link_codes: dict[str, SlackLinkCode] = {}
 
     def get_org(self, org_id: str) -> Org | None:
         with self.lock:
@@ -186,6 +224,51 @@ class MemoryAuthStore:
                 org = replace(org, oidc_enabled=oidc_enabled)
             self.orgs[org_id] = org
             return org
+
+    def set_org_slack_email_domains(self, org_id: str, domains: Sequence[str]) -> Org | None:
+        norm = tuple(sorted({d.strip().lower().lstrip("@") for d in domains if d.strip()}))
+        with self.lock:
+            org = self.orgs.get(org_id)
+            if not org:
+                return None
+            org = replace(org, slack_allowed_email_domains=norm)
+            self.orgs[org_id] = org
+            return org
+
+    def get_slack_identity(self, org_id: str, slack_team_id: str, slack_user_id: str) -> SlackIdentity | None:
+        with self.lock:
+            return self.slack_identities.get((org_id, slack_team_id, slack_user_id))
+
+    def list_slack_identities_for_user(self, org_id: str, user_id: str) -> list[SlackIdentity]:
+        with self.lock:
+            return [
+                row for row in self.slack_identities.values()
+                if row.org_id == org_id and row.user_id == user_id
+            ]
+
+    def upsert_slack_identity(self, row: SlackIdentity) -> SlackIdentity:
+        if row.linked_by not in VALID_LINKED_BY:
+            raise ValueError(f"invalid linked_by: {row.linked_by!r}")
+        with self.lock:
+            self.slack_identities[(row.org_id, row.slack_team_id, row.slack_user_id)] = row
+            return row
+
+    def create_slack_link_code(self, row: SlackLinkCode, now: datetime) -> None:
+        with self.lock:
+            self.slack_link_codes = {
+                k: v for k, v in self.slack_link_codes.items()
+                if v.expires_at > now and v.used_at is None
+            }
+            self.slack_link_codes[row.code_hash] = row
+
+    def consume_slack_link_code(self, org_id: str, code_hash: str, now: datetime) -> SlackLinkCode | None:
+        with self.lock:
+            row = self.slack_link_codes.get(code_hash)
+            if not row or row.org_id != org_id or row.used_at is not None or row.expires_at <= now:
+                return None
+            used = replace(row, used_at=now)
+            self.slack_link_codes[code_hash] = used
+            return used
 
     def add_login_state(self, row, now):
         with self.lock:
@@ -391,17 +474,44 @@ SESSION_COLUMNS = ("id", "org_id", "user_id", "token_hash", "created_at", "last_
 API_KEY_COLUMNS = ("id", "org_id", "kind", "owner_user_id", "prefix", "key_hash",
                    "created_by", "created_at", "last_used_at", "revoked_at", "revoked_by")
 USER_COLUMNS = "id, org_id, email, oidc_issuer, oidc_subject, status, role, password_hash, last_sign_in_at"
-ORG_COLUMNS = "id, org_id, name, local_sign_in_enabled, oidc_enabled, created_at"
+ORG_COLUMNS = "id, org_id, name, local_sign_in_enabled, oidc_enabled, slack_allowed_email_domains, created_at"
+SLACK_IDENTITY_COLUMNS = "org_id, slack_team_id, slack_user_id, user_id, linked_by, linked_at, verified_email"
+SLACK_LINK_CODE_COLUMNS = "code_hash, org_id, user_id, created_at, expires_at, used_at"
 
 
 def _org(row: dict) -> Org:
+    domains = row.get("slack_allowed_email_domains") or ()
     return Org(
         id=str(row["id"]),
         org_id=str(row["org_id"]),
         name=row["name"],
         local_sign_in_enabled=bool(row["local_sign_in_enabled"]),
         oidc_enabled=bool(row["oidc_enabled"]),
+        slack_allowed_email_domains=tuple(str(d) for d in domains),
         created_at=row.get("created_at"),
+    )
+
+
+def _slack_identity(row: dict) -> SlackIdentity:
+    return SlackIdentity(
+        org_id=str(row["org_id"]),
+        slack_team_id=row["slack_team_id"],
+        slack_user_id=row["slack_user_id"],
+        user_id=str(row["user_id"]),
+        linked_by=row["linked_by"],
+        linked_at=row["linked_at"],
+        verified_email=row.get("verified_email"),
+    )
+
+
+def _slack_link_code(row: dict) -> SlackLinkCode:
+    return SlackLinkCode(
+        code_hash=row["code_hash"],
+        org_id=str(row["org_id"]),
+        user_id=str(row["user_id"]),
+        created_at=row["created_at"],
+        expires_at=row["expires_at"],
+        used_at=row.get("used_at"),
     )
 
 
@@ -492,6 +602,67 @@ class PostgresAuthStore:
                 tuple(params),
             ).fetchone()
         return _org(row) if row else None
+
+    def set_org_slack_email_domains(self, org_id: str, domains: Sequence[str]) -> Org | None:
+        norm = sorted({d.strip().lower().lstrip("@") for d in domains if d.strip()})
+        with self.db.connection() as conn:
+            row = conn.execute(
+                f"UPDATE orgs SET slack_allowed_email_domains = %s WHERE org_id = %s RETURNING {ORG_COLUMNS}",
+                (norm, org_id),
+            ).fetchone()
+        return _org(row) if row else None
+
+    def get_slack_identity(self, org_id: str, slack_team_id: str, slack_user_id: str) -> SlackIdentity | None:
+        with self.db.connection() as conn:
+            row = conn.execute(
+                f"SELECT {SLACK_IDENTITY_COLUMNS} FROM slack_identities"
+                " WHERE org_id = %s AND slack_team_id = %s AND slack_user_id = %s",
+                (org_id, slack_team_id, slack_user_id),
+            ).fetchone()
+        return _slack_identity(row) if row else None
+
+    def list_slack_identities_for_user(self, org_id: str, user_id: str) -> list[SlackIdentity]:
+        with self.db.connection() as conn:
+            rows = conn.execute(
+                f"SELECT {SLACK_IDENTITY_COLUMNS} FROM slack_identities"
+                " WHERE org_id = %s AND user_id = %s ORDER BY linked_at ASC",
+                (org_id, user_id),
+            ).fetchall()
+        return [_slack_identity(r) for r in rows]
+
+    def upsert_slack_identity(self, row: SlackIdentity) -> SlackIdentity:
+        if row.linked_by not in VALID_LINKED_BY:
+            raise ValueError(f"invalid linked_by: {row.linked_by!r}")
+        with self.db.connection() as conn:
+            saved = conn.execute(
+                f"INSERT INTO slack_identities ({SLACK_IDENTITY_COLUMNS})"
+                " VALUES (%s, %s, %s, %s, %s, %s, %s)"
+                " ON CONFLICT (org_id, slack_team_id, slack_user_id) DO UPDATE SET"
+                " user_id = EXCLUDED.user_id, linked_by = EXCLUDED.linked_by,"
+                " linked_at = EXCLUDED.linked_at, verified_email = EXCLUDED.verified_email"
+                f" RETURNING {SLACK_IDENTITY_COLUMNS}",
+                (row.org_id, row.slack_team_id, row.slack_user_id, row.user_id,
+                 row.linked_by, row.linked_at, row.verified_email),
+            ).fetchone()
+        return _slack_identity(saved)
+
+    def create_slack_link_code(self, row: SlackLinkCode, now: datetime) -> None:
+        with self.db.connection() as conn:
+            conn.execute("DELETE FROM slack_link_codes WHERE expires_at <= %s OR used_at IS NOT NULL", (now,))
+            conn.execute(
+                f"INSERT INTO slack_link_codes ({SLACK_LINK_CODE_COLUMNS}) VALUES (%s, %s, %s, %s, %s, %s)",
+                (row.code_hash, row.org_id, row.user_id, row.created_at, row.expires_at, row.used_at),
+            )
+
+    def consume_slack_link_code(self, org_id: str, code_hash: str, now: datetime) -> SlackLinkCode | None:
+        with self.db.connection() as conn:
+            row = conn.execute(
+                "UPDATE slack_link_codes SET used_at = %s"
+                " WHERE org_id = %s AND code_hash = %s AND used_at IS NULL AND expires_at > %s"
+                f" RETURNING {SLACK_LINK_CODE_COLUMNS}",
+                (now, org_id, code_hash, now),
+            ).fetchone()
+        return _slack_link_code(row) if row else None
 
     def add_login_state(self, row, now):
         with self.db.connection() as conn:

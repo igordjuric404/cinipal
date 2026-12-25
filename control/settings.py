@@ -25,6 +25,7 @@ class Settings:
     dev_insecure_cookies: bool = False
     kek: bytes | None = None
     web_dist: Path = DEFAULT_WEB_DIST
+    connector_service_key: str = ""
 
     def __post_init__(self) -> None:
         parts = urlsplit(self.public_url)
@@ -55,6 +56,7 @@ class Settings:
             dev_insecure_cookies=get("CINIPAL_DEV_INSECURE_COOKIES") == "1",
             kek=read_kek(get("CINIPAL_KEK_PATH")),
             web_dist=Path(get("CINIPAL_WEB_DIST", str(DEFAULT_WEB_DIST))),
+            connector_service_key=get("CINIPAL_CONNECTOR_SERVICE_KEY"),
         )
 
     @property

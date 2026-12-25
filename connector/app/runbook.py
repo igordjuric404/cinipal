@@ -338,28 +338,32 @@ class Runbooks:
 
     # ---------- clicks ----------
 
-    def human(self, user_id: str) -> tuple[dict | None, str]:
-        """users.info of the clicker. (None, why) for a bot or when it cannot be checked."""
-        if not user_id:
-            return None, "no user id"
-        try:
-            user = self.flow.client.users_info(user=user_id)["user"]
-        except Exception as e:
-            return None, f"users.info failed: {redact(e)}"[:300]
-        if user.get("is_bot") or user_id == "USLACKBOT":
-            return None, "the user is a bot"
-        return user, ""
+    def human(self, user_id: str, *, team_id: str = "") -> tuple[dict | None, str, bool]:
+        """Verify the clicker via users.info and (when configured) the control API.
+
+        Returns (slack_user, reason, send_ephemeral).
+        """
+        user, actor, why = self.flow.resolve_slack_actor(user_id, team_id=team_id)
+        if user is None:
+            return None, why, False
+        if actor is not None:
+            if actor.is_bot:
+                return None, "the user is a bot", False
+            if not actor.mapped or not actor.can_approve:
+                return None, self.flow._not_linked_message(actor.reason), True
+        return user, "", False
 
     def ignored(self, cid: str, what: str, draft_id: str, user_id: str, why: str, source: str) -> None:
-        print(f"runbook {what} on {draft_id} by {user_id} ignored: {why}", flush=True)
+        print(f"runbook {what} on {draft_id} ignored: {why}", flush=True)
         self.flow.events.add(cid, "runbook_click_ignored", {
-            "what": what, "draft_id": draft_id, "user_id": user_id, "reason": why, "source": source})
+            "what": what, "draft_id": draft_id, "reason": why, "source": source})
 
     def on_click(self, body: dict, what: str) -> None:
         """runbook_approve / runbook_edit / runbook_discard. Runs in a thread after ack()."""
         action = (body.get("actions") or [{}])[0]
         draft_id = str(action.get("value") or "")
         user_id = (body.get("user") or {}).get("id", "")
+        team_id = (body.get("team") or {}).get("id") or (body.get("user") or {}).get("team_id") or ""
         source = body.get("_cinipal_click_source", "slack")
         d = self.store.get(draft_id)
         cid = (d or {}).get("channel") or (body.get("channel") or {}).get("id") or ""
@@ -367,8 +371,10 @@ class Runbooks:
             return self.ignored(cid, what, draft_id, user_id, "unknown draft id", source)
         if d.get("state") != "open":
             return self.ignored(cid, what, draft_id, user_id, f"the draft is {d.get('state')}", source)
-        user, why = self.human(user_id)
+        user, why, send_ephemeral = self.human(user_id, team_id=team_id)
         if not user:
+            if send_ephemeral and cid and user_id:
+                self.flow.ephemeral(cid, user_id, why)
             return self.ignored(cid, what, draft_id, user_id, why, source)
         if what == "edit":
             return self.open_edit(d, body, user_id, source)
@@ -415,8 +421,10 @@ class Runbooks:
     def _submitted(self, draft_id: str, user_id: str, text: str, source: str) -> None:
         d = self.store.get(draft_id) or {}
         cid = d.get("channel", "")
-        user, why = self.human(user_id)
+        user, why, send_ephemeral = self.human(user_id)
         if not user:
+            if send_ephemeral and cid and user_id:
+                self.flow.ephemeral(cid, user_id, why)
             self.ignored(cid, "submit", draft_id, user_id, why, source)
             return self.submit_failed(d, user_id, why)
         claimed = self.store.claim(draft_id, "saving")
