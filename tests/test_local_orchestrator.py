@@ -298,6 +298,60 @@ def _sched_tickets():
     return tickets, [t1, t2, t3]
 
 
+def test_scheduler_counts_detached_live_worker_without_duplicating_it(tmp_path):
+    cfg = OrchestratorConfig(repo_root=tmp_path, max_workers=3)
+    state = StateStore(tmp_path / "state.json")
+    tickets, ready = _sched_tickets()
+    extra = {"id": "M11-01", "epic": "M11", "priority": "P0", "size": "M", "depends_on": [], "_text": "docs/runbook.md"}
+    tickets[extra["id"]] = extra
+    ready = [tickets["M04-01"], *ready, extra]
+    proc = subprocess.Popen(["sleep", "30"])
+    try:
+        state.start_attempt(
+            "M04-01",
+            model="swe-2-1-medium",
+            ticket_class="standard",
+            worktree_path=tmp_path / "detached",
+            branch="work/M04-01",
+            pid=proc.pid,
+        )
+        batch, skipped = select_batch(
+            tickets=tickets, ready_tickets=ready, state=state, active_ticket_ids=set(), config=cfg,
+        )
+        selected_ids = [t["id"] for t, _, _ in batch]
+        assert selected_ids == ["M02-01", "M10-01"]
+        assert skipped["M04-01"] == "worker is already running outside this supervisor"
+        assert "M11-01" not in selected_ids
+    finally:
+        proc.terminate()
+        proc.wait(timeout=5)
+
+
+def test_scheduler_never_duplicates_running_ticket_after_dead_detached_worker(tmp_path):
+    cfg = OrchestratorConfig(repo_root=tmp_path, max_workers=2)
+    state = StateStore(tmp_path / "state.json")
+    tickets, ready = _sched_tickets()
+    proc = subprocess.Popen(["sleep", "30"])
+    pid = proc.pid
+    proc.terminate()
+    proc.wait(timeout=5)
+    state.start_attempt(
+        "M04-01",
+        model="swe-2-1-medium",
+        ticket_class="standard",
+        worktree_path=tmp_path / "detached",
+        branch="work/M04-01",
+        pid=pid,
+    )
+    batch, skipped = select_batch(
+        tickets=tickets, ready_tickets=ready, state=state, active_ticket_ids=set(), config=cfg,
+    )
+    selected_ids = [t["id"] for t, _, _ in batch]
+    assert "M04-01" not in selected_ids
+    assert skipped["M04-01"] == "worker is already running outside this supervisor"
+    assert len(batch) == 2
+
+
 def test_scheduler_exclude_epic(tmp_path):
     cfg = OrchestratorConfig(repo_root=tmp_path, max_workers=3, exclude_epics=("M04",))
     state = StateStore(tmp_path / "state.json")
