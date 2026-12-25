@@ -11,7 +11,7 @@ HOOKS := $(if $(filter inject,$(CLICK)),1,0)
 INVITE := $(if $(filter wait,$(CLICK)),1,0)
 
 .PHONY: help build up down ps logs incident reset preflight preflight-click e2e e2e-demo e2e-agent \
-	test lint plan web-mock web-oidc-test e2e-scenarios-hermetic demo-ready gate status
+	test lint plan web-mock web-oidc-test admin-create e2e-scenarios-hermetic demo-ready gate status
 
 help:
 	@echo "Run the system"
@@ -27,6 +27,7 @@ help:
 	@echo "  make lint                    ruff (Python), tsc (web app) and shellcheck (shell scripts)"
 	@echo "  make web-mock                the web app on mock data, live reload: http://localhost:3102"
 	@echo "  make web-oidc-test           the real web app with a test sign-in provider: http://localhost:3100"
+	@echo "  make admin-create ARGS=...   bootstrap the initial Admin user (e.g. ARGS='--email a@b.test')"
 	@echo "  make plan                    rebuild the board in docs/plan/TRACKER.md and check the plan"
 	@echo "  make e2e-demo                fault -> alert -> direct fix -> alert clears (demo system only)"
 	@echo "  make e2e-scenarios-hermetic  demo phase of the 7-kind scenario test, no Slack (~17 min, KINDS=a,b)"
@@ -93,6 +94,10 @@ web-oidc-test:
 	CINIPAL_PUBLIC_URL=http://localhost:3100 CINIPAL_DEV_INSECURE_COOKIES=1 CINIPAL_OIDC_CLIENT_ID=cinipal \
 	CINIPAL_OIDC_ISSUER=http://oidc-test:3101 CINIPAL_OIDC_CLIENT_SECRET= CINIPAL_OIDC_EXTRA_HOSTS= \
 	$(DC) up -d --build --wait oidc-test web
+
+# Bootstrap the initial Admin user for the default org (M04-02).
+admin-create:
+	$(DC) run --rm web python -m control.cli admin create $(ARGS)
 
 # The demo phase of the scenario test with only lgtm and orders-sync running: no Slack, no Claude.
 # (make e2e-scenarios-demo starts the whole stack, and the connector exits without Slack tokens.)

@@ -3,9 +3,10 @@
 import asyncio
 import contextlib
 import logging
+from collections.abc import Sequence
 from pathlib import Path
 
-from fastapi import FastAPI, Request
+from fastapi import APIRouter, FastAPI, Request
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -34,7 +35,7 @@ async def _refresh_loop(sessions: SessionService) -> None:
 
 
 def create_app(settings: Settings, store: AuthStore, org_id: str, *, oidc: OidcClient | None = None,
-               clock: Clock = utc_now) -> FastAPI:
+               clock: Clock = utc_now, routers: Sequence[APIRouter] = ()) -> FastAPI:
     oidc = oidc or OidcClient(settings)
     sessions = SessionService(settings, store, oidc, clock)
 
@@ -68,6 +69,8 @@ def create_app(settings: Settings, store: AuthStore, org_id: str, *, oidc: OidcC
         return {"ok": True}
 
     app.include_router(auth.router)
+    for router in routers:
+        app.include_router(router)
     _serve_web(app, settings.web_dist)
     return app
 
