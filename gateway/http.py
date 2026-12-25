@@ -17,10 +17,13 @@ from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import urlsplit
 
+from .audit import build_http_audit_record, http_outcome, make_store_audit_writer
+
 MIN_TLS_VERSION = ssl.TLSVersion.TLSv1_2
 
 Transport = Callable[..., Any]
 EventWriter = Callable[[dict[str, str]], None]
+AuditWriter = Callable[[dict[str, Any]], None]
 
 
 class EgressDeniedError(PermissionError):
@@ -38,6 +41,8 @@ class EgressConfig:
 
     domain_allow_list: tuple[str, ...] = ()
     allow_all_domains: bool = False
+    enable_audit_logging: bool = False
+    omit_audit_body: bool = False
 
     def __post_init__(self) -> None:
         patterns = tuple(self.domain_allow_list)
@@ -55,7 +60,12 @@ class EgressConfig:
             raise ValueError("domainAllowList must be a list of host patterns")
         else:
             patterns = tuple(raw_patterns)
-        return cls(patterns, allow_all_domains=values.get("allowAllDomains") is True)
+        return cls(
+            patterns,
+            allow_all_domains=values.get("allowAllDomains") is True,
+            enable_audit_logging=values.get("enableAuditLogging") is True,
+            omit_audit_body=values.get("omitAuditBody") is True,
+        )
 
 
 def _normalise_host(host: str) -> str:
@@ -120,6 +130,24 @@ def _urllib_transport(method: str, url: str, **kwargs: Any) -> Any:
     return urllib.request.urlopen(request, timeout=timeout)
 
 
+def _extract_status(response: Any) -> int | None:
+    for attr in ("status", "status_code", "code"):
+        val = getattr(response, attr, None)
+        if isinstance(val, int):
+            return val
+    getcode = getattr(response, "getcode", None)
+    if callable(getcode):
+        val = getcode()
+        if isinstance(val, int):
+            return val
+    if isinstance(response, Mapping):
+        for key in ("status", "status_code", "code"):
+            val = response.get(key)
+            if isinstance(val, int):
+                return val
+    return None
+
+
 class EgressHTTPClient:
     """HTTP client that checks the destination host and TLS policy before calling its transport."""
 
@@ -129,15 +157,23 @@ class EgressHTTPClient:
         *,
         transport: Transport | None = None,
         event_writer: EventWriter | None = None,
+        audit_writer: AuditWriter | None = None,
+        audit_store: Any = None,
+        org_id: str | None = None,
+        integration_key: str | None = None,
         ssl_context: ssl.SSLContext | None = None,
     ):
         self.config = config or EgressConfig()
         self._transport = transport or _urllib_transport
         self._event_writer = event_writer
+        self._audit_writer = audit_writer or (make_store_audit_writer(audit_store) if audit_store is not None else None)
+        self._org_id = org_id
+        self._integration_key = integration_key
         if ssl_context is not None and ssl_context.minimum_version < MIN_TLS_VERSION:
             raise ValueError("ssl_context minimum_version must be TLS 1.2 or later")
         self._ssl_context = ssl_context or build_tls_context()
         self._events: list[dict[str, str]] = []
+        self._audit_records: list[dict[str, Any]] = []
         self._exact_hosts: set[str] = set()
         self._suffixes: list[str] = []
         for pattern in self.config.domain_allow_list:
@@ -152,14 +188,94 @@ class EgressHTTPClient:
         return tuple(self._events)
 
     @property
+    def audit_records(self) -> tuple[dict[str, Any], ...]:
+        return tuple(self._audit_records)
+
+    @property
     def ssl_context(self) -> ssl.SSLContext:
         return self._ssl_context
 
     def request(self, method: str, url: str, **kwargs: Any) -> Any:
+        call_integration = kwargs.pop("integration_key", None) or self._integration_key
+        call_org_id = kwargs.pop("org_id", None) or self._org_id
+        headers = kwargs.get("headers")
+        body = kwargs.get("data") if "data" in kwargs else kwargs.get("body")
+
         scheme, host = self._parse_url(url)
-        self._check_host(host)
-        self._check_scheme(scheme, host)
-        return self._transport(method, url, **kwargs)
+        effective_integration = call_integration or host
+        try:
+            self._check_host(host)
+            self._check_scheme(scheme, host)
+        except EgressDeniedError:
+            self._record_audit(
+                method=method,
+                url=url,
+                status=None,
+                integration_key=effective_integration,
+                outcome=http_outcome(None, refused=True),
+                org_id=call_org_id,
+                headers=headers,
+                body=body,
+            )
+            raise
+
+        try:
+            response = self._transport(method, url, **kwargs)
+        except Exception as exc:
+            err_status = _extract_status(exc)
+            self._record_audit(
+                method=method,
+                url=url,
+                status=err_status,
+                integration_key=effective_integration,
+                outcome=http_outcome(err_status),
+                org_id=call_org_id,
+                headers=headers,
+                body=body,
+            )
+            raise
+
+        status = _extract_status(response)
+        self._record_audit(
+            method=method,
+            url=url,
+            status=status,
+            integration_key=effective_integration,
+            outcome=http_outcome(status),
+            org_id=call_org_id,
+            headers=headers,
+            body=body,
+        )
+        return response
+
+    def _record_audit(
+        self,
+        *,
+        method: str,
+        url: str,
+        status: int | None,
+        integration_key: str,
+        outcome: str,
+        org_id: str | None,
+        headers: Mapping[str, Any] | None,
+        body: Any,
+    ) -> None:
+        if not self.config.enable_audit_logging:
+            return
+        record = build_http_audit_record(
+            method=method,
+            url=url,
+            status=status,
+            integration_key=integration_key,
+            outcome=outcome,
+            org_id=org_id,
+            headers=headers,
+            body=body,
+            omit_body=self.config.omit_audit_body,
+        )
+        self._audit_records.append(record)
+        if self._audit_writer is not None:
+            self._audit_writer(dict(record))
 
     def get(self, url: str, **kwargs: Any) -> Any:
         return self.request("GET", url, **kwargs)

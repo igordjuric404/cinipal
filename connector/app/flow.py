@@ -651,14 +651,21 @@ class Flow:
             store_ledger.append_ledger_entry(
                 self.store, self.org_id, inv_id, "analysis", {"turn": "investigate", "result": body}
             )
-            store_ledger.add_evidence(
+            ev_row = store_ledger.add_evidence(
                 self.store, self.org_id, inv_id, source="investigate", result=body
             )
             # Feature B: "Seen before" is counted by plain code from the KB notes of the cited runbook.
             seen = kb.seen_before((body.get("seen_before") or {}).get("source"))
             rc_ts = self.post(cid, M.root_cause_message(body, seen))
             self.events.add(
-                cid, "root_cause_posted", {"message_ts": rc_ts, "result": body, "seen_before": seen},
+                cid,
+                "root_cause_posted",
+                {
+                    "message_ts": rc_ts,
+                    "seen_before": seen,
+                    "fix_action": (body.get("fix") or {}).get("action"),
+                    "evidence_refs": [ev_row["id"]] if ev_row and ev_row.get("id") else [],
+                },
                 investigation_id=inv_id,
             )
             fix = body.get("fix") or {"action": "none", "target": "?", "reason": "no fix in the result"}
@@ -895,9 +902,10 @@ class Flow:
             self.fail(cid, "The fix call did not reach orders-sync.", str(e))
             return
         executed_at = now_iso()
+        param_names = sorted(plan["params"].keys()) if isinstance(plan.get("params"), dict) else []
         self.events.add(cid, "fix_executed", {
-            "action": plan["action"], "target": plan["service"], "params": plan["params"], "http_status": status,
-            "proposal_id": proposal_id,
+            "action": plan["action"], "target": plan["service"], "param_names": param_names,
+            "http_status": status, "proposal_id": proposal_id,
         })
         self.update_quiet(cid, p["ts"], M.fix_proposal_message(fix, proposal_id, f"*Approved by <@{user_id}>*. Fix ran."))
         try:
