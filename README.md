@@ -105,7 +105,8 @@ Three levels, from cheap to expensive:
    model usage. Every `e2e*` target leaves test settings on; run `make demo-ready` afterwards.
 
 **CI** (`.github/workflows/ci.yml`) runs levels 1 and 2 (`make lint`, `make test`, the lock check,
-building every image and `make e2e-demo`) on every push. Level 3 is manual on purpose: a CI run
+building every image and `make e2e-demo`) on every push, except a push that changes only files those
+checks never read (the `paths-ignore` list in the workflow). Level 3 is manual on purpose: a CI run
 would open a second Socket Mode connection and take the live bot offline. Running it in CI would
 need a separate test Slack workspace.
 

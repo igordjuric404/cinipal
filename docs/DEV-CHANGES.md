@@ -9,6 +9,14 @@ Section B (git and branches) and item 20 (nightly CI) were left out on request.
 
 ---
 
+## 2026-12-25: CI skips irrelevant changes
+
+- `.github/workflows/ci.yml`: a push that changes only files no CI step reads (root `*.md`, the `agent/`, `demo/`
+  and `standin/` READMEs, `docs/` except `docs/plan/`, `kb/`, `slack/`) no longer starts CI. A new CI step that
+  reads one of these must remove it from `paths-ignore`.
+
+---
+
 ## 2026-12-15: product research and implementation plan
 
 ### Done
