@@ -1,0 +1,12 @@
+# M13-04 Critical-path files that trigger full eval selection on change.
+critical_files:
+  - pattern: "agent/prompt-*.md"
+    turns: [investigate, verify, ask, runbook, review]
+  - pattern: "agent/schema-*.json"
+    turns: [investigate, verify, ask, runbook, review]
+  - pattern: "agent/bin/cinipal-agent"
+    turns: [investigate, verify, ask, runbook, review]
+  - pattern: "connector/app/flow.py"
+    turns: [investigate, verify, ask, runbook]
+  - pattern: "evals/models.yaml"
+    turns: [investigate, verify]

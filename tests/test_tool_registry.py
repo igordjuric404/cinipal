@@ -198,7 +198,7 @@ def test_builtin_read_tools_are_reads_that_are_always_allowed():
     seed_builtin_tools(registry, ORG)
     reads = registry.list_tools(ORG, kind="read")
 
-    assert {row.name for row in reads} == {"cinipal-logs", "cinipal-metrics", "kb-read"}
+    assert {row.name for row in reads} == {"cinipal-logs", "cinipal-metrics", "cinipal-knowledge", "kb-read"}
     for row in reads:
         assert row.org_id == ORG
         assert row.default_permission is ToolPermission.ALWAYS_ALLOW

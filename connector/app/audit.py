@@ -36,6 +36,7 @@ EVENT_MAP: dict[str, tuple[str, str, str]] = {
     "proposal_after_end": ("action", "action_proposed_after_end", "agent"),
     "proposals_ended": ("action", "actions_ended", "system"),
     "agent_started": ("investigation", "agent_started", "agent"),
+    "investigate_input": ("investigation", "investigate_input", "system"),
     "agent_resumed": ("investigation", "agent_resumed", "agent"),
     "agent_retry": ("investigation", "agent_retried", "system"),
     "call_attempt": ("investigation", "call_attempted", "system"),

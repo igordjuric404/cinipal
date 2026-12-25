@@ -42,6 +42,7 @@ COPY tools ./tools
 COPY control/*.py ./control/
 COPY control/api ./control/api
 COPY control/connectors ./control/connectors
+COPY control/ingest ./control/ingest
 COPY --from=web-build /web/dist ./control/web/dist
 ENV PYTHONUNBUFFERED=1
 USER 1000:1000

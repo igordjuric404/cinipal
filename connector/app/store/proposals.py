@@ -24,6 +24,7 @@ def _norm_proposal(row: dict) -> dict:
         "created_at": row["created_at"],
         "decided_by": row["decided_by"],
         "decided_at": row["decided_at"],
+        "frozen_permission": row.get("frozen_permission"),
     }
 
 
@@ -41,6 +42,7 @@ def create_proposal(
     reason: str = "",
     state: str = "pending",
     step_run_id: str | None = None,
+    frozen_permission: str | None = None,
 ) -> dict:
     params_val = copy.deepcopy(params) if params is not None else {}
     effective_step_run_id = step_run_id if step_run_id is not None else current_step_run_id()
@@ -61,6 +63,7 @@ def create_proposal(
                 "created_at": now_utc(),
                 "decided_by": None,
                 "decided_at": None,
+                "frozen_permission": frozen_permission,
             }
             store.db.proposals[proposal_id] = row
             return _norm_proposal(row)
@@ -70,11 +73,12 @@ def create_proposal(
             """
             INSERT INTO proposals (
                 id, org_id, investigation_id, step_run_id, slack_channel_id, slack_ts,
-                action, target, params, reason, state
+                action, target, params, reason, state, frozen_permission
             )
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             RETURNING id, org_id, investigation_id, step_run_id, slack_channel_id, slack_ts,
-                      action, target, params, reason, state, created_at, decided_by, decided_at
+                      action, target, params, reason, state, created_at, decided_by, decided_at,
+                      frozen_permission
             """,
             (
                 proposal_id,
@@ -88,6 +92,7 @@ def create_proposal(
                 Jsonb(params_val),
                 reason,
                 state,
+                frozen_permission,
             ),
         ).fetchone()
     return _norm_proposal(row)
@@ -104,7 +109,8 @@ def get_proposal(store, org_id: str, proposal_id: str) -> dict | None:
         row = conn.execute(
             """
             SELECT id, org_id, investigation_id, step_run_id, slack_channel_id, slack_ts,
-                   action, target, params, reason, state, created_at, decided_by, decided_at
+                   action, target, params, reason, state, created_at, decided_by, decided_at,
+                   frozen_permission
             FROM proposals
             WHERE org_id = %s AND id = %s
             """,
@@ -147,7 +153,7 @@ def list_proposals(
         params.append(investigation_id)
     sql = (
         "SELECT id, org_id, investigation_id, step_run_id, slack_channel_id, slack_ts, "
-        "action, target, params, reason, state, created_at, decided_by, decided_at "
+        "action, target, params, reason, state, created_at, decided_by, decided_at, frozen_permission "
         f"FROM proposals WHERE {' AND '.join(clauses)} ORDER BY created_at ASC"
     )
     with store.connection() as conn:
@@ -187,7 +193,8 @@ def update_proposal_state(
                 decided_at = COALESCE(%s::timestamptz, decided_at)
             WHERE org_id = %s AND id = %s
             RETURNING id, org_id, investigation_id, step_run_id, slack_channel_id, slack_ts,
-                      action, target, params, reason, state, created_at, decided_by, decided_at
+                      action, target, params, reason, state, created_at, decided_by, decided_at,
+                      frozen_permission
             """,
             (state, decided_by, effective_decided_at, org_id, proposal_id),
         ).fetchone()
@@ -226,8 +233,9 @@ def claim_proposal(
                 decided_by = COALESCE(%s::text, decided_by),
                 decided_at = COALESCE(%s::timestamptz, decided_at)
             WHERE org_id = %s AND id = %s AND state = 'pending'
-            RETURNING id, org_id, investigation_id, slack_channel_id, slack_ts,
-                      action, target, params, reason, state, created_at, decided_by, decided_at
+            RETURNING id, org_id, investigation_id, step_run_id, slack_channel_id, slack_ts,
+                      action, target, params, reason, state, created_at, decided_by, decided_at,
+                      frozen_permission
             """,
             (state, decided_by, effective_decided_at, org_id, proposal_id),
         ).fetchone()
@@ -255,7 +263,8 @@ def end_pending_for_channel(store, org_id: str, slack_channel_id: str) -> list[d
             SET state = 'ended'
             WHERE org_id = %s AND slack_channel_id = %s AND state = 'pending'
             RETURNING id, org_id, investigation_id, step_run_id, slack_channel_id, slack_ts,
-                      action, target, params, reason, state, created_at, decided_by, decided_at
+                      action, target, params, reason, state, created_at, decided_by, decided_at,
+                      frozen_permission
             """,
             (org_id, slack_channel_id),
         ).fetchall()
