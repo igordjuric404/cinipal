@@ -1,0 +1,29 @@
+# Cinipal edge TLS terminator (M17-02, REQ-DEP-161).
+# Certificates are read from the mounted secret path (/run/secrets/tls), never from the repo.
+# For automatic ACME certificates, mount deploy/edge/Caddyfile.acme instead.
+
+{
+	admin off
+}
+
+{$CINIPAL_EDGE_HOST:localhost} {
+	tls {$CINIPAL_TLS_CERT:/run/secrets/tls/cert.pem} {$CINIPAL_TLS_KEY:/run/secrets/tls/key.pem} {
+		protocols tls1.2 tls1.3
+		ciphers TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384 TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384 TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256 TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256 TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256 TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		-Server
+	}
+
+	handle_path /gateway/* {
+		reverse_proxy connector:8070
+	}
+
+	handle {
+		reverse_proxy web:3100
+	}
+}

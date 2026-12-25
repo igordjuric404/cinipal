@@ -1,4 +1,5 @@
-# Root compose file. Each folder owns its own compose.yml.
+# Dev-only compose profile: plain HTTP on 127.0.0.1 loopback only (never expose directly).
+# Production deployments terminate TLS 1.2+ with deploy/edge/compose.yml (see docs/deploy.md).
 # Project name "cinipal" gives the network "cinipal_default".
 name: cinipal
 
