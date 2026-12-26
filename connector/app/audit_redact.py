@@ -215,6 +215,10 @@ ACTIVITY_ALLOWLIST: dict[str, frozenset[str]] = {
     "access_denied": frozenset({"type", "action", "required_role"}),
     "scratchpad_updated": frozenset({"type", "turn", "worker_id", "mitigation_status", "citation_count"}),
     "scratchpad_invalid": frozenset({"type", "turn", "retry_marked", "reason_count"}),
+    "schedule_created": frozenset({"type", "user_id", "schedule_id", "kind"}),
+    "schedule_updated": frozenset({"type", "user_id", "schedule_id", "status"}),
+    "schedule_deleted": frozenset({"type", "user_id", "schedule_id"}),
+    "schedule_fired": frozenset({"type", "schedule_id", "idempotency_key", "fired_for"}),
     # Post-incident self-assessment and repeat-work detection (M13-05)
     "self_assessment": frozenset({"type", "root_cause_right", "confidence", "session_id"}),
     "repeat_detected": frozenset({"type", "alert_rule", "runbook_path", "permalink"}),
