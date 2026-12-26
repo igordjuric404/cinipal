@@ -20,6 +20,8 @@ from secrets_store import MemorySecretRepo, SecretStore
 from tools.executor import ActionExecutor, ActionNotSentError
 from tools.registry import DEMO_CONNECTION_IDS
 
+pytestmark = pytest.mark.usefixtures("approvers")
+
 MARKER = "marker-write-51c0de"
 CONN = DEMO_CONNECTION_IDS["orders-sync"]
 TOOL = "rebuild_price_cache"

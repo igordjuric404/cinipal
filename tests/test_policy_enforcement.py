@@ -29,6 +29,8 @@ from tools.registry import (
     seed_builtin_tools,
 )
 
+pytestmark = pytest.mark.usefixtures("approvers")
+
 ORG_A = DEFAULT_ORG_ID
 ORG_B = "00000000-0000-4000-8000-000000000002"
 

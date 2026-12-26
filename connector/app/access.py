@@ -7,6 +7,7 @@ Rules:
 - Incident-channel mentions (`surface="incident_mention"`) are not gated here (REQ-WF-046).
 - Trigger register, list, and delete require the `admin` role.
 - Interim admin list is read from `CINIPAL_ADMIN_SLACK_IDS` until M04 roles are wired everywhere.
+- Without the control API, only that list holds the org approval right (M02-09, D22).
 - Every denial records an event with actor, action, and timestamp, scrubbed of tokens.
 """
 
@@ -19,6 +20,7 @@ from typing import Any
 
 from . import audit_redact
 from . import messages as M
+from .actor import ActorResult
 
 ADMIN_ENV_VAR = "CINIPAL_ADMIN_SLACK_IDS"
 VALID_ROLES: frozenset[str] = frozenset({"admin", "member"})
@@ -87,6 +89,15 @@ def admin_slack_ids_from_env(env: Mapping[str, str] | None = None) -> frozenset[
     source = env if env is not None else os.environ
     raw = source.get(ADMIN_ENV_VAR, "")
     return frozenset(part.strip() for part in raw.split(",") if part.strip())
+
+
+def approval_actor(slack_user_id: str, *, env: Mapping[str, str] | None = None) -> ActorResult:
+    """The clicker's approval right when no control API is configured to resolve identities."""
+    if slack_user_id == "USLACKBOT":
+        return ActorResult(mapped=False, is_bot=True, reason="bot")
+    if slack_user_id not in admin_slack_ids_from_env(env):
+        return ActorResult(mapped=False, is_bot=False, reason="no_approval_right")
+    return ActorResult(mapped=True, is_bot=False, user_id=slack_user_id, role="admin", can_approve=True)
 
 
 def _extract_actor(actor: Any) -> _NormalizedActor:

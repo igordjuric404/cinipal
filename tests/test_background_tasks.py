@@ -25,6 +25,8 @@ from connector.app.store import (
 )
 from connector.app.workflow import WorkflowRuntime
 
+pytestmark = pytest.mark.usefixtures("approvers")
+
 ORG = DEFAULT_ORG_ID
 CID = "CTASK1"
 SESSION = "11111111-2222-3333-4444-555555555555"

@@ -116,6 +116,7 @@ Change all of these:
 - Old test runs stay in Loki, and the agent cites them. Wait about 2 hours after the last test before a demo.
 - Keep Grafana's admin password `admin`; the lgtm health check uses it.
 - Do not set `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB` in the agent. It needs bubblewrap, and `claude` does not start.
+- Approve / Deny on a fix needs the approval right. Without `CINIPAL_CONTROL_URL` only the Slack users in `CINIPAL_ADMIN_SLACK_IDS` hold it, so set it in `.env` before any e2e run that clicks a button.
 - When `CINIPAL_CONTROL_URL` is configured, Slack approvals (`on_click`) and `@Cinipal` mentions (`on_mention`) require a mapped `person` with `admin` or `member` role; unmapped Slack users receive an ephemeral refusal and start no investigation. For locked e2e runs with `E2E_TEST_HOOKS=1`, test Slack users can be seeded as `member` via `CINIPAL_E2E_SEED_SLACK_USERS` without editing `e2e/`.
 - Other projects' containers run on this Docker (`otel-*`, `*__env-main-1`). Do not touch them.
 - In Claude Code's Bash tool, `grep` skips git-ignored files. Use `command grep`.

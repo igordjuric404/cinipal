@@ -19,6 +19,8 @@ from tools.tokens import mint_turn_token
 
 from test_policy_enforcement import _make_world, _member_actor
 
+pytestmark = pytest.mark.usefixtures("approvers")
+
 CONNECTION = DEMO_CONNECTION_IDS["orders-sync"]
 
 
