@@ -2,15 +2,22 @@
 
 import dataclasses
 import hashlib
+import hmac
 import logging
+import os
 from datetime import datetime, timedelta, timezone
+from uuid import uuid4
 
 import pytest
+from app.store import PostgresStore, create_org, migrate
 from fastapi import APIRouter, Depends, Request
 from fastapi.testclient import TestClient
+from psycopg import errors
 
 from control.app import create_app
 from control.auth import (
+    ServiceAccountAuth,
+    ServiceAccountPrincipal,
     authenticate_bearer,
     extract_bearer_token,
     generate_api_key,
@@ -20,10 +27,12 @@ from control.auth import (
 )
 from control.authz import check_route_permissions, require
 from control.passwords import hash_password
+from control.service_account_store import MemoryServiceAccountStore, PostgresServiceAccountStore, ServiceAccount
 from control.settings import Settings
 from control.store import DEFAULT_ORG_ID, ApiKey, MemoryAuthStore
 
 ORG_B = "00000000-0000-4000-8000-000000000002"
+SERVICE_ACCOUNT_PEPPER = "test-service-account-pepper"
 
 
 class FakeClock:
@@ -38,11 +47,13 @@ class FakeClock:
 
 
 def _make_app(tmp_path, *, public_url: str = "http://localhost:3100", dev_insecure: bool = True,
-              store: MemoryAuthStore | None = None, org_id: str = DEFAULT_ORG_ID, clock: FakeClock | None = None):
+              store: MemoryAuthStore | None = None, org_id: str = DEFAULT_ORG_ID, clock: FakeClock | None = None,
+              pepper: str = ""):
     (tmp_path / "index.html").write_text("<title>Cinipal</title>")
     store = store or MemoryAuthStore()
     clock = clock or FakeClock()
-    settings = Settings(public_url=public_url, dev_insecure_cookies=dev_insecure, web_dist=tmp_path)
+    settings = Settings(public_url=public_url, dev_insecure_cookies=dev_insecure, web_dist=tmp_path,
+                        service_account_key_pepper=pepper)
 
     probe = APIRouter()
 
@@ -73,6 +84,156 @@ def _seed_key(store: MemoryAuthStore, user, kind: str, now: datetime) -> tuple[s
         created_at=now,
     ))
     return plain, row
+
+
+@pytest.fixture
+def service_account_client(tmp_path):
+    app, store, clock = _make_app(tmp_path, pepper=SERVICE_ACCOUNT_PEPPER)
+    admin = store.create_local_user(DEFAULT_ORG_ID, "admin@example.test", "unused", role="admin")
+    plain, _ = _seed_key(store, admin, "personal", clock())
+    with TestClient(app, headers={"Authorization": f"Bearer {plain}"}) as client:
+        yield client, store, clock
+
+
+def test_service_account_key_creation_returns_secret_once(service_account_client):
+    client, store, _ = service_account_client
+    assert client.get("/service-accounts").json()["items"] == []
+    account = client.post("/service-accounts", json={"name": "automation"})
+    assert account.status_code == 201
+    account_id = account.json()["id"]
+    url = f"/service-accounts/{account_id}"
+    assert client.get(url).json() == account.json()
+    assert client.get("/service-accounts").json()["items"] == [account.json()]
+    assert client.get(f"{url}/keys").json()["items"] == []
+
+    created = client.post(f"{url}/keys")
+    assert created.status_code == 201
+    assert created.headers["Cache-Control"] == "no-store"
+    data = created.json()
+    raw = data.pop("plain_key")
+    assert "key_hash" not in data
+    assert data["prefix"] == raw[:8]
+    assert client.get(f"{url}/keys/{data['id']}").json() == data
+    assert client.get(f"{url}/keys").json()["items"] == [data]
+    row = store.service_accounts.get_key(DEFAULT_ORG_ID, account_id, data["id"])
+    assert row.key_hash == hmac.digest(SERVICE_ACCOUNT_PEPPER.encode(), raw.encode(), "sha256").hex()
+    assert raw not in repr(row)
+    assert client.app.state.service_account_auth.check_key(raw) == ServiceAccountPrincipal(
+        account_id, DEFAULT_ORG_ID, row.id,
+    )
+
+
+def test_service_account_reenable_restores_only_active_keys(service_account_client):
+    client, _, clock = service_account_client
+    account_id = client.post("/service-accounts", json={"name": "automation"}).json()["id"]
+    url = f"/service-accounts/{account_id}"
+    revoked = client.post(f"{url}/keys").json()
+    active = client.post(f"{url}/keys").json()
+    check = client.app.state.service_account_auth.check_key
+    assert check(revoked["plain_key"]) is not None
+    assert check(active["plain_key"]) is not None
+
+    revoked_url = f"{url}/keys/{revoked['id']}/revoke"
+    revoked_data = client.post(revoked_url).json()
+    assert revoked_data["status"] == "revoked"
+    assert revoked_data["revoked_at"] is not None
+    assert check(revoked["plain_key"]) is None
+    clock.advance(seconds=1)
+    assert client.post(revoked_url).json() == revoked_data
+    assert client.post(f"{url}/disable").json()["status"] == "disabled"
+    assert check(active["plain_key"]) is None
+    assert client.get(f"{url}/keys/{active['id']}").json()["status"] == "active"
+    assert client.post(f"{url}/enable").json()["disabled_at"] is None
+    assert check(active["plain_key"]) is not None
+    assert check(revoked["plain_key"]) is None
+
+
+def test_service_account_management_errors_and_tenant_isolation(service_account_client):
+    client, store, clock = service_account_client
+    foreign = store.service_accounts.add_account(ServiceAccount(str(uuid4()), ORG_B, "foreign", clock()))
+    member = store.create_local_user(DEFAULT_ORG_ID, "member@example.test", "unused")
+    member_key, _ = _seed_key(store, member, "personal", clock())
+    url = f"/service-accounts/{foreign.id}"
+    assert client.get("/service-accounts", headers={"Authorization": f"Bearer {member_key}"}).status_code == 403
+    assert client.post("/service-accounts", json={"name": " "}).status_code == 400
+    assert client.get(url).status_code == 404
+    assert client.post(f"{url}/keys").status_code == 404
+    assert client.get(f"{url}/keys").status_code == 404
+    assert client.get(f"{url}/keys/{uuid4()}").status_code == 404
+    assert client.post(f"{url}/keys/{uuid4()}/revoke").status_code == 404
+    assert client.post(f"{url}/disable").status_code == 404
+    assert client.post(f"{url}/enable").status_code == 404
+
+
+def test_service_account_key_uniqueness_and_auth_fail_closed(monkeypatch):
+    store = MemoryServiceAccountStore()
+    now = FakeClock()()
+    account = store.add_account(ServiceAccount(str(uuid4()), DEFAULT_ORG_ID, "automation", now))
+    auth = ServiceAccountAuth(store, DEFAULT_ORG_ID, SERVICE_ACCOUNT_PEPPER)
+    issued = [auth.issue_key(account.id, now) for _ in range(1000)]
+    assert len({row.id for row, _ in issued}) == 1000
+    assert len({row.key_hash for row, _ in issued}) == 1000
+    row, raw = issued[0]
+    assert auth.check_key("") is None
+    assert auth.check_key(f"nk_service_account_{'a' * 43}") is None
+    assert ServiceAccountAuth(store, ORG_B, SERVICE_ACCOUNT_PEPPER).check_key(raw) is None
+    assert ServiceAccountAuth(store, DEFAULT_ORG_ID, "other-pepper").check_key(raw) is None
+    assert ServiceAccountAuth(store, DEFAULT_ORG_ID, "").check_key(raw) is None
+
+    seen = []
+
+    def reject_digest(a, b):
+        seen.append((a, b))
+        return False
+
+    monkeypatch.setattr(hmac, "compare_digest", reject_digest)
+    assert auth.check_key(raw) is None
+    assert seen == [(row.key_hash, row.key_hash)]
+
+
+@pytest.mark.skipif(not os.environ.get("DATABASE_URL"), reason="DATABASE_URL not set")
+def test_postgres_service_account_keys_constraints_index_and_lifecycle():
+    url = os.environ["DATABASE_URL"]
+    migrate.apply_migrations(url)
+    db = PostgresStore(url)
+    org_id = create_org(db, f"service-keys-{uuid4()}")["id"]
+    store = PostgresServiceAccountStore(db)
+    auth = ServiceAccountAuth(store, org_id, SERVICE_ACCOUNT_PEPPER)
+    now = FakeClock()()
+    account = store.add_account(ServiceAccount(str(uuid4()), org_id, "automation", now))
+    key, raw = auth.issue_key(account.id, now)
+    assert store.list_accounts(org_id) == [account]
+    assert store.list_keys(org_id, account.id) == [key]
+    assert store.get_key(org_id, account.id, key.id) == key
+    assert auth.check_key(raw) is not None
+    with db.connection() as conn:
+        stored = conn.execute("SELECT key_hash FROM service_account_auth.api_keys WHERE id = %s", (key.id,)).fetchone()
+        assert raw not in stored["key_hash"]
+        conn.execute("SET LOCAL enable_seqscan = off")
+        plan = conn.execute(
+            "EXPLAIN SELECT * FROM service_account_auth.api_keys WHERE key_hash = %s", (key.key_hash,),
+        ).fetchall()
+        assert "api_keys_key_hash_key" in str(plan)
+
+    with pytest.raises(errors.UniqueViolation):
+        store.add_key(dataclasses.replace(key, id=str(uuid4())))
+    with pytest.raises(errors.ForeignKeyViolation):
+        store.add_key(dataclasses.replace(key, id=str(uuid4()), org_id=DEFAULT_ORG_ID, key_hash="0" * 64))
+    with pytest.raises(errors.CheckViolation), db.connection() as conn:
+        conn.execute("UPDATE service_accounts SET status = 'revoked' WHERE id = %s", (account.id,))
+    with pytest.raises(errors.CheckViolation), db.connection() as conn:
+        conn.execute("UPDATE service_account_auth.api_keys SET status = 'disabled' WHERE id = %s", (key.id,))
+
+    store.set_disabled(org_id, account.id, True, now)
+    assert auth.check_key(raw) is None
+    store.set_disabled(org_id, account.id, False, now)
+    assert auth.check_key(raw) is not None
+    store.revoke_key(org_id, account.id, key.id, now)
+    with pytest.raises(errors.CheckViolation), db.connection() as conn:
+        conn.execute(
+            "UPDATE service_account_auth.api_keys SET status = 'active', revoked_at = NULL WHERE id = %s", (key.id,),
+        )
+    assert auth.check_key(raw) is None
 
 
 def test_key_format_prefix_and_sha256_hash():
