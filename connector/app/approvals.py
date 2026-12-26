@@ -104,6 +104,10 @@ def _decide(request_id, actor, source, state, flow, reply, on_ended, background)
         )
         event_data = {**check.to_event_data(), "proposal_id": request_id, "user_id": user_id}
         if check.denied:
+            if check.reason.startswith("connection_"):
+                flow.events.add(cid, "write_refused", {
+                    **check.to_event_data(), "proposal_id": request_id,
+                }, investigation_id=inv_id)
             if allowed:
                 refusal = f"Approval refused: `{check.tool_id}` is not allowed by policy ({check.reason})."
                 if ts:

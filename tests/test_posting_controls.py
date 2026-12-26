@@ -3,6 +3,7 @@
 import time
 
 import pytest
+from findings_fakes import findings_turn, record_investigation_reads
 from app import flow as flow_mod
 from app import judge as judge_mod
 from app import messages as M
@@ -110,6 +111,8 @@ def _fake_investigate_result(session_id: str = "sess-1"):
 
 def _run_incident_stubbed(monkeypatch, flow: Flow, cid: str, name: str, *, session_id: str = "sess-1"):
     def fake_run_turn(channel_id, turn, input_obj, on_line, container, timeout):
+        if turn == "verify-findings":
+            return findings_turn(flow, cid, input_obj)
         on_line({"type": "system", "subtype": "init", "session_id": session_id, "apiKeySource": ""}, container)
         on_line(
             {
@@ -118,7 +121,9 @@ def _run_incident_stubbed(monkeypatch, flow: Flow, cid: str, name: str, *, sessi
             },
             container,
         )
-        return _fake_investigate_result(session_id=session_id)
+        result = _fake_investigate_result(session_id=session_id)
+        result["result"] = record_investigation_reads(flow, cid, result["result"])
+        return result
 
     monkeypatch.setattr(flow_mod, "run_turn", fake_run_turn)
     monkeypatch.setattr(flow_mod, "STATUS_MIN_GAP", 0.0)

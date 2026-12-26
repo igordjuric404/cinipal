@@ -9,7 +9,7 @@ import socket
 import subprocess
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import httpx
 import pytest
@@ -168,6 +168,43 @@ def test_successful_read_writes_evidence_with_matching_sha256():
     assert ev["result_hash"] == expected_hash
     assert ev["result_redacted"] == EXPECTED_LOKI_TEXT
     assert ev["row_count"] == 3
+
+
+def test_findings_verifier_only_replays_retained_read_queries_at_the_original_range():
+    calls = []
+
+    def prom(ctx):
+        calls.append(ctx)
+        text, rows = format_prom_response(RECORDED_PROM_PAYLOAD)
+        return ConnectorReadOutput(text=text, row_count=rows)
+
+    server, _reg, store = _make_server(connectors={"prom_query_range": prom})
+    original = server.read(
+        token=mint_turn_token(ORG_ID, INV_A, secret=TOKEN_SECRET),
+        connection="prometheus", tool="prom_query_range",
+        arguments={"query": "orders_errors_total", "since": "10m", "step": "15s"},
+    )
+    server._clock = lambda: original.range_end + timedelta(minutes=20)
+    replay_args = {"connection": "prometheus", "tool": "prom_query_range",
+                   "arguments": {"replay_evidence_id": original.evidence_id}}
+    token = mint_turn_token(ORG_ID, INV_A, turn="verify-findings", secret=TOKEN_SECRET)
+    assert all(tool["kind"] == "read" for tool in server.list_tools(token))
+    reproduced = server.read(token=token, **replay_args)
+    assert reproduced.evidence_id != original.evidence_id
+    assert reproduced.result_sha256 == original.result_sha256
+    assert (calls[1].range_start, calls[1].range_end) == (calls[0].range_start, calls[0].range_end)
+    assert calls[1].arguments["query"] == calls[0].arguments["query"]
+    assert calls[1].arguments["step"] == calls[0].arguments["step"]
+    assert list_evidence_by_investigation(store, ORG_ID, INV_A)[-1]["result"]["replay_of"] == original.evidence_id
+
+    other = mint_turn_token(ORG_ID, INV_B, turn="verify-findings", secret=TOKEN_SECRET)
+    with pytest.raises(ToolValidationError, match="unavailable"):
+        server.read(token=other, **replay_args)
+    with pytest.raises(ToolValidationError, match="requires a retained evidence ID"):
+        server.read(token=token, connection="prometheus", tool="prom_query_range", arguments={"query": "up"})
+    with pytest.raises(ToolValidationError, match="requires a retained evidence ID"):
+        server.read(token=mint_turn_token(ORG_ID, INV_A, secret=TOKEN_SECRET), **replay_args)
+    assert len(calls) == 2
 
 
 def test_blocked_unknown_and_write_tools_refused_with_no_evidence_and_no_connector_call():

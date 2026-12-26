@@ -26,6 +26,7 @@ LEGACY_IMPORT_SOURCE = "events.jsonl"
 EVENT_MAP: dict[str, tuple[str, str, str]] = {
     "fix_proposed": ("action", "action_proposed", "agent"),
     "fix_blocked": ("action", "action_blocked", "system"),
+    "write_refused": ("policy", "write_refused", "system"),
     "fix_approved": ("action", "action_approved", "user"),
     "fix_denied": ("action", "action_rejected", "user"),
     "action_dismissed": ("action", "action_dismissed", "user"),
@@ -52,6 +53,7 @@ EVENT_MAP: dict[str, tuple[str, str, str]] = {
     "hypothesis_test_finished": ("investigation", "hypothesis_test_finished", "agent"),
     "hypothesis_test_failed": ("investigation", "hypothesis_test_failed", "system"),
     "hypothesis_test_round_done": ("investigation", "hypothesis_test_round_done", "system"),
+    "findings_verified": ("investigation", "findings_verified", "system"),
     "root_cause_posted": ("investigation", "root_cause_posted", "agent"),
     "issue_linked": ("investigation", "issue_linked", "agent"),
     "issue_proposed": ("investigation", "issue_proposed", "agent"),
@@ -62,6 +64,8 @@ EVENT_MAP: dict[str, tuple[str, str, str]] = {
     "issue_click_rejected": ("investigation", "issue_click_refused", "system"),
     "issue_failed": ("investigation", "issue_failed", "system"),
     "recovery_posted": ("investigation", "recovery_posted", "agent"),
+    "scratchpad_updated": ("investigation", "scratchpad_updated", "system"),
+    "scratchpad_invalid": ("investigation", "scratchpad_invalid", "system"),
     "investigation_refused": ("investigation", "investigation_refused", "system"),
     "escalation_triggered": ("investigation", "escalation_triggered", "system"),
     "limit_check_unavailable": ("investigation", "limit_check_unavailable", "system"),
@@ -146,7 +150,7 @@ PAYLOAD_KEYS = frozenset({
 _NO_CHANGE_TYPES = frozenset({
     "fix_blocked", "fix_denied", "approval_rejected", "action_dismissed", "action_expired",
     "fix_click_after_end", "fix_click_rejected", "proposal_after_end",
-    "follow_up_denied", "access_denied", "approval_refused", "action_blocked", "policy_blocked",
+    "follow_up_denied", "access_denied", "approval_refused", "action_blocked", "policy_blocked", "write_refused",
 })
 _SOURCE_BY_TRIGGER = {
     "alert": "alert", "judge": "alert",

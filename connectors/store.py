@@ -55,6 +55,13 @@ class ConnectionRecord:
     created_at: datetime = field(default_factory=utc_now)
     updated_at: datetime = field(default_factory=utc_now)
     last_health_at: datetime | None = None
+    access_level: str | None = None
+    created_by: str | None = None
+
+    def __post_init__(self) -> None:
+        level = resolve_access_level(self.access_level, self.write_enabled)
+        object.__setattr__(self, "access_level", level)
+        object.__setattr__(self, "write_enabled", level == "read_write")
 
     def public_dict(self) -> dict[str, Any]:
         return {
@@ -66,8 +73,10 @@ class ConnectionRecord:
             "config": dict(self.config),
             "status": self.status,
             "write_enabled": self.write_enabled,
+            "access_level": self.access_level,
             "scope_text": self.scope_text,
             "created_at": self.created_at.isoformat() if self.created_at else None,
+            "created_by": self.created_by,
             "updated_at": self.updated_at.isoformat() if self.updated_at else None,
             "last_health_at": self.last_health_at.isoformat() if self.last_health_at else None,
         }
@@ -135,6 +144,20 @@ class ConnectionHealthRecord:
             "detail": self.detail_redacted,
             "latency_ms": self.latency_ms,
         }
+
+
+def resolve_access_level(access_level: str | None, write_enabled: bool | None) -> str | None:
+    if access_level is None:
+        return None if write_enabled is None else ("read_write" if write_enabled else "read_only")
+    if access_level not in ("read_only", "read_write"):
+        raise ValueError("access_level must be read_only or read_write")
+    return access_level
+
+
+def connection_exposes_write_capability(
+    access_level: str | None, *, has_write_credential: bool, mcp_can_change_systems: bool = False,
+) -> bool:
+    return mcp_can_change_systems or (access_level == "read_write" and has_write_credential)
 
 
 def _validate_status(status: str) -> str:
@@ -222,17 +245,21 @@ def require_destination(destinations: list[DestinationRecord] | tuple[Destinatio
 
 class ConnectionStoreBase:
     def create_connection(self, org_id: str, name: str, plugin: str, environments,
-                          config: Mapping[str, Any], *, write_enabled: bool = False,
-                          connection_id: str | None = None, scope_text: str = "") -> ConnectionRecord:
+                          config: Mapping[str, Any], *, write_enabled: bool = False, access_level: str | None = None,
+                          connection_id: str | None = None, scope_text: str = "",
+                          created_by: str | None = None) -> ConnectionRecord:
         raise NotImplementedError
 
     def update_connection(self, connection_id: str, org_id: str, *, name: str, plugin: str,
                           environments, config: Mapping[str, Any], status: str = "unverified",
-                          write_enabled: bool | None = None,
+                          write_enabled: bool | None = None, access_level: str | None = None,
                           scope_text: str | None = None) -> ConnectionRecord:
         raise NotImplementedError
 
     def get_connection(self, connection_id: str, *, org_id: str | None = None) -> ConnectionRecord | None:
+        raise NotImplementedError
+
+    def set_access_level(self, org_id: str, connection_id: str, access_level: str) -> ConnectionRecord:
         raise NotImplementedError
 
     def get_by_name(self, org_id: str, name: str) -> ConnectionRecord | None:
@@ -306,8 +333,9 @@ class InMemoryConnectionStore(ConnectionStoreBase):
         return clean_name, clean_plugin
 
     def create_connection(self, org_id: str, name: str, plugin: str, environments,
-                          config: Mapping[str, Any], *, write_enabled: bool = False,
-                          connection_id: str | None = None, scope_text: str = "") -> ConnectionRecord:
+                          config: Mapping[str, Any], *, write_enabled: bool = False, access_level: str | None = None,
+                          connection_id: str | None = None, scope_text: str = "",
+                          created_by: str | None = None) -> ConnectionRecord:
         org = str(org_id or "").strip()
         clean_name, clean_plugin = self._validate_name_plugin(name, plugin)
         envs = normalize_environments(environments)
@@ -320,14 +348,16 @@ class InMemoryConnectionStore(ConnectionStoreBase):
             row = ConnectionRecord(
                 id=str(connection_id or uuid.uuid4()), org_id=org, name=clean_name, plugin=clean_plugin,
                 environments=envs, config=dict(config), status="unverified",
-                write_enabled=bool(write_enabled), scope_text=scope_text, created_at=now, updated_at=now,
+                access_level=resolve_access_level(access_level, write_enabled), scope_text=scope_text,
+                created_at=now, updated_at=now,
+                created_by=created_by,
             )
             self.connections[row.id] = row
             return row
 
     def update_connection(self, connection_id: str, org_id: str, *, name: str, plugin: str,
                           environments, config: Mapping[str, Any], status: str = "unverified",
-                          write_enabled: bool | None = None,
+                          write_enabled: bool | None = None, access_level: str | None = None,
                           scope_text: str | None = None) -> ConnectionRecord:
         clean_name, clean_plugin = self._validate_name_plugin(name, plugin)
         envs = normalize_environments(environments)
@@ -346,10 +376,19 @@ class InMemoryConnectionStore(ConnectionStoreBase):
                 environments=envs,
                 config=dict(config),
                 status=status,
-                write_enabled=row.write_enabled if write_enabled is None else bool(write_enabled),
+                access_level=resolve_access_level(access_level, write_enabled) or row.access_level,
                 scope_text=row.scope_text if scope_text is None else scope_text,
                 updated_at=utc_now(),
             )
+            self.connections[row.id] = updated
+            return updated
+
+    def set_access_level(self, org_id: str, connection_id: str, access_level: str) -> ConnectionRecord:
+        with self.lock:
+            row = self.get_connection(connection_id, org_id=org_id)
+            if row is None:
+                raise ConnectionNotFoundError(connection_id)
+            updated = replace(row, access_level=access_level, updated_at=utc_now())
             self.connections[row.id] = updated
             return updated
 
@@ -485,7 +524,8 @@ class PostgresConnectionStore(ConnectionStoreBase):
         return ConnectionRecord(
             id=str(row["id"]), org_id=str(row["org_id"]), name=row["name"], plugin=row["plugin"],
             environments=tuple(row["environments"] or ()), config=dict(row["config"] or {}),
-            status=row["status"], write_enabled=bool(row["write_enabled"]), scope_text=row["scope_text"],
+            status=row["status"], access_level=row["access_level"], scope_text=row["scope_text"],
+            created_by=str(row["created_by"]) if row["created_by"] else None,
             created_at=row["created_at"], updated_at=row["updated_at"], last_health_at=row["last_health_at"],
         )
 
@@ -515,20 +555,23 @@ class PostgresConnectionStore(ConnectionStoreBase):
         return ConnectionStoreError("connection row could not be saved")
 
     def create_connection(self, org_id: str, name: str, plugin: str, environments,
-                          config: Mapping[str, Any], *, write_enabled: bool = False,
-                          connection_id: str | None = None, scope_text: str = "") -> ConnectionRecord:
+                          config: Mapping[str, Any], *, write_enabled: bool = False, access_level: str | None = None,
+                          connection_id: str | None = None, scope_text: str = "",
+                          created_by: str | None = None) -> ConnectionRecord:
         envs = normalize_environments(environments)
+        level = resolve_access_level(access_level, write_enabled)
         try:
             with self._connect() as conn, conn.transaction():
                 row = conn.execute(
                     """
                     INSERT INTO connections
-                        (id, org_id, name, plugin, environments, config, status, write_enabled, scope_text)
-                    VALUES (%s, %s, %s, %s, %s, %s, 'unverified', %s, %s)
+                        (id, org_id, name, plugin, environments, config, status, write_enabled, access_level,
+                         scope_text, created_by)
+                    VALUES (%s, %s, %s, %s, %s, %s, 'unverified', %s, %s, %s, %s)
                     RETURNING *
                     """,
                     (str(connection_id or uuid.uuid4()), org_id, str(name).strip(), str(plugin).strip(),
-                     list(envs), Jsonb(dict(config)), bool(write_enabled), scope_text),
+                     list(envs), Jsonb(dict(config)), level == "read_write", level, scope_text, created_by),
                 ).fetchone()
         except psycopg.Error as exc:
             raise self._conflict(exc, str(name).strip()) from exc
@@ -536,10 +579,11 @@ class PostgresConnectionStore(ConnectionStoreBase):
 
     def update_connection(self, connection_id: str, org_id: str, *, name: str, plugin: str,
                           environments, config: Mapping[str, Any], status: str = "unverified",
-                          write_enabled: bool | None = None,
+                          write_enabled: bool | None = None, access_level: str | None = None,
                           scope_text: str | None = None) -> ConnectionRecord:
         envs = normalize_environments(environments)
         status = _validate_status(status)
+        level = resolve_access_level(access_level, write_enabled)
         try:
             with self._connect() as conn, conn.transaction():
                 row = conn.execute(
@@ -547,15 +591,30 @@ class PostgresConnectionStore(ConnectionStoreBase):
                     UPDATE connections
                     SET name = %s, plugin = %s, environments = %s, config = %s,
                         status = %s, write_enabled = COALESCE(%s, write_enabled),
+                        access_level = COALESCE(%s, access_level),
                         scope_text = COALESCE(%s, scope_text), updated_at = now()
                     WHERE id = %s AND org_id = %s
                     RETURNING *
                     """,
                     (str(name).strip(), str(plugin).strip(), list(envs), Jsonb(dict(config)), status,
-                     write_enabled, scope_text, connection_id, org_id),
+                     None if level is None else level == "read_write", level, scope_text, connection_id, org_id),
                 ).fetchone()
         except psycopg.Error as exc:
             raise self._conflict(exc, str(name).strip()) from exc
+        if row is None:
+            raise ConnectionNotFoundError(connection_id)
+        return self._connection(row)
+
+    def set_access_level(self, org_id: str, connection_id: str, access_level: str) -> ConnectionRecord:
+        level = resolve_access_level(access_level, None)
+        with self._connect() as conn, conn.transaction():
+            row = conn.execute(
+                """
+                UPDATE connections SET access_level = %s, write_enabled = %s, updated_at = now()
+                WHERE id = %s AND org_id = %s RETURNING *
+                """,
+                (level, level == "read_write", connection_id, org_id),
+            ).fetchone()
         if row is None:
             raise ConnectionNotFoundError(connection_id)
         return self._connection(row)

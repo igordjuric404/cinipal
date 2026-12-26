@@ -1,0 +1,14 @@
+[
+  {
+    "connection": "loki",
+    "tool": "loki_query_range",
+    "query": "{service_name=\"orders-sync\"} |~ \"price-import|price-cache\"",
+    "text": "2026-11-29T14:01:41.512Z orders-sync price-cache: cache reset by price-import, entries=0 generation=318\n2026-11-29T14:01:47.930Z orders-sync price-cache: serving stale price sku=SKU-1042 age_s=86412"
+  },
+  {
+    "connection": "prometheus",
+    "tool": "prom_query_range",
+    "query": "orders_sync_stale_price_ratio",
+    "text": "series {}\n  2026-11-29T14:03:00Z 0.78"
+  }
+]

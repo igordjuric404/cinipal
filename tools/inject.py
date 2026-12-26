@@ -133,6 +133,8 @@ def write_credential_state(repo, org_id: str, connection_id: str, names: Iterabl
     rows = repo.list_for_connection(connection_id, org_id=org_id, purpose="write")
     active = {row.name for row in rows if row.status == "active"}
     if any(name not in active for name in names):
+        if rows and not active and all(row.status == "revoked" for row in rows):
+            return "revoked"
         return "missing"
     if active:
         return "active"
