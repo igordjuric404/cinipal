@@ -22,10 +22,12 @@ from app.store import (
     action_history,
     create_org,
     investigations,
+    ledger,
     migrate,
     proposals,
 )
 from app.store import audit as store_audit
+from tools.registry import InMemoryToolRegistry, seed_builtin_tools
 from test_outbound_audit import FakeResponse, FakeTransport, http_error
 
 pytestmark = pytest.mark.usefixtures("approvers")
@@ -84,6 +86,9 @@ def test_approved_fix_content_is_in_history_only_and_joins_on_the_proposal_id(wo
     assert entry["content"] == {"action": "rebuild_price_cache", "target": "orders-sync", "params": {"k": TOKEN}}
     assert entry["reason"] == f"because {TOKEN}"
     assert entry["result"] == {"http_status": 200, "body": f'{{"out": "{TOKEN}"}}'}
+    assert entry["requested_by_person"] is None
+    assert entry["requested_by_agent"]["agent_name"] == "Cinipal"
+    assert entry["outcome"] == "executed"
 
 
 def test_failed_calls_are_in_history_too(world):
@@ -92,8 +97,96 @@ def test_failed_calls_are_in_history_too(world):
     _, rejected, _ = approve(world, http_error(500))
     [entry] = action_history.list_action_history(store, org_id, proposal_id=refused)
     assert entry["result"]["http_status"] is None and "refused" in entry["result"]["error"]
+    assert entry["outcome"] == "failed"
     [entry] = action_history.list_action_history(store, org_id, proposal_id=rejected)
     assert entry["result"]["http_status"] == 500
+    assert entry["outcome"] == "failed"
+
+
+@pytest.mark.parametrize(("decision", "event_type"), [
+    ("approved", "fix_approved"),
+    ("rejected", "fix_denied"),
+    ("expired", "action_expired"),
+    ("dismissed", "action_dismissed"),
+])
+def test_action_history_records_one_row_from_request_to_decision(world, decision, event_type):
+    store, org_id = world
+    channel = "C_ACTION_HISTORY"
+    inv = investigations.create_investigation(
+        store, org_id, slack_channel_id=channel, trigger_class="human",
+        trigger_source="slack_mention", starter_id="U_REQUESTER", alert_record_id="alert-1",
+    )
+    evidence = ledger.add_evidence(
+        store, org_id, inv["id"], source="logs", query_text="stale prices", result_hash="test-hash",
+    )
+    slack = MagicMock()
+    slack.chat_postMessage.return_value = {"ts": "1.2"}
+    slack.users_info.return_value = {"user": {"is_bot": False, "real_name": "Alice"}}
+    log = EventLog(store=store, org_id=org_id)
+    registry = InMemoryToolRegistry()
+    seed_builtin_tools(registry, org_id)
+    flow = flow_mod.Flow(slack, "UBOT", "BBOT", log, store=store, org_id=org_id, tool_registry=registry)
+    flow.connection_store = None
+    flow.outbound = outbound.OutboundClient(store, org_id, transport=FakeTransport(FakeResponse(200, b"{}")))
+    flow.agent_turn = MagicMock(return_value=None)
+    root_cause = f"Prices are stale ({TOKEN})"
+    requested = flow._run_propose_fix_step(channel, inv["id"], {
+        "root_cause": {"summary": root_cause},
+        "fix": {"action": "rebuild_price_cache", "target": "orders-sync", "params": {}, "reason": "refresh prices"},
+    }, "1.1", {"ok": True, "turn_id": "turn-1", "session_id": "session-1"}, {})
+    proposal_id = requested["proposal_id"]
+    [pending] = action_history.list_action_history(store, org_id, proposal_id=proposal_id)
+    assert (pending["outcome"], pending["decision"], pending["decided_at"]) == ("requested", None, None)
+
+    if decision in ("approved", "rejected"):
+        flow.on_click({"actions": [{"value": proposal_id}], "user": {"id": "U1"}}, approve=decision == "approved")
+    elif decision == "dismissed":
+        flow.dismiss_action({"actions": [{"selected_option": {"value": proposal_id}}], "user": {"id": "U1"}})
+    else:
+        flow.on_judge_end(channel, reset=False)
+
+    [history] = action_history.list_action_history(store, org_id, proposal_id=proposal_id)
+    assert history["id"] == pending["id"]
+    assert history["created_at"] == pending["created_at"]
+    assert history["decision"] == decision and history["decided_at"]
+    assert history["outcome"] == ("executed" if decision == "approved" else "not_applied")
+    assert bool(history["executed_at"]) == (decision == "approved")
+    assert history["approver"] == ("U1" if decision in ("approved", "rejected") else None)
+    assert history["requested_by_person"] == "U_REQUESTER"
+    assert history["requested_by_agent"] == {
+        "turn_id": "turn-1", "session_id": "session-1", "agent_name": history["proposing_agent"],
+    }
+    assert history["proposing_agent"] == "Cinipal"
+    assert history["permission_applied"] == "needs_approval"
+    assert history["identity"] == "user"
+    assert "Prices are stale" in history["reasoning"] and TOKEN not in history["reasoning"]
+    assert history["evidence_refs"] == [evidence["id"]]
+    assert history["source"] == {"incident_id": inv["id"], "channel_id": channel, "alert_id": "alert-1"}
+    assert history["org_id"] == org_id
+    assert action_history.get_action_history_entry(store, org_id, proposal_id)["status"] == (
+        "executed" if decision == "approved" else decision
+    )
+
+    events = {ev["type"]: ev for ev in log.get(channel) if ev["data"].get("proposal_id") == proposal_id}
+    assert event_type in events
+    joined = store_audit.list_audit_events(store, org_id, action_id=history["action_id"])
+    audit_type = "approval_rejected" if decision == "rejected" else event_type
+    assert {ev["event_id"] for ev in joined} >= {events[name]["id"] for name in ("fix_proposed", audit_type)}
+    assert all(ev["action_id"] == history["action_id"] == proposal_id for ev in joined)
+    if decision == "approved":
+        audit_by_id = {ev["event_id"]: ev for ev in joined}
+        for name in ("fix_approved", "fix_executed"):
+            event = events[name]
+            for field in ("approver", "proposing_agent"):
+                assert event["data"][field] == audit_by_id[event["id"]]["payload"][field] == history[field]
+    if not store.is_memory:
+        with store.connection() as conn:
+            [joined_row] = conn.execute(
+                "SELECT h.action_id FROM action_history h JOIN audit_events a USING (org_id, action_id) "
+                "WHERE h.org_id = %s AND a.event_id = %s",
+                (org_id, events[audit_type]["id"]),
+            ).fetchall()
+        assert joined_row["action_id"] == proposal_id
 
 
 def test_unreadable_response_body_does_not_fail_a_fix_that_ran(world):
@@ -170,7 +263,7 @@ def test_upgrade_of_a_database_that_already_has_audit_rows(tmp_path):
         admin.execute(f"CREATE DATABASE {name}")
     try:
         for path in MIGRATIONS.glob("*.sql"):
-            if path.name != "0105_action_history.sql":
+            if path.name not in ("0105_action_history.sql", "0309_action_history_records.sql"):
                 text = path.read_text(encoding="utf-8").split("-- M01-05:")[0]
                 (tmp_path / path.name).write_text(text, encoding="utf-8")
         event_id = str(uuid.uuid4())
@@ -183,7 +276,7 @@ def test_upgrade_of_a_database_that_already_has_audit_rows(tmp_path):
                 (event_id, DEFAULT_ORG_ID),
             )
             conn.commit()
-            assert migrate.apply_migrations(conn) == ["0105"]
+            assert migrate.apply_migrations(conn) == ["0105", "0309"]
             row = conn.execute("SELECT proposal_id, dedupe_key::text, investigation_id FROM audit_events").fetchone()
             assert row == ("prop-old", event_id, None)
             conn.commit()

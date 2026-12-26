@@ -182,6 +182,7 @@ def test_replay_skill_activation_writes_skill_invoked_event_and_marks_last_use(m
     )
 
     assert result["ok"] is True
+    assert result["invoked_skills"] == ["stale-price-triage"]
     events = [ev for ev in flow.events.get("C-REPLAY") if ev["type"] == "skill_invoked"]
     assert len(events) == 1
     data = events[0]["data"]

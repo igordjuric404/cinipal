@@ -82,11 +82,14 @@ PERMISSION_CHANGE_ALLOWLIST = frozenset({"field", "from", "to"})
 ACTIVITY_ALLOWLIST: dict[str, frozenset[str]] = {
     # Action events
     "action_proposed": frozenset({"type", "message_ts", "allowed", "action", "target", "param_names", "policy_reason"}),
-    "action_approved": frozenset({"type", "click_source", "policy_reason"}),
+    "action_approved": frozenset({"type", "click_source", "policy_reason", "approver", "proposing_agent"}),
     "action_rejected": frozenset({"type", "policy_reason"}),
     "action_dismissed": frozenset({"type"}),
     "action_expired": frozenset({"type"}),
-    "action_executed": frozenset({"type", "action", "target", "http_status", "param_names", "policy_reason", "identity"}),
+    "action_executed": frozenset({
+        "type", "action", "target", "http_status", "param_names", "policy_reason", "identity",
+        "approver", "proposing_agent",
+    }),
     "action_failed": frozenset({
         "type", "action", "target", "http_status", "param_names", "error_kind", "policy_reason", "identity",
     }),
@@ -243,7 +246,7 @@ _USAGE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$")
 # (secret stripping still runs on every string).
 _TIMESTAMP_OR_ID_KEYS = frozenset({
     "message_ts", "reply_ts", "ts", "thread_ts", "session_id", "draft_id",
-    "runbook_id", "cited_runbook_id", "body_hash", "target_user_id", "principal_id",
+    "runbook_id", "cited_runbook_id", "body_hash", "target_user_id", "principal_id", "approver",
 })
 
 
