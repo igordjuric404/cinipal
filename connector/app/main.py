@@ -29,6 +29,7 @@ from .approvals_api import router as approvals_router
 from .eventlog import EventLog
 from .flow import Flow
 from .judge import START_ACTION, JudgeButton
+from .knowledge_proposals import GENERALISE_MODAL_CALLBACK
 from .messages import CONFIRM_ROOT_CAUSE_ACTION, redact
 from .policy import policy_store_for_store, seed_default_policies
 from .sandbox import SandboxManager
@@ -125,12 +126,14 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
         judge.on_channel_created(channel)
         flow.on_channel_created(channel)
 
-    # The judge button watches for the incident tool's "resolved" message. Fast, no Slack call.
+    # The judge button watches for "resolved"; investigation thread replies can yield corrections.
     @app.event("message")
     def on_message(event):
         judge.on_message(event or {})
         if judge.end_kind(event or {}) == "archived":
             flow.close_investigations((event or {}).get("channel"))
+        if (event or {}).get("thread_ts"):
+            flow.start(flow.on_investigation_reply, event)
 
     # Events we get but do not use. A handler stops Bolt warnings.
     @app.event("member_joined_channel")
@@ -214,6 +217,15 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
     def on_knowledge_proposal_full_text(ack, body):
         ack()
         flow.start(flow.knowledge_proposals.on_click, body, "full_text")
+
+    @app.action("knowledge_proposal_generalise")
+    def on_knowledge_proposal_generalise(ack, body):
+        ack()
+        flow.start(flow.knowledge_proposals.on_click, body, "generalise")
+
+    @app.view(GENERALISE_MODAL_CALLBACK)
+    def on_knowledge_proposal_generalise_submit(ack, body, view):
+        flow.knowledge_proposals.on_generalise(ack, body, view)
 
     @app.action("memory_approve")
     def on_memory_approve(ack, body):

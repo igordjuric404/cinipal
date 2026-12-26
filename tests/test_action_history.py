@@ -78,7 +78,7 @@ def test_approved_fix_content_is_in_history_only_and_joins_on_the_proposal_id(wo
     _, proposal_id, inv_id = approve(world, FakeResponse(200, f'{{"result":"no_op","out":"{TOKEN}"}}'.encode()))
 
     rows = [r for r in store_audit.list_audit_events(store, org_id) if r["proposal_id"] == proposal_id]
-    assert {r["activity_type"] for r in rows} >= {"action_approved", "integration_call", "action_executed"}
+    assert {r["activity_type"] for r in rows} >= {"action_approved", "integration_call", "action_result"}
     assert all(r["investigation_id"] == inv_id for r in rows)
     assert TOKEN not in json.dumps(rows)
     assert all(not FORBIDDEN & (set(r) | set(r["payload"])) for r in rows)

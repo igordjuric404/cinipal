@@ -24,7 +24,7 @@ LEGACY_IMPORT_SOURCE = "events.jsonl"
 # Old event type -> (category, activity_type, actor_type). A type that is not listed is still
 # recorded, as ("system", <type>, "system").
 EVENT_MAP: dict[str, tuple[str, str, str]] = {
-    "fix_proposed": ("action", "action_proposed", "agent"),
+    "fix_proposed": ("action", "action_requested", "agent"),
     "fix_blocked": ("action", "action_blocked", "system"),
     "write_refused": ("policy", "write_refused", "system"),
     "fix_approved": ("action", "action_approved", "user"),
@@ -32,7 +32,9 @@ EVENT_MAP: dict[str, tuple[str, str, str]] = {
     "action_dismissed": ("action", "action_dismissed", "user"),
     "action_expired": ("action", "action_expired", "system"),
     "approval_rejected": ("action", "action_rejected", "user"),
-    "fix_executed": ("action", "action_executed", "system"),
+    "action_started": ("action", "action_started", "system"),
+    "fix_executed": ("action", "action_result", "system"),
+    "action_failed": ("action", "action_failed", "system"),
     "fix_failed": ("action", "action_failed", "system"),
     "fix_unknown": ("action", "action_unknown", "system"),
     "fix_click_after_end": ("action", "action_click_after_end", "user"),
@@ -264,6 +266,10 @@ def _outcome(type_: str, data: dict) -> str | None:
     return "not_applied" if 400 <= status < 500 else "unknown"
 
 
+def failed_action_call(status) -> bool:
+    return not isinstance(status, int) or not 200 <= status < 300
+
+
 def from_legacy(
     org_id: str,
     incident_id: str,
@@ -283,15 +289,13 @@ def from_legacy(
     proposal = proposal or {}
     investigation = investigation or {}
     category, activity_type, actor_type = EVENT_MAP.get(type_, ("system", _text(type_) or "unknown", "system"))
-    if type_ == "fix_executed" and data.get("http_status") is None:
-        activity_type = {"not_applied": "action_failed", "unknown": "action_unknown"}.get(
-            data.get("outcome"), activity_type
-        )
+    if type_ == "fix_executed" and failed_action_call(data.get("http_status")):
+        activity_type = "action_failed"
     user_id = _text(data.get("actor_id") or data.get("user_id") or data.get("user"))
     actor_surface = _text(data.get("actor_surface"))
     if actor_surface not in ACTOR_SURFACES:
         actor_surface = "slack" if actor_type == "user" else None
-    action_id = _text(data.get("proposal_id"))
+    action_id = _text(data.get("proposal_id") or data.get("action_id"))
     effective_trigger = trigger_source or investigation.get("trigger_source") or data.get("trigger_source")
     source_kind = _SOURCE_BY_TRIGGER.get(effective_trigger)
     source_id = _text(incident_id) if source_kind else None
@@ -318,7 +322,7 @@ def from_legacy(
     if approver_id is None and action_id is not None:
         if type_ in ("fix_approved", "fix_denied", "approval_rejected"):
             approver_id = user_id or _text(proposal.get("decided_by"))
-        elif type_ in ("fix_executed", "fix_failed", "fix_unknown"):
+        elif type_ in ("action_started", "action_failed", "fix_executed", "fix_failed", "fix_unknown"):
             approver_id = user_id or _text(proposal.get("decided_by"))
 
     policy_applied = _text(data.get("policy_applied"))
@@ -343,7 +347,7 @@ def from_legacy(
         actor_id=user_id if actor_type == "user" else None,
         actor_surface=actor_surface,
         action_id=action_id,
-        tool=_text(data.get("action") or proposal.get("action")) if action_id else None,
+        tool=_text(data.get("tool") or data.get("action") or proposal.get("action")) if action_id else None,
         integration_key=_text(data.get("target") or proposal.get("target")) if action_id else None,
         permission=permission,
         source_kind=source_kind,
@@ -371,6 +375,7 @@ def build_event(
     data: dict | None = None,
     *,
     investigation_id: str | None = None,
+    time: datetime | None = None,
 ) -> AuditEvent:
     """The audit event for a live `EventLog.add` call. Action events get their tool, integration,
     origin, requester and source from the stored proposal and investigation."""
@@ -383,7 +388,7 @@ def build_event(
         investigation = store_investigations.get_investigation(store, org_id, investigation_id)
         trigger_source = (investigation or {}).get("trigger_source")
     return from_legacy(
-        org_id, incident_id, type_, data,
+        org_id, incident_id, type_, data, time=time,
         proposal=proposal, investigation=investigation,
         trigger_source=trigger_source, investigation_id=investigation_id,
     )
@@ -480,6 +485,24 @@ def record_tool_permissions_updated(
     row = event.to_row()
     store_audit.insert_audit_events(store, [row])
     return row
+
+
+def tool_permission_change(
+    org_id: str, tool: str, scope: str, scope_id: str | None, previous: str | None, current: str,
+    *, actor_id: str | None, time: datetime, surface: str,
+) -> list[dict]:
+    if previous == current:
+        return []
+    return [AuditEvent(
+        org_id=org_id, time=time, category="policy", activity_type="tool_permissions_updated",
+        actor_type="user" if actor_id else "system", actor_id=actor_id or "system",
+        actor_surface=surface if actor_id else None, origin=surface, tool=tool, task_id=scope_id,
+        policy_applied=current, outcome="applied",
+        payload={
+            "type": "tool_permissions_updated", "scope": scope, "tool": tool, "from": previous, "to": current,
+            "changes": [{"field": "permission", "from": previous, "to": current}],
+        },
+    ).to_row()]
 
 
 def legacy_event_id(org_id: str, ts, incident_id, type_, line_number: int) -> str:

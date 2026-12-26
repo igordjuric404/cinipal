@@ -219,6 +219,7 @@ def list_action_history(store, org_id: str, *, proposal_id: str | None = None) -
 
 _ACTIVITY_STATUS: dict[str, str] = {
     "action_proposed": "requested",
+    "action_requested": "requested",
     "action_approved": "approved",
     "action_rejected": "rejected",
     "action_expired": "expired",
@@ -226,6 +227,7 @@ _ACTIVITY_STATUS: dict[str, str] = {
     "action_blocked": "blocked",
     "policy_blocked": "blocked",
     "action_executed": "executed",
+    "action_result": "executed",
     "action_failed": "failed",
     "action_unknown": "unknown",
 }
@@ -246,16 +248,18 @@ def _derive_status(audit_rows: list[dict], proposal: dict | None) -> str:
     status: str | None = None
     for ev in audit_rows:
         act = ev.get("activity_type")
-        if act == "action_proposed" and status is not None:
+        if act in ("action_requested", "action_proposed") and status is not None:
             continue
-        if act == "action_executed":
-            out = ev.get("outcome")
+        if act in ("action_result", "action_executed"):
+            out = (ev.get("payload") or {}).get("workflow_outcome") or ev.get("outcome")
             if out in ("unknown", "partially_applied"):
                 status = "unknown"
             elif out in ("failed", "not_applied"):
                 status = "failed"
             else:
                 status = "executed"
+        elif act == "action_failed" and ev.get("outcome") in ("unknown", "partially_applied"):
+            status = "unknown"
         elif act in _ACTIVITY_STATUS:
             status = _ACTIVITY_STATUS[act]
     if status is not None:
@@ -341,7 +345,7 @@ def list_action_history_grouped(
             if ev.get("credential_used"):
                 credential_used = ev["credential_used"]
             if ev.get("category") == "action" and ev.get("outcome") is not None:
-                outcome = ev["outcome"]
+                outcome = (ev.get("payload") or {}).get("workflow_outcome") or ev["outcome"]
 
         if approver_id is None and prop and prop.get("decided_by"):
             approver_id = prop["decided_by"]

@@ -1851,11 +1851,11 @@ class Flow:
                 self.events.add(cid, "fix_proposed", {
                     **self._action_audit_context(cid, inv_id),
                     **({"permission": frozen_perm.value, "identity": req_check.identity} if frozen_perm else {}),
-                    "proposal_id": proposal_id, "action": fix.get("action"),
+                    "proposal_id": proposal_id, "action_id": proposal_id, "action": fix.get("action"),
                     "target": plan["service"] or fix.get("target"), "params": plan["params"],
                     "allowed": plan["runnable"], "message_ts": ts,
                 }, investigation_id=inv_id, action_request=row, action_outcome="requested",
-                    action_reasoning=reasoning)
+                    action_reasoning=reasoning, time=self._action_clock())
             late = None
             if plan["runnable"] and ts:
                 with self.lock:
@@ -2424,6 +2424,14 @@ class Flow:
 
         history_result = {}
 
+        def record_start() -> None:
+            self.events.add(
+                cid, "action_started", {
+                    **exec_ctx, "proposal_id": proposal_id, "action_id": proposal_id,
+                    "tool": plan["action"], "target": plan["service"],
+                }, investigation_id=inv_id, time=self._action_clock(),
+            )
+
         def send() -> dict:
             try:
                 response = executor.execute(
@@ -2441,6 +2449,7 @@ class Flow:
                     incident_id=cid,
                     investigation_id=inv_id,
                     result_limit=MAX_RESULT_BYTES,
+                    before_send=record_start,
                 )
             except Exception as exc:
                 history_result.update(http_status=None, error=M.redact(exc)[:500])
@@ -2520,7 +2529,11 @@ class Flow:
         row = store_proposals.get_proposal(self.store, self.org_id, proposal_id)
         if row is None or row["state"] != ActionState.RUNNING:
             return
-        result = {"http_status": info["http_status"], "response_hash": info["response_hash"], "outcome": outcome}
+        status = info["http_status"]
+        call_outcome = outcome if audit.failed_action_call(status) else "applied"
+        result = {"http_status": status, "response_hash": info["response_hash"], "outcome": call_outcome}
+        if call_outcome != outcome:
+            result["workflow_outcome"] = outcome
         state = ActionState.EXECUTED if outcome in ("applied", "no_op") else ActionState.FAILED
         updated = self._action_transition(row, state, None, outcome, data={
             **info["audit_context"], **result, "action": plan["action"], "target": plan["target"],
@@ -2998,7 +3011,31 @@ class Flow:
             self.events.add(cid, "rca_failed", {"thread_ts": thread_ts, "error": str(e)[:500]}, investigation_id=inv_id)
             self.update_quiet(cid, reply_ts, M.ask_problem_message("The investigation failed to run."))
 
-    def on_mention(self, event: dict, source: str) -> None:
+    def _investigation_for_reply(self, cid: str, thread_ts: str) -> dict | None:
+        inv = store_investigations.get_by_slack_thread(self.store, self.org_id, cid, thread_ts)
+        if inv is not None:
+            return inv
+        for row in reversed(store_events.list_events(
+            self.store, self.org_id, incident_id=cid, event_type="root_cause_posted",
+        )):
+            if row["data"].get("message_ts") == thread_ts and row["investigation_id"]:
+                return store_investigations.get_investigation(self.store, self.org_id, row["investigation_id"])
+        return None
+
+    def on_investigation_reply(self, event: dict) -> None:
+        cid, ts, user = (event.get(key) for key in ("channel", "ts", "user"))
+        thread_ts = event.get("thread_ts")
+        text = event.get("text") or ""
+        if (not all((cid, ts, user, thread_ts, text)) or thread_ts == ts
+                or user == self.bot_user_id or event.get("subtype") or event.get("bot_id")
+                or re.search(rf"<@{re.escape(self.bot_user_id)}(?:\|[^>]*)?>", text)):
+            return
+        inv = self._investigation_for_reply(cid, thread_ts)
+        if inv is None:
+            return
+        self.on_mention(event, "slack_thread", correction_investigation=inv["id"])
+
+    def on_mention(self, event: dict, source: str, *, correction_investigation: str | None = None) -> None:
         """app_mention. Runs in Bolt's listener thread: it posts "Looking..." at once, in the
         thread of the question, and leaves the agent turn to a thread and the channel queue.
 
@@ -3017,12 +3054,13 @@ class Flow:
                 return
             self.asking.add(key)
         try:
-            self._handle_mention(event, source, cid, ts, user)
+            self._handle_mention(event, source, cid, ts, user, correction_investigation=correction_investigation)
         finally:
             with self.lock:
                 self.asking.discard(key)
 
-    def _handle_mention(self, event: dict, source: str, cid: str, ts: str, user: str) -> None:
+    def _handle_mention(self, event: dict, source: str, cid: str, ts: str, user: str,
+                        *, correction_investigation: str | None = None) -> None:
         thread_ts = event.get("thread_ts") or ts
         try:
             name = self.channel_name(cid)
@@ -3032,7 +3070,7 @@ class Flow:
         requester_id = user
         requester_label = f"<@{user}>" if user else "another user"
         actor: ActorResult | None = None
-        if self.actor_client is not None:
+        if self.actor_client is not None or correction_investigation:
             if not user:
                 return
             slack_user, actor, why = self.resolve_slack_actor(user, team_id=event.get("team") or "")
@@ -3059,13 +3097,13 @@ class Flow:
                     requester_id = actor.user_id
                     requester_label = actor.email or requester_label
         question = self.question_text(event.get("text", ""))
-        rca_reference = parse_rca_command(question)
+        rca_reference = parse_rca_command(question) if correction_investigation is None else None
         if rca_reference is not None:
             self._handle_rca_mention(
                 event, source, cid, ts, thread_ts, user, rca_reference, requester_id, actor
             )
             return
-        if not self.channel_name_matches(name) and not self.channel_auto_joined(cid):
+        if not correction_investigation and not self.channel_name_matches(name) and not self.channel_auto_joined(cid):
             try:
                 self.reply(cid, thread_ts, M.ask_outside_message())
             except Exception as e:
@@ -3076,14 +3114,23 @@ class Flow:
             self.events.add(cid, "ask_outside", {"ts": ts, "user": user, "source": source, "channel_name": name})
             return
 
-        channel_inv_id = self.investigations.get((cid, ""))
+        thread_inv = (
+            self._investigation_for_reply(cid, thread_ts)
+            if event.get("thread_ts") and not correction_investigation else None
+        )
+        thread_investigation = correction_investigation or (thread_inv or {}).get("id")
+        channel_inv_id = thread_investigation or self.investigations.get((cid, ""))
         sess_row = None
         if channel_inv_id:
             sess_row = store_sessions.get_latest_session(self.store, self.org_id, channel_inv_id)
         with self.lock:
-            owner_id = (sess_row or {}).get("owner_user_id") or self.session_owners.get(cid)
+            owner_id = (sess_row or {}).get("owner_user_id")
+            if thread_investigation is None:
+                owner_id = owner_id or self.session_owners.get(cid)
             owner_label = self.session_owner_labels.get(cid)
         if owner_id and requester_id and owner_id != requester_id:
+            if correction_investigation:
+                return
             display_owner = owner_label or (f"<@{owner_id}>" if owner_id.startswith("U") else owner_id)
             try:
                 self.reply(
@@ -3106,6 +3153,19 @@ class Flow:
                 investigation_id=channel_inv_id,
             )
             return
+        trigger_source = "slack_dm" if event.get("channel_type") == "im" else "slack_mention"
+        if correction_investigation:
+            session_id = (sess_row or {}).get("agent_session_id")
+            if not session_id or not question or self._ask_retention_swept(cid):
+                return
+            with self.lock:
+                self.asked.add((cid, ts))
+            self.events.add(cid, "ask_received", {
+                "ts": ts, "thread_ts": thread_ts, "user": user, "source": source, "question": question,
+            }, investigation_id=correction_investigation)
+            self.start(self.answer_correction, cid, thread_ts, question, user, correction_investigation,
+                       session_id, requester_id, trigger_source)
+            return
         if owner_id is None and requester_id and sess_row is not None:
             updated_sess = store_sessions.set_owner_user_id(self.store, self.org_id, sess_row["id"], requester_id)
             claimed_owner = (updated_sess or {}).get("owner_user_id") or requester_id
@@ -3118,7 +3178,6 @@ class Flow:
                 self.session_owners[cid] = requester_id
                 self.session_owner_labels[cid] = requester_label
 
-        trigger_source = "slack_dm" if event.get("channel_type") == "im" else "slack_mention"
         trigger_class = metering.classify_trigger(trigger_source, actor)
         starter_id = metering.resolve_starter_id(
             trigger_class, actor, fallback_starter_id=requester_id or user or None
@@ -3347,7 +3406,54 @@ class Flow:
             ask_event_data["parent_investigation_id"] = parent_inv_id
         self.events.add(cid, "ask_received", ask_event_data, investigation_id=thread_inv_id)
         self.start(self.answer_question, cid, ts, reply_ts, question, user, time.time(), metering_inv_id,
-                   requester_id, trigger_source, thread_ts)
+                   requester_id, trigger_source, thread_ts, bool(thread_investigation))
+
+    def answer_correction(self, cid: str, thread_ts: str, question: str, user: str,
+                          investigation_id: str, session_id: str, requester_id: str,
+                          trigger_source: str) -> None:
+        def make_input() -> dict | None:
+            if self._ask_retention_swept(cid):
+                return None
+            return self._ask_input(
+                cid, session_id, question, user, investigation_id, correction_only=True, in_investigation_thread=True,
+                requester_id=requester_id, trigger_source=trigger_source,
+            )
+
+        res = self.run_agent(cid, "ask", make_input, lambda *_: None, timeout=ASK_TIMEOUT,
+                             investigation_id=investigation_id)
+        proposal = (res.get("result") or {}).get("proposal") if res.get("ok") else None
+        if isinstance(proposal, dict) and proposal.get("correction") is True:
+            self.knowledge_proposals.propose_from_chat(
+                cid, thread_ts, investigation_id, proposal, asked_by=user, correction_allowed=True,
+            )
+
+    def _ask_retention_swept(self, cid: str) -> bool:
+        manager = getattr(self, "retention", None)
+        return (manager is not None and manager.is_swept(cid)) or retention.RetentionManager(self.events).is_swept(cid)
+
+    def _ask_input(self, cid: str, session_id: str | None, question: str, user: str,
+                   investigation_id: str | None, *, skill: str | None = None, skill_body: str = "",
+                   in_investigation_thread: bool = False, correction_only: bool = False,
+                   requester_id: str | None = None, trigger_source: str | None = None) -> dict:
+        input_obj = {"incident_id": cid, "session_id": session_id, "question": question,
+                     "asked_by": user, "asked_at": now_iso(), "available_skills": self.skill_discovery_block(),
+                     "instruction_layers": self.instruction_layers(
+                         cid, investigation_id, requester_id=requester_id, trigger_source=trigger_source,
+                     )}
+        if skill is not None:
+            input_obj.pop("question")
+            input_obj.update(skill=skill, skill_input=question, skill_body=skill_body)
+        if in_investigation_thread:
+            input_obj["in_investigation_thread"] = True
+        if correction_only:
+            input_obj["correction_only"] = True
+        alert_name = self.alert_name_for_investigation(cid, investigation_id)
+        if alert_name:
+            input_obj["alert_name"] = alert_name
+        memories = self.memory_input(question, alert_name) if skill is None else None
+        if memories:
+            input_obj["memories"] = memories
+        return input_obj
 
     def instruction_layers(
         self, cid: str, investigation_id: str | None = None, *,
@@ -3381,6 +3487,7 @@ class Flow:
         requester_id: str | None = None,
         trigger_source: str | None = None,
         thread_ts: str | None = None,
+        in_investigation_thread: bool = False,
         *,
         skill: str | None = None,
         skill_body: str = "",
@@ -3395,9 +3502,7 @@ class Flow:
         if not question and skill is None:
             res = {"ok": False, "error": "empty question"}
             problem = "Ask me something after the mention, for example: why not just restart?"
-        elif (
-            getattr(self, "retention", None) is not None and self.retention.is_swept(cid)
-        ) or retention.RetentionManager(self.events).is_swept(cid):
+        elif self._ask_retention_swept(cid):
             self.update_quiet(cid, reply_ts, M.ask_problem_message(retention.RETENTION_DELETED_MESSAGE))
             self.events.add(cid, "ask_retention_deleted", {"ts": ts, "reply_ts": reply_ts})
             return
@@ -3436,24 +3541,17 @@ class Flow:
                 return
             def make_input() -> dict | None:
                 session_id = self.sessions.get(cid) if skill is None else None
+                if in_investigation_thread and investigation_id:
+                    session_row = store_sessions.get_latest_session(self.store, self.org_id, investigation_id)
+                    if session_row is not None:
+                        session_id = session_row["agent_session_id"]
                 if not session_id and skill is None:
                     return None
-                input_obj = {"incident_id": cid, "session_id": session_id, "question": question,
-                             "asked_by": user, "asked_at": now_iso(),
-                             "available_skills": self.skill_discovery_block(),
-                             "instruction_layers": self.instruction_layers(
-                                 cid, investigation_id, requester_id=requester_id, trigger_source=trigger_source,
-                             )}
-                if skill is not None:
-                    input_obj.pop("question")
-                    input_obj.update(skill=skill, skill_input=question, skill_body=skill_body)
-                alert_name = self.alert_name_for_investigation(cid, investigation_id)
-                if alert_name:
-                    input_obj["alert_name"] = alert_name
-                memories = self.memory_input(question, alert_name) if skill is None else None
-                if memories:
-                    input_obj["memories"] = memories
-                return input_obj
+                return self._ask_input(
+                    cid, session_id, question, user, investigation_id, skill=skill, skill_body=skill_body,
+                    in_investigation_thread=in_investigation_thread,
+                    requester_id=requester_id, trigger_source=trigger_source,
+                )
 
             res = self.run_agent(
                 cid,
@@ -3499,7 +3597,8 @@ class Flow:
         if skill is None and body.get("proposal"):
             try:
                 self.knowledge_proposals.propose_from_chat(
-                    cid, thread_ts or ts, investigation_id, body["proposal"], asked_by=user
+                    cid, thread_ts or ts, investigation_id, body["proposal"], asked_by=user,
+                    correction_allowed=in_investigation_thread,
                 )
             except ValueError as e:
                 self.reply(cid, thread_ts or ts, M.ask_problem_message(str(e)))

@@ -17,7 +17,7 @@ from control.settings import Settings
 from control.store import MemoryAuthStore
 from tools.overrides import InMemoryToolOverrides, TaskOverride
 from tools.registry import AGENT_READ_TOOLS, InMemoryToolRegistry, ToolPermission, seed_builtin_tools
-from app.policy import InMemoryPolicyStore
+from app.policy import InMemoryPolicyStore, policy_store_for_store
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -78,10 +78,20 @@ def test_views_show_task_overrides_and_reasons(world):
 
 
 def test_changes_are_audited(world):
+    registry, _, overrides, store = world
+    policies = policy_store_for_store(store)
+    seed_default_policies(policies, ORG, registry=registry)
+    world = registry, policies, overrides, store
+    change(world, "disable_flag", "blocked")
     change(world, "disable_flag", "blocked")
     review(world, "restart_consumer")
     rows = [r for r in world[3].db.audit_events.values() if r["activity_type"] == "tool_permissions_updated"]
     assert len(rows) == 2
+    assert rows[0]["payload"] == {
+        "type": "tool_permissions_updated", "scope": "organization", "tool": "disable_flag",
+        "from": "needs_approval", "to": "blocked",
+        "changes": [{"field": "permission", "from": "needs_approval", "to": "blocked"}],
+    }
 
 
 def test_blocked_reads_follow_the_registry(world):

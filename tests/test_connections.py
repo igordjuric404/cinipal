@@ -218,7 +218,7 @@ def test_run_checks_current_connection_before_decrypting_or_sending(read_only, m
         assert request.get_header("Authorization") == f"Bearer {GOOD_SECRET}"
         assert next(row["data"] for row in events if row["type"] == "fix_executed")["identity"] == "shared"
         rows = store_audit.list_audit_events(state, ORG)
-        assert next(row["payload"] for row in rows if row["activity_type"] == "action_executed")["identity"] == "shared"
+        assert next(row["payload"] for row in rows if row["activity_type"] == "action_result")["identity"] == "shared"
         assert GOOD_SECRET not in repr(events) + repr(rows)
 
 

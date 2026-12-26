@@ -12,8 +12,9 @@ from tools.registry import (
     demo_fix_action_view,
 )
 
-from .audit import record_tool_permissions_updated
+from .audit import record_tool_permissions_updated, tool_permission_change
 from .policy import PolicyScope, effective_permission
+from .store.audit import insert_audit_events
 
 NEEDS_ADMIN = "Needs an admin role"
 NEEDS_REVIEW = "An admin must review this action first"
@@ -137,11 +138,13 @@ def set_tool_permission(
             raise ToolChangeRefused("Give a reason for Always allow.")
     before = org_permission(tool, policies)
     registry.set_permission(tool.id, value, org_id=org_id)
-    policies.set_policy(org_id, key, value, set_by=actor_id, reason=reason)
-    record_tool_permissions_updated(
-        store, org_id, actor_id, [{"field": "permission", "from": before.value, "to": value.value}],
-        tool=tool.name, policy_applied=value.value,
+    saved = policies.set_policy(org_id, key, value, set_by=actor_id, reason=reason, audit=False)
+    changes = tool_permission_change(
+        org_id, tool.name, "organization", None, before.value, value.value,
+        actor_id=actor_id, time=saved.set_at, surface="web",
     )
+    if changes:
+        insert_audit_events(store, changes)
     return tool_view(_tool(registry, org_id, tool_id), policies, overrides, role=role)
 
 
