@@ -790,10 +790,11 @@ class WorkflowRuntime:
         investigation_id: str | None = None,
         workflow_id: str | None = None,
         deduplication_id: str | None = None,
+        channel_partition: bool = False,
     ) -> LocalWorkflowHandle | DBOSHandleAdapter:
         call_id = uuid.uuid4().hex[:16]
         wf_id = workflow_id or f"turn-{cid}-{turn}-{call_id}"
-        partition_key = investigation_id or cid
+        partition_key = cid if channel_partition else (investigation_id or cid)
 
         # If we are already executing inside this investigation's serialized workflow
         # partition, run inline to avoid deadlocking the partition_concurrency=1 lane.

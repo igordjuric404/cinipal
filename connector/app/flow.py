@@ -63,7 +63,7 @@ from .policy import (
 from .roles import Communicator
 from .runbook import Runbooks
 from .skill_activation import skill_names_in_stream_line
-from .skills import SkillStore
+from .skills import SkillInvalid, SkillStore
 from .store import DEFAULT_ORG_ID, InvalidSessionTransitionError, StaleWorkerError
 from .store import action_history as store_action_history
 from .store import alerts as store_alerts
@@ -685,6 +685,72 @@ class Flow:
         )
         respond(text=msg, response_type="ephemeral")
 
+    def on_skill_command(self, command: dict, respond) -> None:
+        name = (command.get("command") or "").removeprefix("/")
+        try:
+            body = self.skills.read_body(name)
+        except SkillInvalid:
+            body = None
+        if body is None:
+            commands = ", ".join(f"`/{skill}`" for skill, _ in sorted(self.skills.published_commands()))
+            respond(text=f"Available skill commands: {commands or 'none.'}", response_type="ephemeral")
+            return
+        cid, user = command.get("channel_id"), command.get("user_id")
+        if not cid or not user:
+            respond(text="Slack did not provide a channel or user.", response_type="ephemeral")
+            return
+        slack_user, actor, _ = self.resolve_slack_actor(user, team_id=command.get("team_id") or "")
+        if slack_user is None or (actor is not None and not actor.has_role()):
+            refusal = self._refusal_message(actor, action="run skills") if slack_user and actor else (
+                "Could not verify your Slack user."
+            )
+            respond(text=refusal, response_type="ephemeral")
+            return
+        thread_ts = command.get("thread_ts")
+        source = "slack_dm" if command.get("channel_name") == "directmessage" else "slack_mention"
+        trigger_class = metering.classify_trigger(source, actor)
+        starter_id = metering.resolve_starter_id(trigger_class, actor, fallback_starter_id=user)
+        with self.lock:
+            inv_id = self.investigations.get((cid, "")) or self.investigations.get((cid, thread_ts or ""))
+        if inv_id is None:
+            cap = caps.check_manual_work(self.store, self.org_id, "chat", starter_id=starter_id)
+            if not cap.allowed:
+                respond(text=M.cap_refused_message(
+                    reason=cap.reason or "cap_monthly",
+                    resets_at_iso=cap.resets_at.isoformat() if cap.resets_at else None,
+                    manual=True,
+                )[0], response_type="ephemeral")
+                return
+        budget_res = self._check_budget("ask")
+        if budget_res.refused:
+            text, blocks = M.budget_refused_message(
+                budget_class=budget_res.budget_class,
+                window=budget_res.window or "hour",
+                limit=budget_res.limit or 0,
+                resets_at_iso=budget_res.to_dict()["resets_at"],
+            )
+            respond(text=text, blocks=blocks, response_type="ephemeral")
+            return
+        try:
+            looking = M.ask_looking_message()
+            reply_ts = self.reply(cid, thread_ts, looking) if thread_ts else self.post(cid, looking, proactive=False)
+        except Exception as exc:
+            print(f"could not post skill reply: {M.redact(exc)}", flush=True)
+            respond(text="I could not post a reply in this channel.", response_type="ephemeral")
+            return
+
+        standalone = inv_id is None
+        if inv_id is None:
+            inv_id = self.ensure_investigation(
+                cid, thread_ts or reply_ts, owner_id=starter_id or user,
+                trigger_class=trigger_class, trigger_source=source, starter_id=starter_id,
+            )
+        skill_input = (command.get("text") or "")[:MAX_QUESTION_CHARS]
+        self.answer_question(
+            cid, thread_ts or reply_ts, reply_ts, skill_input, user, time.time(), inv_id,
+            skill=name, skill_body=body, standalone_skill=standalone,
+        )
+
     def fail(self, channel: str, what: str, detail: str) -> None:
         self.events.add(channel, "error", {"what": what, "detail": M.redact(detail)[:1000]})
         try:
@@ -741,28 +807,29 @@ class Flow:
         stream_obj: dict,
         input_obj: dict,
         investigation_id: str | None,
-    ) -> None:
+    ) -> list[str]:
         """Write one `skill_invoked` event for each published skill activation in a stream line."""
+        names = []
         for skill_name in skill_names_in_stream_line(stream_obj):
             try:
                 if not self.skills.is_published(skill_name):
                     continue
-                at = now_iso()
-                self.events.add(
-                    cid,
-                    "skill_invoked",
-                    {
-                        "skill_name": skill_name,
-                        "investigation_id": investigation_id,
-                        "alert_name": input_obj.get("alert_name"),
-                        "turn": turn,
-                        "at": at,
-                    },
-                    investigation_id=investigation_id,
-                )
-                self.skills.mark_used(skill_name)
+                names.append(skill_name)
+                self.record_skill_invocation(cid, turn, skill_name, input_obj, investigation_id)
             except Exception as e:
                 print(f"skill invocation event failed for {skill_name}: {M.redact(e)}", flush=True)
+        return names
+
+    def record_skill_invocation(self, cid: str, turn: str, name: str, input_obj: dict,
+                                investigation_id: str | None) -> None:
+        self.events.add(cid, "skill_invoked", {
+            "skill_name": name,
+            "investigation_id": investigation_id,
+            "alert_name": input_obj.get("alert_name"),
+            "turn": turn,
+            "at": now_iso(),
+        }, investigation_id=investigation_id)
+        self.skills.mark_used(name)
 
     # ---------- durable per-investigation workflow queue (M01-02 / DBOS) ----------
 
@@ -785,6 +852,8 @@ class Flow:
         timeout: int | None = None,
         name: str | None = None,
         investigation_id: str | None = None,
+        *,
+        channel_partition: bool = False,
     ) -> dict:
         """Run one turn after the earlier turns of this investigation, and wait for its result.
 
@@ -792,7 +861,8 @@ class Flow:
         before it). It returns the input, or None: then no container runs and the result
         has `skipped: true`. on_line(obj, container name) gets each stream line."""
         return self.submit_agent(
-            cid, turn, make_input, on_line, timeout, name, investigation_id=investigation_id
+            cid, turn, make_input, on_line, timeout, name, investigation_id=investigation_id,
+            **({"channel_partition": True} if channel_partition else {}),
         ).result()
 
     def submit_agent(
@@ -804,6 +874,8 @@ class Flow:
         timeout: int | None = None,
         name: str | None = None,
         investigation_id: str | None = None,
+        *,
+        channel_partition: bool = False,
     ) -> Any:
         """Enqueue one turn on the durable investigation workflow queue; handle gives `.result()`."""
         resolved_inv_id = investigation_id
@@ -818,6 +890,7 @@ class Flow:
             timeout=timeout,
             name=name,
             investigation_id=resolved_inv_id,
+            **({"channel_partition": True} if channel_partition else {}),
         )
 
     def _execute_turn_once(
@@ -883,9 +956,20 @@ class Flow:
                     print(f"metering start failed: {M.redact(e)}", flush=True)
                     meter = None
 
+                skill_names = {}
+                if turn == "ask" and input_obj.get("skill"):
+                    skill = input_obj["skill"]
+                    skill_names[skill] = None
+                    if attempt == 1:
+                        try:
+                            self.record_skill_invocation(cid, turn, skill, input_obj, resolved_inv_id)
+                        except Exception as e:
+                            print(f"skill invocation event failed for {skill}: {M.redact(e)}", flush=True)
+
                 def _on_line(obj: dict, n: str = attempt_name, m: metering.TurnMeter | None = meter) -> None:
                     try:
-                        self.record_skill_invocations(cid, turn, obj, input_obj, resolved_inv_id)
+                        names = self.record_skill_invocations(cid, turn, obj, input_obj, resolved_inv_id)
+                        skill_names.update(dict.fromkeys(names))
                     except Exception as e:
                         print(f"skill invocation scan failed: {M.redact(e)}", flush=True)
                     if m is not None:
@@ -920,6 +1004,8 @@ class Flow:
                     raise
                 if res.get("ok") and turn == "investigate":
                     res = {**res, "result": verify.redact_result(res.get("result") or {})}
+                if skill_names:
+                    res = {**res, "invoked_skills": list(skill_names)}
                 if meter is not None:
                     try:
                         meter.finish(res)
@@ -988,7 +1074,7 @@ class Flow:
                 on_attempt=_on_attempt,
                 sleep=self.sleep,
             )
-            if turn != verify.TURN and res.get("ok") and res.get("session_id"):
+            if turn != verify.TURN and not input_obj.get("skill") and res.get("ok") and res.get("session_id"):
                 self._remember_session(cid, resolved_inv_id, res["session_id"])
             return res
         except StaleWorkerError:
@@ -1403,7 +1489,10 @@ class Flow:
                     print(f"the investigate-failed callback failed: {M.redact(e)}", flush=True)
             return {"ok": False}
         self._transition_session(inv_id, "idle")
-        return {"ok": True, "body": result.get("result") or {}, "turn_id": step_run.get("id")}
+        body = result.get("result") or {}
+        if result.get("invoked_skills"):
+            body = {**body, "invoked_skills": result["invoked_skills"]}
+        return {"ok": True, "body": body, "turn_id": step_run.get("id")}
 
     def run_hypothesis_tests(
         self,
@@ -1464,6 +1553,7 @@ class Flow:
         _step_run: dict,
     ) -> dict:
         try:
+            skill_names = body.get("invoked_skills", ())
             body = verify.redact_result(body)
             body, causal_check = causal.apply_causal_consistency(
                 body,
@@ -1522,7 +1612,8 @@ class Flow:
             # Feature B: "Seen before" is counted by plain code from the KB notes of the cited runbook.
             seen = kb.seen_before((body.get("seen_before") or {}).get("source"))
             rc_message = M.root_cause_message(
-                body, seen, investigation_id=inv_id, session_id=session_row_id
+                body, seen, investigation_id=inv_id, session_id=session_row_id,
+                skill_names=skill_names,
             )
             rc_ts = self.post_for_investigation(cid, inv_id, rc_message, proactive=True)
             self.events.add(
@@ -3063,10 +3154,14 @@ class Flow:
         user: str,
         t0: float,
         investigation_id: str | None = None,
+        *,
+        skill: str | None = None,
+        skill_body: str = "",
+        standalone_skill: bool = False,
     ) -> None:
         """Runs in its own thread. The `ask` turn waits in the channel queue, then the
         "Looking..." message is updated with the answer."""
-        if not question:
+        if not question and skill is None:
             res = {"ok": False, "error": "empty question"}
             problem = "Ask me something after the mention, for example: why not just restart?"
         elif (
@@ -3076,7 +3171,7 @@ class Flow:
             self.events.add(cid, "ask_retention_deleted", {"ts": ts, "reply_ts": reply_ts})
             return
         else:
-            decision_reply = answer_decision_count_question(
+            decision_reply = None if skill is not None else answer_decision_count_question(
                 question,
                 store=self.decision_store,
                 org_id=self.org_id,
@@ -3096,16 +3191,19 @@ class Flow:
                 )
                 return
             def make_input() -> dict | None:
-                session_id = self.sessions.get(cid)
-                if not session_id:
+                session_id = self.sessions.get(cid) if skill is None else None
+                if not session_id and skill is None:
                     return None
                 input_obj = {"incident_id": cid, "session_id": session_id, "question": question,
                              "asked_by": user, "asked_at": now_iso(),
                              "available_skills": self.skill_discovery_block()}
+                if skill is not None:
+                    input_obj.pop("question")
+                    input_obj.update(skill=skill, skill_input=question, skill_body=skill_body)
                 alert_name = self.alert_name_for_investigation(cid, investigation_id)
                 if alert_name:
                     input_obj["alert_name"] = alert_name
-                memories = self.memory_input(question, alert_name)
+                memories = self.memory_input(question, alert_name) if skill is None else None
                 if memories:
                     input_obj["memories"] = memories
                 return input_obj
@@ -3117,6 +3215,7 @@ class Flow:
                 lambda obj, name: None,
                 timeout=ASK_TIMEOUT,
                 investigation_id=investigation_id,
+                **({"channel_partition": True} if standalone_skill else {}),
             )
             if res.get("skipped"):
                 problem = ("I have no investigation in this channel to build on, so I cannot answer yet. "
@@ -3137,7 +3236,10 @@ class Flow:
             self.update(
                 cid,
                 reply_ts,
-                M.ask_answer_message(body, investigation_id=investigation_id, session_id=ask_session_row),
+                M.ask_answer_message(
+                    body, investigation_id=investigation_id, session_id=ask_session_row if skill is None else None,
+                    skill_names=res.get("invoked_skills", (skill,) if skill else ()),
+                ),
             )
         except Exception as e:
             self.events.add(cid, "ask_failed", {"ts": ts, "reply_ts": reply_ts,
@@ -3147,7 +3249,7 @@ class Flow:
             "ts": ts, "reply_ts": reply_ts, "session_id": res.get("session_id"),
             "seconds": round(time.time() - t0, 1), "result": body,
         })
-        if body.get("proposal"):
+        if not skill and body.get("proposal"):
             self.knowledge_proposals.propose_from_chat(
                 cid, ts, investigation_id, body["proposal"], asked_by=user
             )
