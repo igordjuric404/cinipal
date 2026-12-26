@@ -171,6 +171,37 @@ def list_connections(request: Request, user: User = Depends(require("connections
     return {"items": items, "next_cursor": None}
 
 
+class McpHostRequest(BaseModel):
+    host: str
+
+
+@router.get("/mcp-allowlist")
+def list_mcp_hosts(request: Request, user: User = Depends(require("connections.manage"))):
+    """Hosts of the provider-hosted MCP servers this org trusts."""
+    return {"items": [row.public_dict() for row in _connection_store(request).list_mcp_hosts(user.org_id)]}
+
+
+@router.post("/mcp-allowlist")
+def add_mcp_host(body: McpHostRequest, request: Request, user: User = Depends(require("connections.manage"))):
+    store = _connection_store(request)
+    try:
+        return store.add_mcp_host(user.org_id, body.host, added_by=user.id).public_dict()
+    except ValueError as exc:
+        raise ApiError(ErrorCode.invalid_argument, str(exc)) from None
+
+
+@router.delete("/mcp-allowlist/{host}")
+def remove_mcp_host(host: str, request: Request, user: User = Depends(require("connections.manage"))):
+    store = _connection_store(request)
+    try:
+        removed = store.remove_mcp_host(user.org_id, host)
+    except ValueError as exc:
+        raise ApiError(ErrorCode.invalid_argument, str(exc)) from None
+    if not removed:
+        raise ApiError(ErrorCode.not_found, "Host is not on the allowlist.")
+    return {"ok": True}
+
+
 @router.get("/{connection_id}")
 def get_connection(connection_id: str, request: Request,
                    user: User = Depends(require("connections.manage"))):

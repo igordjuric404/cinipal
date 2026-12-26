@@ -18,6 +18,7 @@ services:
       - "8075"
     environment:
       TOOLS_PORT: "8075"
+      MCP_REFRESH_S: ${MCP_REFRESH_S:-600}
       TOOLS_MAX_RANGE: "${TOOLS_MAX_RANGE:-24h}"
       TOOLS_MAX_INDICES: "${TOOLS_MAX_INDICES:-5}"
       LOKI_URL: ${LOKI_URL:-http://lgtm:3100}

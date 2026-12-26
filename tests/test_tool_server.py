@@ -674,3 +674,13 @@ def test_evidence_write_failure_prevents_returning_result(monkeypatch):
 
     with pytest.raises(RuntimeError, match="db write failed"):
         server.read(token=token, connection="loki", tool="loki_query_range", arguments={"query": '{job="a"}'})
+
+
+def test_a_write_tool_with_the_same_name_does_not_hide_a_read_tool():
+    registry = InMemoryToolRegistry()
+    server = ToolServer(tool_registry=registry, evidence_store=MemoryStore())
+    registry.register(ToolSpec(org_id="org", connection_id="00000000-0000-4000-8000-000000000000",
+                               name="loki_query_range", is_mcp=True))
+    read = registry.register(ToolSpec(org_id="org", connection_id="ffffffff-ffff-4fff-bfff-ffffffffffff",
+                                      name="loki_query_range", kind=ToolKind.READ))
+    assert server._lookup_tool("org", "loki", "loki_query_range") == read

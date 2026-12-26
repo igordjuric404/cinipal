@@ -98,6 +98,24 @@ class DestinationRecord:
 
 
 @dataclass(frozen=True)
+class McpHostRecord:
+    """One host of a provider-hosted MCP server that the org trusts."""
+
+    org_id: str
+    host: str
+    added_by: str
+    added_at: datetime = field(default_factory=utc_now)
+
+    def public_dict(self) -> dict[str, Any]:
+        return {
+            "org_id": self.org_id,
+            "host": self.host,
+            "added_by": self.added_by,
+            "added_at": self.added_at.isoformat() if self.added_at else None,
+        }
+
+
+@dataclass(frozen=True)
 class ConnectionHealthRecord:
     id: str
     org_id: str
@@ -245,6 +263,15 @@ class ConnectionStoreBase:
     def list_destinations(self, org_id: str, connection_id: str) -> list[DestinationRecord]:
         raise NotImplementedError
 
+    def add_mcp_host(self, org_id: str, host: str, *, added_by: str) -> McpHostRecord:
+        raise NotImplementedError
+
+    def list_mcp_hosts(self, org_id: str) -> list[McpHostRecord]:
+        raise NotImplementedError
+
+    def remove_mcp_host(self, org_id: str, host: str) -> bool:
+        raise NotImplementedError
+
     def destination_for(self, org_id: str, connection_id: str, url: str) -> DestinationRecord | None:
         for row in self.list_destinations(org_id, connection_id):
             if destination_matches(row, url):
@@ -266,6 +293,7 @@ class InMemoryConnectionStore(ConnectionStoreBase):
         self.connections: dict[str, ConnectionRecord] = {}
         self.health_rows: dict[str, ConnectionHealthRecord] = {}
         self.destinations: dict[str, DestinationRecord] = {}
+        self.mcp_hosts: dict[tuple[str, str], McpHostRecord] = {}
 
     @staticmethod
     def _validate_name_plugin(name: str, plugin: str) -> tuple[str, str]:
@@ -423,6 +451,24 @@ class InMemoryConnectionStore(ConnectionStoreBase):
                 if row.org_id == org_id and row.connection_id == str(connection_id)
             ]
         return sorted(rows, key=lambda row: (row.host, row.port, row.scheme))
+
+
+    def add_mcp_host(self, org_id: str, host: str, *, added_by: str) -> McpHostRecord:
+        clean_host = normalize_host(host)
+        approver = str(added_by or "").strip()
+        if not approver:
+            raise ValueError("MCP allowlist entry requires an admin user id")
+        with self.lock:
+            return self.mcp_hosts.setdefault((org_id, clean_host), McpHostRecord(org_id, clean_host, approver))
+
+    def list_mcp_hosts(self, org_id: str) -> list[McpHostRecord]:
+        with self.lock:
+            rows = [row for row in self.mcp_hosts.values() if row.org_id == org_id]
+        return sorted(rows, key=lambda row: row.host)
+
+    def remove_mcp_host(self, org_id: str, host: str) -> bool:
+        with self.lock:
+            return self.mcp_hosts.pop((org_id, normalize_host(host)), None) is not None
 
 
 class PostgresConnectionStore(ConnectionStoreBase):
@@ -638,3 +684,36 @@ class PostgresConnectionStore(ConnectionStoreBase):
                 (org_id, connection_id),
             ).fetchall()
         return [self._destination(row) for row in rows]
+
+    @staticmethod
+    def _mcp_host(row: Mapping[str, Any]) -> McpHostRecord:
+        return McpHostRecord(str(row["org_id"]), row["host"], str(row["added_by"]), row["added_at"])
+
+    def add_mcp_host(self, org_id: str, host: str, *, added_by: str) -> McpHostRecord:
+        clean_host = normalize_host(host)
+        with self._connect() as conn, conn.transaction():
+            row = conn.execute(
+                """
+                INSERT INTO mcp_provider_allowlist (org_id, host, added_by)
+                VALUES (%s, %s, %s)
+                ON CONFLICT (org_id, host) DO UPDATE SET host = EXCLUDED.host
+                RETURNING *
+                """,
+                (org_id, clean_host, added_by),
+            ).fetchone()
+        return self._mcp_host(row)
+
+    def list_mcp_hosts(self, org_id: str) -> list[McpHostRecord]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM mcp_provider_allowlist WHERE org_id = %s ORDER BY host", (org_id,),
+            ).fetchall()
+        return [self._mcp_host(row) for row in rows]
+
+    def remove_mcp_host(self, org_id: str, host: str) -> bool:
+        with self._connect() as conn, conn.transaction():
+            row = conn.execute(
+                "DELETE FROM mcp_provider_allowlist WHERE org_id = %s AND host = %s RETURNING host",
+                (org_id, normalize_host(host)),
+            ).fetchone()
+        return row is not None

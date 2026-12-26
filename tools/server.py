@@ -488,7 +488,7 @@ class ToolServer:
 
         return conn_id, target_url, headers, plugin
 
-    def _check_outbound_policy(self, org_id: str, connection_id: str | None, target_url: str) -> None:
+    def check_outbound_policy(self, org_id: str, connection_id: str | None, target_url: str) -> None:
         if not target_url:
             return
         if self._connection_store is not None and connection_id is not None:
@@ -508,10 +508,9 @@ class ToolServer:
             rec = self._registry.find_by_name(org_id, connection_id, tool)
             if rec is not None:
                 return rec
-        for candidate in self._registry.list_tools(org_id):
-            if candidate.name == tool:
-                return candidate
-        return None
+        named = [candidate for candidate in self._registry.list_tools(org_id) if candidate.name == tool]
+        # An external MCP server picks its tool names: they must not hide a read tool.
+        return next((rec for rec in named if rec.kind is ToolKind.READ), named[0] if named else None)
 
     def read(
         self,
@@ -668,7 +667,7 @@ class ToolServer:
 
         # 5. Inject read secrets (M02-04), check destination (M02-03) and egress allowlist (M17-07), call connector.
         injection = resolve_read_headers(self._secret_store, org_id, connection_id, header_template)
-        self._check_outbound_policy(org_id, connection_id, target_url)
+        self.check_outbound_policy(org_id, connection_id, target_url)
 
         handler = self._connectors.get(tool) or self._connectors.get(connection)
         if handler is None:

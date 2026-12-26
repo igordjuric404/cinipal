@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 from .base import ConfigValidationError, ConnectorPlugin, ToolDef, validate_json_schema
+from .mcp import McpPlugin
 from .orders_sync import OrdersSyncPlugin
 from .telemetry import LokiPlugin, PrometheusPlugin
 
@@ -15,7 +16,7 @@ class UnknownPluginError(ValueError):
 
 def built_in_plugins() -> dict[str, ConnectorPlugin]:
     return register_plugins({plugin.plugin_id: plugin for plugin in (
-        OrdersSyncPlugin(), LokiPlugin(), PrometheusPlugin(),
+        OrdersSyncPlugin(), LokiPlugin(), PrometheusPlugin(), McpPlugin(),
     )})
 
 
