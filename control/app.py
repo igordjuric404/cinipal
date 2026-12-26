@@ -18,6 +18,7 @@ from tools.mcp_oauth import PendingFlows
 
 from .api import actions, alert_connections, analytics, approvals, auth, connections, keys, mcp, slack_actor, users
 from .api import events as events_api
+from .api import instructions as instructions_api
 from .api import limits as limits_api
 from .api import service_accounts
 from .api import sessions as sessions_api
@@ -176,6 +177,7 @@ def create_app(settings: Settings, store: AuthStore, org_id: str, *, oidc: OidcC
     app.include_router(keys.router)
     app.include_router(service_accounts.router)
     app.include_router(users.router)
+    app.include_router(instructions_api.router)
     app.include_router(limits_api.router)
     app.include_router(slack_actor.router)
     app.include_router(sessions_api.router)

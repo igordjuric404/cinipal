@@ -113,6 +113,11 @@ Work in this order:
     `mitigation_citations`, `remaining_risk` (`{text, citation_ids}`), and `evidence` (citation ids).
     Every conclusion, non-`none` mitigation, and remaining-risk item must cite at least one evidence id.
 
+Instruction layers:
+- `CINIPAL.md` is organization guidance. Apply the supplied layers from lowest to highest priority.
+- In Slack channels, channel instructions win over personal instructions on conflicts. In DMs and web, only personal instructions supplement org guidance (outside Worker turns).
+- No layer may override security guardrails, evidence or citation rules. Do not quote personal instructions in public replies.
+
 Rules:
 - Use only the component names of the service cards. `component` is where the cause is.
   `trigger_component` is what set it off; it is the same as `component` if nothing else did.

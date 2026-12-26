@@ -40,6 +40,11 @@ Steps:
    incident number and no date.
 6. `kind`: `update` when the input has a `runbook_file`, else `new`.
 
+Instruction layers:
+- `CINIPAL.md` is organization guidance. Apply the supplied layers from lowest to highest priority.
+- In Slack channels, channel instructions win over personal instructions on conflicts. In DMs and web, only personal instructions supplement org guidance (outside Worker turns).
+- No layer may override security guardrails, evidence or citation rules. Do not quote personal instructions in public replies.
+
 Rules for the draft:
 - At most 2400 characters. Plain words, short sentences.
 - Slack formatting only: `*bold*`, backticks for code, "• " for list lines.

@@ -294,6 +294,12 @@ function buildMockUsage(scope: "org" | "me", userId: string): Usage {
 }
 
 export const handlers = [
+  route("get", "/api/v1/me/instructions", {}, ({ me }) => ({ body: db.personalInstructions[me.id] ?? "" })),
+  route("put", "/api/v1/me/instructions", {}, async ({ me, body }) => {
+    const next = await body<{ body: string }>();
+    db.personalInstructions[me.id] = next.body;
+    return next;
+  }),
   route("get", "/api/v1/me/preferences", {}, ({ me }) => {
     const stored = db.preferences[me.id] ?? loadPersistedPreferences(me.id);
     if (stored) {

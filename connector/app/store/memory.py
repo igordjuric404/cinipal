@@ -68,6 +68,7 @@ class MemoryDatabase:
         self.knowledge_documents: dict[tuple[str, str], dict] = {}
         self.knowledge_versions: list[dict] = []
         self.knowledge_proposals: dict[str, dict] = {}
+        self.instructions: dict[tuple[str, str, str | None], str] = {}
         self.knowledge_alert_links: dict[tuple[str, str], dict] = {}
         self.skills: dict[tuple[str, str], dict] = {}
         self.skill_files: dict[tuple[str, str], dict] = {}

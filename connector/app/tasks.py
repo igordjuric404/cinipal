@@ -388,7 +388,7 @@ class TaskManager:
         def draft(_step_run: dict) -> dict:
             proposal_id = task["payload"]["proposal_id"]
             self.flow.runbooks.draft(task["payload"]["channel"], exec_info["fix"], exec_info["user_id"],
-                                     draft_key=proposal_id, workflow_id=workflow_id)
+                                     draft_key=proposal_id, workflow_id=workflow_id, investigation_id=task["investigation_id"])
             return {"ok": True}
 
         return self._step(task, workflow_id, "draft_runbook", draft, is_safe=True, lease_epoch=lease_epoch)
