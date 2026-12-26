@@ -11,7 +11,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from typing import Protocol
 
-from app.store import MemoryStore
+from app.store import MemoryStore, PostgresStore
 
 from .service_account_store import MemoryServiceAccountStore, PostgresServiceAccountStore, ServiceAccountStore
 
@@ -153,6 +153,7 @@ class InvestigationRecord:
 
 
 class AuthStore(Protocol):
+    db: MemoryStore | PostgresStore
     @property
     def service_accounts(self) -> ServiceAccountStore: ...
 

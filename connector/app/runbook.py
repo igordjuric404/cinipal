@@ -352,7 +352,7 @@ class Runbooks:
         return facts
 
     def draft(self, cid: str, fix: dict, approver: str, *, draft_key: str = "",
-              workflow_id: str | None = None) -> None:
+              workflow_id: str | None = None, investigation_id: str | None = None) -> None:
         """Run the runbook turn and post the draft. Runs in the thread of the click, after the
         verify turn. Never logs an `error` event: a failed draft is `runbook_failed`.
 
@@ -361,7 +361,7 @@ class Runbooks:
         draft_id = "rb-" + (uuid.uuid5(uuid.NAMESPACE_OID, draft_key) if draft_key else uuid.uuid4()).hex[:12]
         try:
             self.flow.tasks.start_runbook(cid, draft_id, workflow_id)
-            d = self.store.get(draft_id) or self._write_draft(cid, fix, approver, draft_id)
+            d = self.store.get(draft_id) or self._write_draft(cid, fix, approver, draft_id, investigation_id)
             if d and d["state"] == "open":
                 self._post_draft(d)
                 self.flow.tasks.move_runbook(draft_id, "standby")
@@ -369,7 +369,9 @@ class Runbooks:
             self.flow.tasks.move_runbook(draft_id, "failed", error=str(e))
             self.flow.events.add(cid, "runbook_failed", {"error": f"the runbook step crashed: {redact(e)}"[:500]})
 
-    def _write_draft(self, cid: str, fix: dict, approver: str, draft_id: str) -> dict | None:
+    def _write_draft(
+        self, cid: str, fix: dict, approver: str, draft_id: str, investigation_id: str | None = None,
+    ) -> dict | None:
         """Run the turn and save its draft. None (after a message) when there is no draft."""
         flow = self.flow
         name = flow.channel_name(cid) or cid
@@ -392,6 +394,7 @@ class Runbooks:
                 "runbook_file": kb.runbook_rel(rid) if exists else "",
                 "fix": {"action": fix.get("action"), "target": fix.get("target"), "approved_by": approver},
                 "recovered_at": now_iso(),
+                "instruction_layers": flow.instruction_layers(cid, investigation_id or flow.investigations.get((cid, ""))),
             }
 
         def on_line(obj: dict, container: str) -> None:

@@ -41,7 +41,7 @@ from tools.registry import (
 )
 
 from . import (
-    access, actions, agent, approvals, audit, budget, calls, caps, causal, kb, limits, metering, parallel_tests,
+    access, actions, agent, approvals, audit, budget, calls, caps, causal, instructions, kb, limits, metering, parallel_tests,
     retention, scratchpad, verify,
 )
 from . import agent as agent_mod
@@ -710,6 +710,7 @@ class Flow:
         skill_input = (command.get("text") or "")[:MAX_QUESTION_CHARS]
         self.answer_question(
             cid, thread_ts or reply_ts, reply_ts, skill_input, user, time.time(), inv_id,
+            requester_id=starter_id or user, trigger_source=source, thread_ts=thread_ts,
             skill=name, skill_body=body, standalone_skill=standalone,
         )
 
@@ -1423,6 +1424,7 @@ class Flow:
             "started_at": now_iso(),
             "available_actions": available_actions,
             "available_skills": self.skill_discovery_block(),
+            "instruction_layers": self.instruction_layers(cid, inv_id),
         }
         alert_name = kb.alert_rule_from_text(alert_text)
         if alert_name:
@@ -1438,6 +1440,10 @@ class Flow:
             "linked_runbook_path": linked_runbook.get("path") if linked_runbook else None,
             "linked_runbook_text": linked_runbook.get("text") if linked_runbook else "",
             "memories": memories,
+            "instruction_layers": [
+                {"layer": block["layer"], "sha256": store_knowledge.sha256_text(block["body"])}
+                for block in input_obj["instruction_layers"]
+            ],
         }, investigation_id=inv_id)
         result = self.agent_turn(cid, "investigate", status_ts, input_obj,
                                  investigation_id=inv_id)
@@ -2117,7 +2123,7 @@ class Flow:
         session_id = self.sessions.get(cid, "")
         res = self._verify_fix(cid, inv_id, info, session_id, self.next_container(cid, "verify"))
         if res.get("recovered"):
-            self.runbooks.draft(cid, info["fix"], user_id)
+            self.runbooks.draft(cid, info["fix"], user_id, investigation_id=inv_id)
 
     def run_execute_fix_step(self, row: dict, workflow_id: str, _step_run: dict) -> dict:
         """The fix of a task (tasks.py): `row` is its approved proposal."""
@@ -2453,6 +2459,7 @@ class Flow:
 
         res = self.agent_turn(cid, "verify", status_ts, {
             "incident_id": cid, "session_id": session_id, "fix": info["agent_fix"],
+            "instruction_layers": self.instruction_layers(cid, inv_id),
         }, name=verify_name, investigation_id=inv_id)
         if inv_id:
             result = (res or {}).get("result") or {}
@@ -3188,7 +3195,28 @@ class Flow:
         if parent_inv_id is not None:
             ask_event_data["parent_investigation_id"] = parent_inv_id
         self.events.add(cid, "ask_received", ask_event_data, investigation_id=thread_inv_id)
-        self.start(self.answer_question, cid, ts, reply_ts, question, user, time.time(), metering_inv_id)
+        self.start(self.answer_question, cid, ts, reply_ts, question, user, time.time(), metering_inv_id,
+                   requester_id, trigger_source, thread_ts)
+
+    def instruction_layers(
+        self, cid: str, investigation_id: str | None = None, *,
+        requester_id: str | None = None, trigger_source: str | None = None,
+    ) -> list[dict[str, str]]:
+        inv = (
+            store_investigations.get_investigation(self.store, self.org_id, investigation_id)
+            if investigation_id else None
+        ) or {}
+        owner_id = requester_id or inv.get("owner_id") or inv.get("starter_id")
+        source = trigger_source or ("web" if inv.get("origin") == "web" else inv.get("trigger_source"))
+        if source == "web":
+            surface = "web"
+        elif source == "slack_dm":
+            surface = "slack_dm"
+        else:
+            surface = "slack_channel"
+        return instructions.resolve(self.store, self.org_id, instructions.Context(
+            surface, owner_id=owner_id if owner_id and org_user_id(owner_id) else None, channel_id=cid,
+        ))
 
     def answer_question(
         self,
@@ -3199,6 +3227,9 @@ class Flow:
         user: str,
         t0: float,
         investigation_id: str | None = None,
+        requester_id: str | None = None,
+        trigger_source: str | None = None,
+        thread_ts: str | None = None,
         *,
         skill: str | None = None,
         skill_body: str = "",
@@ -3206,6 +3237,10 @@ class Flow:
     ) -> None:
         """Runs in its own thread. The `ask` turn waits in the channel queue, then the
         "Looking..." message is updated with the answer."""
+        instruction_change = (
+            re.fullmatch(r"from now on\b[\s,:]*(.*)", question, re.IGNORECASE | re.DOTALL)
+            if skill is None else None
+        )
         if not question and skill is None:
             res = {"ok": False, "error": "empty question"}
             problem = "Ask me something after the mention, for example: why not just restart?"
@@ -3214,6 +3249,19 @@ class Flow:
         ) or retention.RetentionManager(self.events).is_swept(cid):
             self.update_quiet(cid, reply_ts, M.ask_problem_message(retention.RETENTION_DELETED_MESSAGE))
             self.events.add(cid, "ask_retention_deleted", {"ts": ts, "reply_ts": reply_ts})
+            return
+        elif instruction_change:
+            try:
+                self.knowledge_proposals.propose_from_chat(
+                    cid, thread_ts or ts, investigation_id, {"body": instruction_change[1]},
+                    asked_by=user, personal_owner_id=requester_id or "",
+                )
+            except ValueError as e:
+                self.update_quiet(cid, reply_ts, M.ask_problem_message(str(e)))
+            else:
+                self.update_quiet(cid, reply_ts, M.status_message(
+                    "I drafted a personal instruction change. Nothing is saved until you approve."
+                ))
             return
         else:
             decision_reply = None if skill is not None else answer_decision_count_question(
@@ -3241,7 +3289,10 @@ class Flow:
                     return None
                 input_obj = {"incident_id": cid, "session_id": session_id, "question": question,
                              "asked_by": user, "asked_at": now_iso(),
-                             "available_skills": self.skill_discovery_block()}
+                             "available_skills": self.skill_discovery_block(),
+                             "instruction_layers": self.instruction_layers(
+                                 cid, investigation_id, requester_id=requester_id, trigger_source=trigger_source,
+                             )}
                 if skill is not None:
                     input_obj.pop("question")
                     input_obj.update(skill=skill, skill_input=question, skill_body=skill_body)
@@ -3294,10 +3345,13 @@ class Flow:
             "ts": ts, "reply_ts": reply_ts, "session_id": res.get("session_id"),
             "seconds": round(time.time() - t0, 1), "result": body,
         })
-        if not skill and body.get("proposal"):
-            self.knowledge_proposals.propose_from_chat(
-                cid, ts, investigation_id, body["proposal"], asked_by=user
-            )
+        if skill is None and body.get("proposal"):
+            try:
+                self.knowledge_proposals.propose_from_chat(
+                    cid, thread_ts or ts, investigation_id, body["proposal"], asked_by=user
+                )
+            except ValueError as e:
+                self.reply(cid, thread_ts or ts, M.ask_problem_message(str(e)))
 
     # ---------- preflight (spec 6, preflight step 3 and 4) ----------
 
