@@ -21,6 +21,7 @@ from common.requester import api_key_requester
 from api.errors import ApiError, ErrorCode, error_response
 from fastapi.routing import iter_route_contexts
 
+from .oidc import OidcRejected, OidcUnavailable
 from .security import CSRF_COOKIE, CSRF_HEADER, SESSION_COOKIE, csrf_ok, hash_token
 from .service_account_store import ServiceAccountKey, ServiceAccountStore
 from .sessions import SessionService
@@ -228,12 +229,15 @@ def mcp_www_authenticate_header(settings: Settings) -> str:
     return f'Bearer resource_metadata="{mcp_oauth_metadata_url(settings)}"'
 
 
-def mcp_oauth_challenge_response(settings: Settings) -> Response:
+def mcp_oauth_challenge_response(settings: Settings, *, streamable: bool = False) -> Response:
+    challenge = mcp_www_authenticate_header(settings)
+    if streamable:
+        challenge = f'Bearer resource_metadata="{mcp_oauth_metadata_url(settings)}/mcp/v2"'
     return error_response(
         401,
         ErrorCode.unauthenticated,
         "Authentication required. Sign in with OAuth.",
-        headers={"WWW-Authenticate": mcp_www_authenticate_header(settings)},
+        headers={"WWW-Authenticate": challenge if settings.oidc_issuer else "Bearer"},
     )
 
 
@@ -269,6 +273,7 @@ def enforce_request_auth(
     ``Response`` when the request must be rejected, or ``None`` to continue.
     """
     path = request.url.path
+    streamable_mcp = path.rstrip("/") == "/mcp/v2"
     request.state.principal = None
 
     if settings.is_https and is_public_api_path(path) and not is_https_request(request):
@@ -290,7 +295,17 @@ def enforce_request_auth(
                         auth_method=web_session.auth_method,
                         session_id=web_session.id,
                     )
+                elif streamable_mcp and settings.oidc_issuer and bearer.count(".") == 2 and len(bearer) <= 8192:
+                    try:
+                        subject = sessions.oidc.verify_mcp_access_token(bearer, f"{settings.public_url}/mcp/v2")
+                    except (OidcRejected, OidcUnavailable):
+                        return mcp_oauth_challenge_response(settings, streamable=True)
+                    user = store.get_oidc_user(org_id, settings.oidc_issuer, subject)
+                    if user is not None and user.status == "active":
+                        principal = Principal(user=user, role=user.role, auth_method="oidc")
         if principal is None:
+            if streamable_mcp:
+                return mcp_oauth_challenge_response(settings, streamable=True)
             return error_response(401, ErrorCode.unauthenticated, "Invalid or revoked API key.")
         if is_rest_api_path(path) and principal.key_kind == "mcp":
             return error_response(401, ErrorCode.unauthenticated, "MCP keys cannot be used on REST endpoints.")
@@ -315,10 +330,7 @@ def enforce_request_auth(
                 return None
         if _has_full_route_match(request.app, request.scope):
             if path.rstrip("/") == "/mcp/v2":
-                return error_response(
-                    401, ErrorCode.unauthenticated, "An MCP bearer credential is required.",
-                    headers={"WWW-Authenticate": "Bearer"},
-                )
+                return mcp_oauth_challenge_response(settings, streamable=True)
             if is_mcp_path(path):
                 return mcp_oauth_challenge_response(settings)
             return error_response(401, ErrorCode.unauthenticated, "Authentication required.")

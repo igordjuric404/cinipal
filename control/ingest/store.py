@@ -13,6 +13,7 @@ from typing import Any, Protocol
 
 from psycopg.types.json import Jsonb
 
+from app.alert_privacy import redact_raw_payload
 from app.audit import AuditEvent
 from app.store import audit
 from common.alert_filters import (
@@ -337,9 +338,9 @@ def _row_to_alert(row: dict[str, Any]) -> AlertRecord:
         fingerprint=row["fingerprint"],
         action=row["action"],
         alert_time=_as_utc(row["alert_time"]),
-        labels=dict(row.get("labels") or {}),
-        annotations=dict(row.get("annotations") or {}),
-        raw=dict(row.get("raw") or {}),
+        labels=redact_raw_payload(row.get("labels") or {}),
+        annotations=redact_raw_payload(row.get("annotations") or {}),
+        raw=redact_raw_payload(row.get("raw") or {}),
         investigation_id=str(row["investigation_id"]) if row.get("investigation_id") is not None else None,
         investigable=bool(row.get("investigable", False)),
         created_at=row.get("created_at"),
@@ -833,9 +834,9 @@ class MemoryAlertStore:
                 fingerprint=fingerprint,
                 action=action,
                 alert_time=ts,
-                labels=dict(labels),
-                annotations=dict(annotations),
-                raw=dict(raw),
+                labels=redact_raw_payload(labels),
+                annotations=redact_raw_payload(annotations),
+                raw=redact_raw_payload(raw),
                 investigation_id=investigation_id,
                 investigable=bool(investigable),
                 created_at=now,
@@ -1373,9 +1374,9 @@ class PostgresAlertStore:
                 f"""
                 INSERT INTO alerts (
                     id, org_id, connection_id, source_id, fingerprint, action,
-                    alert_time, labels, annotations, raw, investigation_id, investigable, dropped
+                    alert_time, labels, annotations, raw, investigation_id, investigable, dropped, privacy_applied
                 )
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, true)
                 ON CONFLICT (org_id, connection_id, fingerprint, action, alert_time) DO NOTHING
                 RETURNING {_ALERT_COLUMNS}
                 """,
@@ -1387,9 +1388,9 @@ class PostgresAlertStore:
                     fingerprint,
                     action,
                     ts,
-                    Jsonb(dict(labels)),
-                    Jsonb(dict(annotations)),
-                    Jsonb(dict(raw)),
+                    Jsonb(redact_raw_payload(labels)),
+                    Jsonb(redact_raw_payload(annotations)),
+                    Jsonb(redact_raw_payload(raw)),
                     investigation_id,
                     bool(investigable),
                     dropped,

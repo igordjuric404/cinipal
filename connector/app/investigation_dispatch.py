@@ -4,7 +4,7 @@ from dbos import DBOS
 
 from . import caps, limits, spend
 from .messages import redact
-from .store import alerts, investigation_start, investigations, sessions
+from .store import alerts, investigation_start, investigations, revisions, sessions
 from .store.db import now_utc
 
 
@@ -53,9 +53,36 @@ def dispatch(flow, investigation_id):
     investigation_start.mark_dispatched(store, org_id, investigation_id)
 
 
+def dispatch_followup(flow, row):
+    store, org_id = flow.store, flow.org_id
+    followup_id, inv_id = row["id"], row["investigation_id"]
+    if DBOS.get_workflow_status(f"followup-{followup_id}") is None:
+        inv = investigations.get_investigation(store, org_id, inv_id)
+        session = sessions.get_latest_session(store, org_id, inv_id) if inv else None
+        if session and session["status"] in ("running", "follow_up_running"):
+            return
+        if not session or not session["agent_session_id"]:
+            revisions.finish_followup_dispatch(store, org_id, followup_id, failed=True)
+            return
+        cid = inv["slack_channel_id"] or inv_id
+        command = flow._ask_input(
+            cid, session["agent_session_id"], row["question"], row["asked_by"], inv_id,
+            in_investigation_thread=True, requester_id=row["asked_by"], trigger_source="web",
+        )
+        flow.workflow.submit_web_followup(inv_id, cid, followup_id, None, command)
+    revisions.finish_followup_dispatch(store, org_id, followup_id)
+
+
 def run(flow, stop):
     while not stop.is_set():
         try:
+            for row in revisions.pending_followups(flow.store, flow.org_id):
+                if stop.is_set():
+                    return
+                try:
+                    dispatch_followup(flow, row)
+                except Exception as exc:
+                    print(f"follow-up dispatch failed: {redact(exc)}", flush=True)
             for inv_id in investigation_start.pending(flow.store, flow.org_id):
                 if stop.is_set():
                     return

@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 from uuid import UUID
 
 from fastapi import APIRouter, Request
+from fastapi.responses import RedirectResponse
 from mcp.server.fastmcp import Context, FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
 from pydantic import BaseModel, Field
@@ -134,31 +135,27 @@ def _run_list_investigations(request: Request, principal: Principal, *, cursor: 
 
 
 @well_known_router.get("/oauth-protected-resource")
+@well_known_router.get("/oauth-protected-resource/mcp/v2")
 def oauth_protected_resource_metadata(request: Request):
     """RFC 9728 OAuth 2.0 Protected Resource Metadata for `/mcp`."""
     settings = request.app.state.settings
-    auth_server = settings.oidc_issuer or settings.public_url
+    if not settings.oidc_issuer:
+        raise ApiError(ErrorCode.not_found, "No OAuth authorization server is configured.")
+    streamable = request.url.path.endswith("/mcp/v2")
     return {
-        "resource": f"{settings.public_url}/mcp",
-        "authorization_servers": [auth_server],
+        "resource": f"{settings.public_url}/mcp" + ("/v2" if streamable else ""),
+        "authorization_servers": [settings.oidc_issuer],
         "bearer_methods_supported": ["header"],
-        "scopes_supported": settings.oidc_scopes.split(),
+        "scopes_supported": [settings.mcp_oauth_scope],
     }
 
 
 @well_known_router.get("/oauth-authorization-server")
 def oauth_authorization_server_metadata(request: Request):
-    """RFC 8414 OAuth 2.0 Authorization Server Metadata pointing at M04-01 OIDC login."""
     settings = request.app.state.settings
-    issuer = settings.oidc_issuer or settings.public_url
-    return {
-        "issuer": issuer,
-        "authorization_endpoint": f"{settings.public_url}/auth/oidc/login",
-        "token_endpoint": f"{settings.public_url}/auth/oidc/callback",
-        "response_types_supported": ["code"],
-        "code_challenge_methods_supported": ["S256"],
-        "scopes_supported": settings.oidc_scopes.split(),
-    }
+    if not settings.oidc_issuer:
+        raise ApiError(ErrorCode.not_found, "No OAuth authorization server is configured.")
+    return RedirectResponse(f"{settings.oidc_issuer.rstrip('/')}/.well-known/openid-configuration")
 
 
 @router.get("")

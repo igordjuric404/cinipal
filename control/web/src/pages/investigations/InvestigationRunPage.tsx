@@ -118,7 +118,7 @@ interface LocalSteerEntry {
 
 interface LocalFollowUpEntry {
   item: FollowUpItem;
-  status: "queued" | "answered";
+  status: "queued" | "answered" | "failed";
 }
 
 export function InvestigationRunPage() {
@@ -148,6 +148,7 @@ export function InvestigationRunPage() {
 
   const menuRef = useRef<HTMLDivElement>(null);
   const followUpInputRef = useRef<HTMLInputElement>(null);
+  const followUpRequest = useRef<{ investigation: string; question: string; key: string } | null>(null);
 
   const query = useQuery({
     queryKey: ["investigation", id],
@@ -155,6 +156,7 @@ export function InvestigationRunPage() {
     enabled: Boolean(id),
     refetchInterval: (query) => !__MOCK_API__ && (
       query.state.data?.status === "queued" || query.state.data?.status === "running"
+      || query.state.data?.followups?.some((item) => item.state === "queued")
     ) ? 3000 : false,
   });
 
@@ -269,15 +271,17 @@ export function InvestigationRunPage() {
   });
 
   const followUpMut = useMutation({
-    mutationFn: (payload: { question: string; selection_quote?: string | null }) =>
+    mutationFn: (payload: { question: string; selection_quote?: string | null; request_key?: string }) =>
       postFollowUp(id!, __MOCK_API__ ? {
         ...payload,
         asked_by: me?.user.email ?? "member@example.test",
       } : {
         question: payload.selection_quote ? `${payload.question}\n\n${payload.selection_quote}` : payload.question,
+        request_key: payload.request_key,
       }),
     onSuccess: (created) => {
       setFollowUpText("");
+      followUpRequest.current = null;
       setSelectionQuote(null);
       if (!__MOCK_API__) {
         void client.invalidateQueries({ queryKey: ["investigation", id] });
@@ -393,7 +397,7 @@ export function InvestigationRunPage() {
     (f) => !localFollowUps.some((local) => local.item.id === f.id),
   );
   const allFollowUps: LocalFollowUpEntry[] = [
-    ...persistedFollowUps.map((item) => ({ item, status: item.answer ? "answered" as const : "queued" as const })),
+    ...persistedFollowUps.map((item) => ({ item, status: item.state ?? (item.answer ? "answered" as const : "queued" as const) })),
     ...localFollowUps,
   ];
 
@@ -413,7 +417,12 @@ export function InvestigationRunPage() {
     event.preventDefault();
     const trimmed = followUpText.trim();
     if (!trimmed || followUpMut.isPending) return;
-    followUpMut.mutate({ question: trimmed, selection_quote: selectionQuote });
+    const question = selectionQuote ? `${trimmed}\n\n${selectionQuote}` : trimmed;
+    const previous = followUpRequest.current;
+    const key = __MOCK_API__ ? undefined : previous?.investigation === id && previous?.question === question
+      ? previous.key : crypto.randomUUID();
+    if (key && id) followUpRequest.current = { investigation: id, question, key };
+    followUpMut.mutate({ question: trimmed, selection_quote: selectionQuote, request_key: key });
   };
 
   const handleFeedbackClick = (value: "up" | "down") => {
@@ -942,7 +951,7 @@ export function InvestigationRunPage() {
                           </div>
                         </div>
                         <span className={`inv-badge ${status === "answered" ? "status-completed" : ""}`}>
-                          {status === "answered" ? "Answered" : (__MOCK_API__ ? "Queued" : "Awaiting answer")}
+                          {status === "answered" ? "Answered" : status === "failed" ? "No answer" : "Queued"}
                         </span>
                       </div>
                       {status === "answered" && (

@@ -1,0 +1,227 @@
+{
+  "title": "Cinipal investigate result",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "root_cause",
+    "evidence",
+    "ruled_out",
+    "seen_before",
+    "fix",
+    "confidence"
+  ],
+  "properties": {
+    "root_cause": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "summary",
+        "component",
+        "trigger_component"
+      ],
+      "properties": {
+        "summary": {
+          "type": "string"
+        },
+        "component": {
+          "type": "string",
+          "description": "The component where the cause is.",
+          "enum": [
+            "price-cache",
+            "price-import",
+            "supplier-sync",
+            "database",
+            "feature-flags",
+            "order-queue",
+            "payment-webhook",
+            "orders-api"
+          ]
+        },
+        "trigger_component": {
+          "type": "string",
+          "description": "The component that set it off. The same as component when nothing else set it off.",
+          "enum": [
+            "price-cache",
+            "price-import",
+            "supplier-sync",
+            "database",
+            "feature-flags",
+            "order-queue",
+            "payment-webhook",
+            "orders-api"
+          ]
+        }
+      }
+    },
+    "evidence": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "anyOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "query",
+              "excerpt",
+              "ts"
+            ],
+            "properties": {
+              "kind": {
+                "const": "log"
+              },
+              "query": {
+                "type": "string",
+                "description": "The LogQL query that returned the line."
+              },
+              "excerpt": {
+                "type": "string",
+                "description": "An exact part of one log line, copied character for character."
+              },
+              "ts": {
+                "type": "string",
+                "description": "Time of the log line, UTC, ISO 8601."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "query",
+              "value",
+              "ts"
+            ],
+            "properties": {
+              "kind": {
+                "const": "metric"
+              },
+              "query": {
+                "type": "string",
+                "description": "The PromQL query."
+              },
+              "value": {
+                "type": "number"
+              },
+              "ts": {
+                "type": "string",
+                "description": "Time of the point, UTC, ISO 8601."
+              }
+            }
+          }
+        ]
+      }
+    },
+    "ruled_out": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "component",
+          "why"
+        ],
+        "properties": {
+          "component": {
+            "type": "string",
+            "enum": [
+              "price-cache",
+              "price-import",
+              "supplier-sync",
+              "database",
+              "feature-flags",
+              "order-queue",
+              "payment-webhook",
+              "orders-api"
+            ]
+          },
+          "why": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "seen_before": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "count",
+        "source"
+      ],
+      "properties": {
+        "count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "source": {
+          "type": "string",
+          "description": "Knowledge base file, for example runbooks/stale-prices.md. \"none\" when no file matches."
+        }
+      }
+    },
+    "fix": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "action",
+        "target",
+        "params",
+        "reason"
+      ],
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "rebuild_price_cache",
+            "lower_sync_rate",
+            "restart_worker_pool",
+            "disable_flag",
+            "restart_consumer",
+            "reload_signing_key",
+            "none",
+            "restart_service"
+          ]
+        },
+        "target": {
+          "type": "string",
+          "description": "Service name, for example orders-sync."
+        },
+        "params": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "The parameter the action takes (see the service cards), its value copied exactly from a log line. Empty for an action without a parameter.",
+          "properties": {
+            "supplier": {
+              "type": "string"
+            },
+            "pool": {
+              "type": "string"
+            },
+            "flag": {
+              "type": "string"
+            },
+            "consumer": {
+              "type": "string"
+            },
+            "key_id": {
+              "type": "string"
+            }
+          }
+        },
+        "reason": {
+          "type": "string"
+        }
+      }
+    },
+    "confidence": {
+      "type": "string",
+      "enum": [
+        "high",
+        "medium",
+        "low"
+      ]
+    }
+  }
+}

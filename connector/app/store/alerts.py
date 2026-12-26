@@ -9,6 +9,7 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
+from ..alert_privacy import redact_raw_payload
 from .db import str_uuid
 
 _ALERT_COLS = (
@@ -33,9 +34,9 @@ def _norm_alert(row: dict[str, Any]) -> dict[str, Any]:
         "fingerprint": row["fingerprint"],
         "action": row["action"],
         "alert_time": row["alert_time"],
-        "labels": dict(row.get("labels") or {}),
-        "annotations": dict(row.get("annotations") or {}),
-        "raw": dict(row.get("raw") or {}),
+        "labels": redact_raw_payload(row.get("labels") or {}),
+        "annotations": redact_raw_payload(row.get("annotations") or {}),
+        "raw": redact_raw_payload(row.get("raw") or {}),
         "investigation_id": str_uuid(row.get("investigation_id")),
         "investigable": bool(row.get("investigable", False)),
         "created_at": row.get("created_at"),

@@ -1,5 +1,5 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { Link, Navigate, NavLink, Outlet, useLocation } from "react-router";
 import type { Me } from "../api/auth";
 import { api } from "../api/client";
@@ -459,7 +459,7 @@ function Shell({ me }: { me: Me }) {
         </div>
       </header>
       <main id="content" tabIndex={-1}>
-        <Outlet />
+        <Suspense fallback={<Loading label="Loading page" />}><Outlet /></Suspense>
       </main>
     </div>
   );

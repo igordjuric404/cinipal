@@ -9,7 +9,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 PIP_DISABLE_PIP_VERSION_CHECK=1 PYTHONUNBUFFERED=1
 WORKDIR /app
 
 COPY tools/requirements.txt /req/tools.txt
-RUN pip install --no-cache-dir -r /req/tools.txt
+COPY requirements-runtime.lock /req/runtime.lock
+RUN pip install --no-cache-dir -c /req/runtime.lock -r /req/tools.txt
 
 COPY common/ /app/common/
 COPY tools/ /app/tools/

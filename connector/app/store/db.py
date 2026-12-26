@@ -31,7 +31,7 @@ def str_uuid(value) -> str | None:
 
 
 def database_url_from_env() -> str:
-    url = os.environ.get("DATABASE_URL", "").strip()
+    url = (os.environ.get("CINIPAL_RUNTIME_DATABASE_URL") or os.environ.get("DATABASE_URL", "")).strip()
     if url:
         return url
     user = os.environ.get("POSTGRES_USER", "cinipal")
@@ -43,13 +43,21 @@ def database_url_from_env() -> str:
 
 
 class PostgresStore:
-    """Thread-safe Postgres store client. Opens a short-lived connection per operation."""
+    """Thread-safe Postgres store client with an optional bounded connection pool."""
 
     is_memory = False
 
-    def __init__(self, database_url: str, *, crypto=None):
+    def __init__(self, database_url: str, *, crypto=None, pool_size: int = 0):
         self.database_url = database_url
         self.crypto = crypto
+        self.pool = None
+        if pool_size:
+            from psycopg_pool import ConnectionPool
+
+            self.pool = ConnectionPool(
+                database_url, min_size=0, max_size=pool_size, max_waiting=pool_size * 4,
+                timeout=5, kwargs={"row_factory": dict_row}, open=True,
+            )
         self._transaction_connection: ContextVar[psycopg.Connection | None] = ContextVar(
             "postgres_transaction_connection", default=None,
         )
@@ -60,8 +68,16 @@ class PostgresStore:
         if active is not None:
             yield active
             return
+        if self.pool is not None:
+            with self.pool.connection() as conn:
+                yield conn
+            return
         with psycopg.connect(self.database_url, row_factory=dict_row) as conn:
             yield conn
+
+    def close(self) -> None:
+        if self.pool is not None:
+            self.pool.close()
 
     @contextmanager
     def transaction(self) -> Iterator[psycopg.Connection]:

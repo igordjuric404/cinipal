@@ -9,6 +9,7 @@ from .access import is_admin
 from .sandbox import SandboxManager, sandbox_volume_name
 from .store import hypotheses as store_hypotheses
 from .store import investigations as store_investigations
+from .store import investigation_start
 from .store import revisions as store_revisions
 from .store import sessions as store_sessions
 from .store import test_runs as store_test_runs
@@ -98,6 +99,12 @@ def require_stop_or_follow_up(flow, inv: dict, actor_id: str, actor_role: str | 
 def investigation_is_busy(flow, inv: dict) -> bool:
     inv_id = inv["id"]
     cid = _channel_id(inv)
+    if inv.get("status") == "paused_spend":
+        return True
+    if inv.get("origin") in ("web", "api") and investigation_start.is_pending(flow.store, flow.org_id, inv_id):
+        return True
+    if inv.get("origin") and store_revisions.has_queued_followups(flow.store, flow.org_id, inv_id):
+        return True
     sandbox = getattr(flow, "sandbox", None)
     if sandbox is not None:
         for key in (inv_id, cid):
@@ -202,8 +209,12 @@ def stop_investigation(
     store_investigations.set_stop_requested(
         flow.store, flow.org_id, inv_id, requested=True, actor_id=actor_id
     )
+    if found:
+        from .spend import decide_review
 
-    cancelled_queued = 0
+        decide_review(flow.store, flow.org_id, inv_id, approve=False, actor_id=actor_id)
+
+    cancelled_queued = store_revisions.cancel_queued_followups(flow.store, flow.org_id, inv_id) if found else 0
     workflow = getattr(flow, "workflow", None)
     if workflow is not None:
         cancelled_queued += workflow.cancel_queued(inv_id)
@@ -303,6 +314,21 @@ def stop_investigation(
         "volume_preserved": sandbox_volume_name(cid),
         "kill_seconds": round(elapsed, 3),
     }
+
+
+def queue_followup(flow, investigation_id, *, question, asked_by, actor_role, request_key):
+    from .messages import redact
+
+    question = redact((question or "").strip())
+    if not question or len(question) > 10_000:
+        raise ValueError("A follow-up question of at most 10,000 characters is required.")
+    inv = store_investigations.find_investigation(flow.store, flow.org_id, investigation_id)
+    if inv is None:
+        raise KeyError(investigation_id)
+    require_stop_or_follow_up(flow, inv, asked_by, actor_role)
+    return store_revisions.enqueue_followup(
+        flow.store, flow.org_id, inv["id"], question=question, asked_by=asked_by, request_key=request_key,
+    )
 
 
 def accept_followup(

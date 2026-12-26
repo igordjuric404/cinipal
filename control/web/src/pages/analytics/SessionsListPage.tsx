@@ -41,9 +41,10 @@ export function AnalyticsSessionsPage() {
   const value = searchParams.get("value");
   const period = searchParams.get("period") === "previous" ? "previous" : "current";
   const sort = searchParams.get("sort") === "started_at" ? "started_at" : "-started_at";
+  const cursor = searchParams.get("cursor") ?? undefined;
 
   const query = useQuery({
-    queryKey: ["analytics", "sessions", metric, windowParam, value ?? "", period, sort],
+    queryKey: ["analytics", "sessions", metric, windowParam, value ?? "", period, sort, cursor],
     queryFn: () =>
       getAnalyticsSessions({
         metric,
@@ -51,12 +52,15 @@ export function AnalyticsSessionsPage() {
         value: value ?? undefined,
         period,
         sort,
+        cursor,
       }),
   });
 
   const updateParam = (key: string, nextValue: string) => {
     const next = new URLSearchParams(searchParams);
-    next.set(key, nextValue);
+    if (key !== "cursor") next.delete("cursor");
+    if (nextValue) next.set(key, nextValue);
+    else next.delete(key);
     setSearchParams(next, { replace: true });
   };
 
@@ -166,6 +170,11 @@ export function AnalyticsSessionsPage() {
               </table>
             </div>
           )}
+          {(cursor || query.data.next_cursor) && <div className="analytics-header-actions">
+            {cursor && <button type="button" className="button" onClick={() => updateParam("cursor", "")}>First page</button>}
+            {query.data.next_cursor && <button type="button" className="button"
+              onClick={() => updateParam("cursor", query.data.next_cursor!)}>Next page</button>}
+          </div>}
         </section>
       )}
     </div>

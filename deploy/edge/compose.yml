@@ -4,6 +4,8 @@ x-required-production-settings:
   - ${POSTGRES_PASSWORD:?Set a unique production POSTGRES_PASSWORD}
   - ${TOOLS_TOKEN_SECRET:?Set a generated production TOOLS_TOKEN_SECRET}
   - ${CINIPAL_CONNECTOR_SERVICE_KEY:?Set a generated production CINIPAL_CONNECTOR_SERVICE_KEY}
+  - ${CINIPAL_RUNTIME_DATABASE_URL:?Set the restricted production application DSN}
+  - ${CINIPAL_DBOS_DATABASE_URL:?Set the production DBOS system DSN}
 
 services:
   edge:

@@ -1796,7 +1796,7 @@ class Flow:
                 self.client.reactions_remove(channel=cid, timestamp=stamp, name=prior_name)
             if prior_name != shades[verdict]:
                 self.client.reactions_add(channel=cid, timestamp=stamp, name=shades[verdict])
-            self.events.add(cid, "alert_verdict", {"verdict": verdict}, investigation_id=inv_id)
+            self.events.add(cid, "alert_verdict", {"verdict": verdict, "thread_ts": stamp}, investigation_id=inv_id)
         except Exception as exc:
             print(f"alert verdict reaction failed: {M.redact(exc)}", flush=True)
 
@@ -2577,7 +2577,7 @@ class Flow:
                     mapped.get(ref, ref) for ref in recommendation["evidence_ids"] if isinstance(ref, str)
                 ]}
             self._record_page_recommendation(cid, inv_id, {"decision": recommendation})
-            rc_ts = self.post_for_investigation(cid, inv_id, rc_message, proactive=True)
+            rc_ts = self._post_workflow_message(cid, inv_id, rc_message, _step_run, "root-cause")
             alert, _ = self._paging_context(inv_id)
             conclusion = (body.get("root_cause") or {}).get("summary")
             if conclusion and verified:
@@ -2644,7 +2644,9 @@ class Flow:
         try:
             fix = body.get("fix") or {"action": "none", "target": "?", "reason": "no fix in the result"}
             fix = self._prefer_rollback(fix)
-            proposal_id = "prop-" + uuid.uuid4().hex[:12]
+            workflow_id = _step_run.get("workflow_id")
+            proposal_id = "prop-" + (uuid.uuid5(uuid.NAMESPACE_URL, f"{inv_id}/{workflow_id}")
+                                     if workflow_id else uuid.uuid4()).hex[:12]
             with self.lock:
                 ended = self.ended_channels.get(cid)  # the judge incident ended: no active buttons
             target_warning = rc_info.get("fix_target_mismatch")
@@ -2751,7 +2753,7 @@ class Flow:
                 fix = self._proposal_entry(row)["fix"]
             ts = None
             try:
-                ts = self.post_for_investigation(
+                ts = self._post_workflow_message(
                     cid,
                     inv_id,
                     M.fix_proposal_message(
@@ -2760,7 +2762,8 @@ class Flow:
                         f"*Expired.* {ended}" if ended else None,
                         target_warning=target_warning,
                     ),
-                    proactive=True,
+                    _step_run,
+                    "fix-proposal",
                 )
             finally:
                 self.events.add(cid, "fix_proposed", {
@@ -4220,6 +4223,25 @@ class Flow:
             return self.reply(cid, thread_ts, msg)
         return self.post(cid, msg, proactive=proactive)
 
+    def _post_workflow_message(self, cid, inv_id, message, step, purpose):
+        workflow_id = step.get("workflow_id")
+        if not workflow_id:
+            return self.post_for_investigation(cid, inv_id, message, proactive=True)
+
+        def send():
+            stamp = self.post_for_investigation(cid, inv_id, message, proactive=True)
+            return {"outcome": "succeeded", "detail": stamp or "skipped"}
+
+        result = dispatch_external_write(
+            self.store, self.org_id, action_id=f"slack:{inv_id}:{workflow_id}:{purpose}",
+            investigation_id=inv_id, workflow_id=workflow_id, worker_id=step["worker_id"],
+            step_run_id=step["id"], lease_epoch=step.get("lease_epoch"), send_fn=send,
+        )
+        if result["outcome"] not in ("succeeded", "already_succeeded"):
+            raise RuntimeError("Slack delivery needs reconciliation before retrying.")
+        stamp = (result["dispatch"] or {}).get("outcome_detail")
+        return stamp if stamp and stamp != "skipped" else None
+
     def alert_text_for_record(self, alert: dict) -> str:
         labels = alert.get("labels") or {}
         annotations = alert.get("annotations") or {}
@@ -4910,18 +4932,19 @@ class Flow:
         )
         proposal = (res.get("result") or {}).get("proposal") if res.get("ok") else None
         if isinstance(proposal, dict) and proposal.get("correction") is True:
-            self._maybe_rerun_corrected_alert(cid, thread_ts, investigation_id, question)
+            self._maybe_rerun_corrected_alert(cid, thread_ts, investigation_id, question, user)
             self.knowledge_proposals.propose_from_chat(
                 cid, thread_ts, investigation_id, proposal, asked_by=user, correction_allowed=True,
             )
 
-    def _maybe_rerun_corrected_alert(self, cid, thread_ts, investigation_id, question):
+    def _maybe_rerun_corrected_alert(self, cid, thread_ts, investigation_id, question, user):
         notes = store_events.list_events(
             self.store, self.org_id, investigation_id=investigation_id, event_type="alert_correction",
         )
         normalized = " ".join(question.casefold().split())
         if normalized and all((row.get("data") or {}).get("context") != normalized for row in notes):
-            self.events.add(cid, "alert_correction", {"context": normalized}, investigation_id=investigation_id)
+            self.events.add(cid, "alert_correction", {"context": normalized, "thread_ts": thread_ts, "user_id": user},
+                            investigation_id=investigation_id)
             self._rerun_corrected_alert(cid, thread_ts, investigation_id, question)
 
     def _rerun_corrected_alert(self, cid, thread_ts, inv_id, correction):
@@ -5116,7 +5139,7 @@ class Flow:
             try:
                 if (in_investigation_thread and investigation_id and not question.rstrip().endswith("?")
                         and body["proposal"].get("correction") is True):
-                    self._maybe_rerun_corrected_alert(cid, thread_ts or ts, investigation_id, question)
+                    self._maybe_rerun_corrected_alert(cid, thread_ts or ts, investigation_id, question, user)
                 self.knowledge_proposals.propose_from_chat(
                     cid, thread_ts or ts, investigation_id, body["proposal"], asked_by=user,
                     correction_allowed=in_investigation_thread,

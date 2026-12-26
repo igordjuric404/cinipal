@@ -95,6 +95,7 @@ export interface FollowUpItem {
   id: string;
   question: string;
   answer: string;
+  state?: "queued" | "answered" | "failed" | null;
   asked_by: string;
   mentions?: string[];
   selection_quote?: string | null;

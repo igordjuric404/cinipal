@@ -33,7 +33,7 @@ TASK_QUEUE_NAME = "cinipal_tasks"
 # DBOS recovers a workflow only under the version that started it. The default, a hash of the
 # source, would strand every parked task at the next deploy. Change this when the order of the
 # steps in a workflow changes; tasks.resume() then parks the open tasks again.
-WORKFLOW_VERSION = "2"
+WORKFLOW_VERSION = "3"
 
 _DBOS_LOCK = threading.Lock()
 _DBOS_LAUNCHED = False
@@ -238,6 +238,7 @@ def run_durable_step(
     is_safe: bool = True,
     lease_epoch: int | None = None,
     container_name: str | None = None,
+    fail_on_error_result: bool = False,
 ) -> Any:
     """Execute one durable Cinipal step with replay skip, clear-before-retry, and lease fencing.
 
@@ -271,7 +272,7 @@ def run_durable_step(
     step_run_id = step_run["id"]
     try:
         with store_workflows.step_run_context(step_run_id):
-            result = fn(step_run)
+            result = fn({**step_run, "lease_epoch": lease_epoch})
     except StaleWorkerError:
         raise
     except Exception as exc:
@@ -286,7 +287,18 @@ def run_durable_step(
             )
         except StaleWorkerError:
             pass
+        else:
+            if fail_on_error_result:
+                _mark_stage_failed(store, org_id, investigation_id)
         raise
+
+    if fail_on_error_result and isinstance(result, dict) and result.get("ok") is False:
+        store_workflows.fail_step_run(
+            store, org_id, step_run_id, error=result.get("error") or "Step failed",
+            worker_id=worker_id, lease_epoch=lease_epoch,
+        )
+        _mark_stage_failed(store, org_id, investigation_id)
+        return result
 
     store_workflows.complete_step_run(
         store,
@@ -297,6 +309,15 @@ def run_durable_step(
         lease_epoch=lease_epoch,
     )
     return result
+
+
+def _mark_stage_failed(store, org_id, investigation_id):
+    from .store import investigations
+    from .store.db import now_utc
+
+    investigations.update_investigation(
+        store, org_id, investigation_id, status="failed", closed_at=now_utc(), expected_active_status="open",
+    )
 
 
 def dispatch_external_write(
@@ -474,6 +495,8 @@ def save_web_followup(runtime_id, org_id, followup_id, session_row_id, result):
     answer = body.get("answer") if isinstance(body, dict) else None
     if answer:
         revisions.set_followup_answer(store, org_id, followup_id, str(answer))
+    else:
+        revisions.fail_followup(store, org_id, followup_id)
     if session_row_id:
         current = sessions.get_session(store, org_id, session_row_id)
         if current and current["status"] == "follow_up_running":
@@ -482,7 +505,15 @@ def save_web_followup(runtime_id, org_id, followup_id, session_row_id, result):
 
 @DBOS.workflow()
 def web_followup_workflow(runtime_id, org_id, investigation_id, cid, followup_id, session_row_id, command):
-    result = agent_turn_workflow(runtime_id, org_id, investigation_id, cid, "ask", followup_id, command)
+    from .store import revisions
+
+    if revisions.followup_was_cancelled(get_runtime(runtime_id).store, org_id, followup_id):
+        return {"ok": False, "stopped": True}
+    try:
+        result = agent_turn_workflow(runtime_id, org_id, investigation_id, cid, "ask", followup_id, command)
+    except Exception:
+        save_web_followup(runtime_id, org_id, followup_id, session_row_id, {"ok": False})
+        raise
     save_web_followup(runtime_id, org_id, followup_id, session_row_id, result)
     return result
 
@@ -576,9 +607,12 @@ def _spend_boundary(runtime, org_id, investigation_id, cid, session_row_id):
     row = investigations.get_investigation(runtime.store, org_id, investigation_id) or {}
     session = sessions.get_session(runtime.store, org_id, session_row_id) or {}
     if state == "pending":
+        if row.get("status") != "paused_spend" and not investigations.update_investigation(
+            runtime.store, org_id, investigation_id, status="paused_spend", expected_active_status="open",
+        ):
+            return "rejected"
         if session.get("status") == "running":
             sessions.transition_session(runtime.store, org_id, session_row_id, "idle")
-        investigations.update_investigation(runtime.store, org_id, investigation_id, status="paused_spend")
         if new:
             runtime.flow.events.add(cid, "spend_review_requested", {}, investigation_id=investigation_id)
             try:
@@ -593,7 +627,10 @@ def _spend_boundary(runtime, org_id, investigation_id, cid, session_row_id):
                 sessions.transition_session(runtime.store, org_id, session_row_id, "running")
             except sessions.SessionCapacityError:
                 return "pending"
-        investigations.update_investigation(runtime.store, org_id, investigation_id, status="open")
+        if not investigations.update_investigation(
+            runtime.store, org_id, investigation_id, status="open", expected_active_status="paused_spend",
+        ):
+            return "rejected"
     elif state == "rejected":
         investigations.set_stop_requested(runtime.store, org_id, investigation_id, requested=True, actor_id="spend_review")
         investigations.update_investigation(runtime.store, org_id, investigation_id, status="stopped")
@@ -669,11 +706,13 @@ def investigate_workflow(
                 runtime_id, org_id, investigation_id, cid, body, session_row_id, wf_id, lease_epoch,
                 inv_res.get("turn_id"),
             )
+            if not rc_info.get("ok"):
+                return {"ok": False, "root_cause": rc_info}
             prop_info = dbos_propose_fix_step(
                 runtime_id, org_id, investigation_id, cid, rc_info.get("body") or body, status_ts,
                 {**rc_info, "turn_id": inv_res.get("turn_id")}, wf_id, lease_epoch,
             )
-            return {"ok": True, "root_cause": rc_info, "proposal": prop_info}
+            return {"ok": bool(prop_info.get("ok")), "root_cause": rc_info, "proposal": prop_info}
     finally:
         if lease is not None:
             runtime.release_lease(org_id, investigation_id, lease_epoch=lease["lease_epoch"])
@@ -985,6 +1024,15 @@ class WorkflowRuntime:
         with self._lock:
             self._queued_futures.setdefault(partition_key, []).append(fut)
 
+        def forget(completed: Future) -> None:
+            with self._lock:
+                futures = self._queued_futures[partition_key]
+                futures.remove(completed)
+                if not futures:
+                    self._queued_futures.pop(partition_key)
+
+        fut.add_done_callback(forget)
+
     def has_queued(self, partition_key: str) -> bool:
         with self._lock:
             futs = list(self._queued_futures.get(partition_key, []))
@@ -1192,6 +1240,8 @@ class WorkflowRuntime:
                     workflow_id=wf_id,
                     lease_epoch=lease_epoch,
                 )
+                if not rc_info.get("ok"):
+                    return {"ok": False, "root_cause": rc_info}
                 prop_info = self._step_propose_fix(
                     org_id=org_id,
                     investigation_id=investigation_id,
@@ -1202,7 +1252,7 @@ class WorkflowRuntime:
                     workflow_id=wf_id,
                     lease_epoch=lease_epoch,
                 )
-                return {"ok": True, "root_cause": rc_info, "proposal": prop_info}
+                return {"ok": bool(prop_info.get("ok")), "root_cause": rc_info, "proposal": prop_info}
         finally:
             if lease is not None:
                 self.release_lease(org_id, investigation_id, lease_epoch=lease["lease_epoch"])
@@ -1293,6 +1343,7 @@ class WorkflowRuntime:
             fn=lambda sr: self._post_root_cause_and_release_session(
                 cid, investigation_id, body, session_row_id, sr, turn_id=turn_id
             ),
+            fail_on_error_result=True,
             worker_id=self.worker_id,
             is_safe=True,
             lease_epoch=lease_epoch,
@@ -1333,6 +1384,7 @@ class WorkflowRuntime:
             fn=lambda sr: self.flow._run_propose_fix_step(
                 cid, investigation_id, body, status_ts, rc_info, sr
             ),
+            fail_on_error_result=True,
             worker_id=self.worker_id,
             is_safe=True,
             lease_epoch=lease_epoch,

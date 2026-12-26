@@ -29,8 +29,9 @@ services:
       LOKI_URL: ${LOKI_URL:-http://lgtm:3100}
       PROM_URL: ${PROM_URL:-http://lgtm:9090}
       GRAFANA_URL: ${GRAFANA_URL:-http://lgtm:3000}
-      DATABASE_URL: ${DATABASE_URL:-postgresql://${POSTGRES_USER:-cinipal}:${POSTGRES_PASSWORD:-cinipal}@postgres:5432/${POSTGRES_DB:-cinipal}}
+      DATABASE_URL: ${CINIPAL_RUNTIME_DATABASE_URL:-${DATABASE_URL:-postgresql://${POSTGRES_USER:-cinipal}:${POSTGRES_PASSWORD:-cinipal}@postgres:5432/${POSTGRES_DB:-cinipal}}}
       CINIPAL_AUTO_MIGRATE: ${CINIPAL_AUTO_MIGRATE:-1}
+      CINIPAL_RUNTIME_DATABASE_URL: ${CINIPAL_RUNTIME_DATABASE_URL:-}
       TOOLS_TOKEN_SECRET: ${TOOLS_TOKEN_SECRET:-cinipal-dev-tool-token-secret}
       TOOLS_EGRESS_ALLOW_LIST: ${TOOLS_EGRESS_ALLOW_LIST-lgtm,orders-sync,localhost,127.0.0.1}
       TOOLS_EGRESS_ALLOW_ALL: ${TOOLS_EGRESS_ALLOW_ALL:-}

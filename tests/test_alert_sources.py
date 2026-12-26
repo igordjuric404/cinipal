@@ -233,6 +233,22 @@ def test_poll_two_new_alerts_writes_two_rows_and_advances_cursor_once() -> None:
     assert updated.poll_cursor["time"] == "2026-12-20T12:01:00+00:00"
 
 
+def test_timestamp_overlap_preserves_late_and_same_time_alerts() -> None:
+    store = MemoryAlertStore()
+    connection = make_poll_connection(store)
+    original = poll_alert("first", "first", "2026-12-20T12:00:00Z")
+    reader = FakePullConnector([
+        {"alerts": [original]},
+        {"alerts": [original, poll_alert("same", "same", "2026-12-20T12:00:00Z"),
+                    poll_alert("late", "late", "2026-12-20T11:58:00Z")]},
+    ])
+    assert poll_connection(store, DEFAULT_ORG_ID, connection, reader).stored == 1
+    connection = store.get_connection(DEFAULT_ORG_ID, connection.id)
+    second = poll_connection(store, DEFAULT_ORG_ID, connection, reader)
+    assert (second.stored, second.duplicates, second.cursor_advanced) == (2, 1, False)
+    assert reader.calls[-1][1]["cursor"]["time"] == "2026-12-20T11:50:00+00:00"
+
+
 def test_retried_poll_after_crash_does_not_duplicate_rows() -> None:
     class CrashOnceStore(MemoryAlertStore):
         def __init__(self):

@@ -49,6 +49,41 @@ jobs:
       - name: Run offline eval change gate
         run: docker compose -f tests/compose.yml run --rm unit python3 evals/gate.py --offline
 
+  production-contracts:
+    name: Production contracts on Postgres 16
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: contract
+          POSTGRES_PASSWORD: contract-local-only
+          POSTGRES_DB: cinipal
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U contract -d cinipal"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+    env:
+      DATABASE_URL: postgresql://contract:contract-local-only@127.0.0.1:5432/cinipal
+      PYTHONPATH: connector:.
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install the pinned runtime dependencies
+        run: python -m pip install -r requirements-runtime.lock -r tests/requirements.txt
+      - name: Test migrations, webhook and browser intake, MCP, retention and durable state
+        run: python -m pytest -q tests/test_production_contracts.py tests/test_budget.py tests/test_durable_workflow.py tests/test_audit_event.py
+      - name: Check both production Caddy configurations
+        run: |
+          for config in Caddyfile Caddyfile.acme; do
+            docker run --rm -v "$PWD/deploy/edge/$config:/etc/caddy/Caddyfile:ro" caddy:2.8.4-alpine \
+              caddy adapt --adapter caddyfile --config /etc/caddy/Caddyfile >/dev/null
+          done
+
   demo:
     name: Build images, demo test
     runs-on: ubuntu-24.04
@@ -75,3 +110,37 @@ jobs:
           name: e2e-runs
           path: e2e/runs/
           if-no-files-found: ignore
+
+  dependency-audit:
+    name: Dependency and tracked-secret reports
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Audit the resolved Python constraints
+        run: |
+          python -m pip install pip-audit==2.9.0
+          pip-audit --no-deps --disable-pip -r requirements-runtime.lock -f json -o pip-audit-runtime.json
+      - name: Audit the npm lockfiles
+        if: always()
+        run: |
+          npm --prefix control/web audit --package-lock-only --json > npm-audit-web.json
+          npm --prefix tools audit --package-lock-only --json > npm-audit-tools.json
+      - name: Scan tracked history with redaction
+        if: always()
+        run: |
+          docker run --rm -v "$PWD:/repo:ro" ghcr.io/gitleaks/gitleaks:v8.30.1 \
+            git /repo --redact --exit-code 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: dependency-audits
+          path: "*-audit-*.json"

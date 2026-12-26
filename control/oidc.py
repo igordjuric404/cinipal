@@ -186,3 +186,25 @@ class OidcClient:
         if not isinstance(email, str) or not email:
             raise OidcRejected("the provider sent no email address; add the email scope")
         return Identity(claims["iss"], claims["sub"], email)
+
+    def verify_mcp_access_token(self, token: str, resource: str) -> str:
+        """Accept signed access tokens issued specifically to the MCP resource."""
+        try:
+            header = jwt.get_unverified_header(token)
+            if str(header.get("typ", "")).lower() not in ("at+jwt", "application/at+jwt"):
+                raise OidcRejected("Expected an OAuth access token.")
+            if header.get("alg") not in ALGORITHMS:
+                raise OidcRejected("Unsupported token algorithm.")
+            key = self._signing_key(header.get("kid"))
+            if key is None:
+                raise OidcRejected("Unknown token signing key.")
+            claims = jwt.decode(
+                token, key, algorithms=ALGORITHMS, audience=resource, issuer=self.settings.oidc_issuer,
+                options={"require": ["iss", "aud", "exp", "iat", "sub", "jti", "client_id"]},
+            )
+        except (jwt.PyJWTError, ValueError, TypeError) as exc:
+            raise OidcRejected("Invalid OAuth access token.") from exc
+        scope = claims.get("scope")
+        if not isinstance(scope, str) or self.settings.mcp_oauth_scope not in scope.split():
+            raise OidcRejected("The token lacks the MCP scope.")
+        return claims["sub"]

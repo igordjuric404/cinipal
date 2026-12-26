@@ -9,6 +9,7 @@
 !db/migrations
 !docs/product/retention-statement.md
 !kb
+!requirements-runtime.lock
 !gateway
 !secrets_store
 !tools

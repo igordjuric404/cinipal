@@ -5,14 +5,15 @@ from __future__ import annotations
 import os
 from datetime import datetime, timezone
 from urllib.parse import quote
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import httpx
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, Query, Request, Response
 from pydantic import BaseModel, Field
 
 from api.errors import ApiError, ErrorCode
 from app import caps, spend
+from app.alert_privacy import PUBLIC_LABELS, public_alert_labels
 from app.messages import redact
 from app.store import alerts, decisions, feedback, hypotheses, investigation_start, investigations, ledger
 from app.store import revisions, sessions, trail
@@ -27,6 +28,7 @@ router = APIRouter(prefix="/api/v1/investigations")
 
 class FollowUpBody(BaseModel):
     question: str = Field(default="", max_length=10_000)
+    request_key: UUID | None = None
 
 
 class InvestigationStart(BaseModel):
@@ -121,15 +123,21 @@ def post_followup(
     investigation_id: str,
     body: FollowUpBody,
     request: Request,
+    response: Response,
     user: User = Depends(require("investigations.run")),
 ):
     question = redact(body.question.strip())
     if not question:
         raise ApiError(ErrorCode.invalid_argument, "question is required")
+    payload = {"question": question, "actor_id": user.id}
+    store = request.app.state.audit_store
+    if body.request_key is not None or (store is not None and not store.is_memory):
+        payload["request_key"] = str(body.request_key or uuid4())
+        response.status_code = 202
     return _connector_post(
         request,
         f"/api/v1/investigations/{quote(investigation_id, safe='')}/followups",
-        {"question": question, "actor_id": user.id},
+        payload,
     )
 
 
@@ -171,8 +179,8 @@ def list_investigations(
     labels = {}
     for item in label:
         key, separator, value = item.partition("=")
-        if not separator or not key or (key in labels and labels[key] != value):
-            raise ApiError(ErrorCode.invalid_argument, "Each label must be a key=value pair.")
+        if not separator or key not in PUBLIC_LABELS or (key in labels and labels[key] != value):
+            raise ApiError(ErrorCode.invalid_argument, "Each label must be a supported key=value pair.")
         labels[key] = value
     after = None
     if cursor:
@@ -187,6 +195,7 @@ def list_investigations(
     )
     page = rows[:limit]
     for row in page:
+        row["labels"] = public_alert_labels(row["labels"])
         row.update(_summary(row), alert_labels=row["labels"])
     next_cursor = encode_cursor(page[-1]["created_at"], page[-1]["id"]) if len(rows) > limit else None
     return {"items": page, "next_cursor": next_cursor}

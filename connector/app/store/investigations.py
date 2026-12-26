@@ -509,11 +509,14 @@ def update_investigation(
     root_cause_key=_UNSET,
     investigation_mode=_UNSET,
     metered_as=_UNSET,
+    expected_active_status: str | None = None,
 ) -> dict | None:
     if store.is_memory:
         with store.db.lock:
             row = store.db.investigations.get(investigation_id)
             if not row or row["org_id"] != org_id:
+                return None
+            if expected_active_status and (row["status"] != expected_active_status or row.get("stop_requested")):
                 return None
             next_class = row["trigger_class"] if trigger_class is _UNSET else trigger_class
             next_source = row["trigger_source"] if trigger_source is _UNSET else trigger_source
@@ -569,6 +572,8 @@ def update_investigation(
         sets.append("status = %s")
         params.append(status)
     if closed_at is not _UNSET:
+        sets.append("raw_purged_at = CASE WHEN closed_at IS DISTINCT FROM %s::timestamptz THEN NULL ELSE raw_purged_at END")
+        params.append(closed_at)
         sets.append("closed_at = %s")
         params.append(closed_at)
     if slack_channel_id is not _UNSET:
@@ -622,9 +627,13 @@ def update_investigation(
         sets.append("metered_as = %s")
         params.append(metered_as)
     params.extend([org_id, investigation_id])
+    condition = ""
+    if expected_active_status:
+        condition = " AND status = %s AND NOT stop_requested"
+        params.append(expected_active_status)
     sql = (
         f"UPDATE investigations SET {', '.join(sets)} "
-        f"WHERE org_id = %s AND id = %s RETURNING {_INV_COLS}"
+        f"WHERE org_id = %s AND id = %s{condition} RETURNING {_INV_COLS}"
     )
     with store.connection() as conn:
         row = conn.execute(sql, params).fetchone()
@@ -826,7 +835,7 @@ def page_investigations(store, org_id, *, owner_id=None, since=None, until=None,
             f"""SELECT i.*, COALESCE(a.labels, '{{}}'::jsonb) AS labels, COALESCE(d.decision, 'none') AS decision
                 FROM investigations i
                 LEFT JOIN LATERAL (
-                    SELECT labels FROM alerts WHERE org_id = i.org_id AND id::text = i.alert_record_id
+                    SELECT labels FROM alerts WHERE org_id = i.org_id AND id = i.alert_record_uuid
                     ORDER BY alert_time DESC LIMIT 1
                 ) a ON true
                 LEFT JOIN LATERAL (

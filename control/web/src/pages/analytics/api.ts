@@ -173,6 +173,7 @@ export interface AnalyticsSessionsResponse {
   window: { start: string; end: string };
   total: number;
   items: AnalyticsSessionItem[];
+  next_cursor?: string | null;
 }
 
 export function getAnalyticsSummary(params: {
@@ -191,6 +192,7 @@ export function getAnalyticsSessions(params: {
   sort?: "-started_at" | "started_at";
   value?: string;
   period?: "current" | "previous";
+  cursor?: string;
 }): Promise<AnalyticsSessionsResponse> {
   return api.get<AnalyticsSessionsResponse>("/api/v1/analytics/sessions", {
     metric: params.metric,
@@ -198,6 +200,7 @@ export function getAnalyticsSessions(params: {
     sort: params.sort,
     value: params.value,
     period: params.period,
+    cursor: params.cursor,
   });
 }
 

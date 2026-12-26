@@ -23,7 +23,7 @@ from typing import Any
 from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse
 
-from app.audit_redact import is_sensitive_header, redact_secrets
+from app.alert_privacy import redact_raw_payload
 from app.store import investigation_start
 from app.store import investigations as inv_repo
 from app.store import alerts as investigation_alerts
@@ -150,34 +150,6 @@ class RedactingAccessLogFormatter(logging.Formatter):
 
     def format(self, record: logging.LogRecord) -> str:
         return redact_query_token(super().format(record))
-
-
-_SENSITIVE_RAW_KEY_SUBSTRINGS = ("token", "secret", "password", "passwd", "api_key", "apikey", "credential")
-
-
-def _is_sensitive_raw_key(key: str) -> bool:
-    if is_sensitive_header(key):
-        return True
-    low = key.strip().lower()
-    return any(sub in low for sub in _SENSITIVE_RAW_KEY_SUBSTRINGS)
-
-
-def redact_raw_payload(value: Any) -> Any:
-    """Recursively redact secrets from a raw alert payload prior to database storage."""
-    if isinstance(value, dict):
-        out: dict[str, Any] = {}
-        for k, v in value.items():
-            key = str(k).replace("\x00", "")
-            if _is_sensitive_raw_key(key):
-                out[key] = "[redacted]"
-            else:
-                out[key] = redact_raw_payload(v)
-        return out
-    if isinstance(value, list):
-        return [redact_raw_payload(item) for item in value]
-    if isinstance(value, str):
-        return redact_secrets(value.replace("\x00", ""))
-    return value
 
 
 def extract_webhook_token(request: Request) -> str | None:

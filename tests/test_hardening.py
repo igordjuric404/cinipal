@@ -6,6 +6,8 @@ import re
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "connector"))
 
@@ -73,6 +75,21 @@ def test_agent_docker_command_drops_caps_and_prevents_escalation() -> None:
     cmd = docker_command("C123", "investigate", "cinipal-agent-C123-investigate-1")
     assert "--cap-drop=ALL" in cmd
     assert "--security-opt=no-new-privileges" in cmd
+
+
+def test_runner_accepts_only_the_application_launch_shape():
+    from app.agent_runner import OWNER_LABEL, allowed_command
+
+    args = docker_command("C123", "investigate", "cinipal-agent-C123-investigate-1")[1:]
+    parsed, managed_names = allowed_command(args)
+    assert parsed[:3] == ["run", "--label", OWNER_LABEL]
+    assert managed_names == []
+    wrong_network = list(args)
+    wrong_network[wrong_network.index("--network") + 1] = "other-network"
+    with pytest.raises(ValueError):
+        allowed_command(wrong_network)
+    compose = (ROOT / "connector/compose.yml").read_text()
+    assert "/var/run/docker.sock" not in compose.split("  agent-runner:", 1)[0]
 
 
 def test_deploy_doc_records_connector_exception() -> None:

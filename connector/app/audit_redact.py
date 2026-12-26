@@ -112,7 +112,7 @@ ACTIVITY_ALLOWLIST: dict[str, frozenset[str]] = {
     # Retention runs (M04-09): counts only
     "retention_run": frozenset({
         "type", "events", "ledger_entries", "evidence", "step_runs", "hypothesis_test_runs",
-        "investigation_events", "volumes",
+        "investigation_events", "volumes", "alerts_redacted", "alert_payloads_expired", "cleanup_retries",
     }),
     "audit_purged": frozenset({"type", "count", "retention_days", "cutoff"}),
     "integration.created": frozenset({"type", "integration_id", "name", "plugin", "created_by"}),
@@ -147,6 +147,9 @@ ACTIVITY_ALLOWLIST: dict[str, frozenset[str]] = {
     }),
     "investigation_failed": frozenset({"type", "ts", "thread_ts"}),
     "investigation_finished": frozenset({"type", "thread_ts"}),
+    "alert_correction": frozenset({"type", "thread_ts"}),
+    "alert_verdict": frozenset({"type", "verdict", "thread_ts"}),
+    "spend_review_requested": frozenset({"type"}),
     "root_cause_posted": frozenset({
         "type", "message_ts", "seen_before", "fix_action", "evidence_refs",
         "trail_id", "evidence_ids", "turn_id",

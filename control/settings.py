@@ -19,6 +19,7 @@ class Settings:
     oidc_client_id: str = ""
     oidc_client_secret: str = ""
     oidc_scopes: str = "openid email profile"
+    mcp_oauth_scope: str = "cinipal:mcp"
     oidc_extra_hosts: tuple[str, ...] = ()
     session_ttl: timedelta = timedelta(minutes=30)
     session_max: timedelta = timedelta(hours=12)
@@ -52,6 +53,7 @@ class Settings:
             oidc_client_id=get("CINIPAL_OIDC_CLIENT_ID"),
             oidc_client_secret=get("CINIPAL_OIDC_CLIENT_SECRET"),
             oidc_scopes=get("CINIPAL_OIDC_SCOPES", cls.oidc_scopes),
+            mcp_oauth_scope=get("CINIPAL_MCP_OAUTH_SCOPE", cls.mcp_oauth_scope),
             oidc_extra_hosts=tuple(h.strip() for h in get("CINIPAL_OIDC_EXTRA_HOSTS").split(",") if h.strip()),
             session_ttl=timedelta(minutes=int(get("CINIPAL_SESSION_TTL_MIN", "30"))),
             dev_insecure_cookies=get("CINIPAL_DEV_INSECURE_COOKIES") == "1",

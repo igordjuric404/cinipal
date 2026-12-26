@@ -60,9 +60,16 @@ def apply_migrations(conn_or_url: str | psycopg.Connection, migrations_dir: Path
 
 def check_startup_schema(database_url: str) -> list[str]:
     """Apply migrations in development, or verify them under a restricted runtime role."""
-    if os.environ.get("CINIPAL_AUTO_MIGRATE", "1") != "0":
+    restricted = bool(os.environ.get("CINIPAL_RUNTIME_DATABASE_URL", "").strip())
+    if not restricted and os.environ.get("CINIPAL_AUTO_MIGRATE", "1") != "0":
         return apply_migrations(database_url)
     with psycopg.connect(database_url) as conn:
+        if restricted and conn.execute(
+            """SELECT rolsuper OR rolcreatedb OR rolcreaterole OR rolbypassrls OR
+                      has_schema_privilege(current_user, 'public', 'CREATE')
+               FROM pg_roles WHERE rolname = current_user""",
+        ).fetchone()[0]:
+            raise RuntimeError("CINIPAL_RUNTIME_DATABASE_URL must use a non-owner application role.")
         rows = conn.execute("SELECT version FROM schema_migrations").fetchall()
     installed = {row[0] for row in rows}
     missing = [version for version, _, _ in list_migration_files() if version not in installed]
@@ -102,4 +109,5 @@ def _apply_with_conn(conn: psycopg.Connection, files: list[tuple[str, str, Path]
 
 
 if __name__ == "__main__":
-    print(f"Applied {len(apply_migrations(database_url_from_env()))} Cinipal migrations.")
+    migration_url = os.environ.get("CINIPAL_MIGRATION_DATABASE_URL") or database_url_from_env()
+    print(f"Applied {len(apply_migrations(migration_url))} Cinipal migrations.")

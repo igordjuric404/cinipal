@@ -18,7 +18,7 @@ import { PageHeader } from "../../ui/PageHeader";
 import { EmptyState, ErrorNotice, Loading } from "../../ui/states";
 import { ApprovalsTab } from "../actions/ApprovalsTab";
 import { Composer } from "./Composer";
-import { InvestigationRunPage } from "./InvestigationRunPage";
+import { lazy } from "react";
 import {
   buildInvestigationsCsv,
   downloadCsv,
@@ -838,6 +838,8 @@ function InvestigationsPage() {
     </>
   );
 }
+
+const InvestigationRunPage = lazy(() => import("./InvestigationRunPage").then((module) => ({ default: module.InvestigationRunPage })));
 
 export const page: PageModule = {
   title: "Investigations",

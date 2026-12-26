@@ -11,6 +11,7 @@ not duplicate alerts even if it dies after writing rows but before advancing the
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import timedelta
 from typing import Any, Callable, Mapping
 
 from .alerts import AlertTemplateError, NormalizedAlert, record_and_schedule, render_alert_payload, resolve_json_path
@@ -24,6 +25,7 @@ from .normalize import parse_time_value
 from .store import AlertConnection, AlertRecord, AlertStore
 
 POLL_CONNECTION_KINDS = frozenset({"poller", "cloudwatch"})
+TIMESTAMP_OVERLAP = timedelta(minutes=10)
 DEFAULT_POLL_TOOLS = {
     "poller": "alerts_list",
     "cloudwatch": "cloudwatch_describe_alarms",
@@ -195,22 +197,25 @@ def poll_connection(
         )
 
     tool, arguments, cursor_path = poll_tool_config(connection)
+    previous = dict(connection.poll_cursor or {})
+    # Provider continuation tokens are opaque, even when their value resembles a timestamp.
+    cutoff = _cursor_cutoff(previous) if "value" not in previous else None
     if connection.poll_cursor:
-        arguments.setdefault("cursor", dict(connection.poll_cursor))
+        cursor = {**previous, "time": (cutoff - TIMESTAMP_OVERLAP).isoformat()} if cutoff else previous
+        arguments.setdefault("cursor", cursor)
     response = _read_connector(reader, tool, arguments)
     try:
         alerts = _render_poll_response(connection, response)
     except AlertTemplateError:
         raise
 
-    cutoff = _cursor_cutoff(connection.poll_cursor)
     filters = alert_store.list_filters(org_id, connection.id)
     rows: list[dict[str, Any]] = []
     stored = duplicates = skipped_old = 0
     usable_alerts: list[NormalizedAlert] = []
 
     for item in alerts:
-        if cutoff is not None and item.alert_time <= cutoff:
+        if cutoff is not None and item.alert_time < cutoff - TIMESTAMP_OVERLAP:
             skipped_old += 1
             continue
         usable_alerts.append(item)
@@ -245,10 +250,11 @@ def poll_connection(
             }
         )
 
-    saw_alert_items = bool(alerts)
     candidate = _candidate_cursor(response, usable_alerts or alerts, cursor_path)
+    if cutoff and "value" not in candidate and (_cursor_cutoff(candidate) or cutoff) <= cutoff:
+        candidate = previous
     cursor_advanced = False
-    if saw_alert_items and candidate and candidate != dict(connection.poll_cursor or {}):
+    if candidate and candidate != previous:
         alert_store.update_poll_cursor(org_id, connection.id, candidate)
         cursor_advanced = True
 

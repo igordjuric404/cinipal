@@ -252,9 +252,10 @@ def test_mcp_oauth_entry_challenge_and_metadata(world):
     assert pr_meta.json()["resource"] == "http://localhost:3100/mcp"
     assert pr_meta.json()["authorization_servers"] == ["http://localhost:3101"]
 
-    as_meta = client.get("/.well-known/oauth-authorization-server")
-    assert as_meta.status_code == 200
-    assert as_meta.json()["authorization_endpoint"] == "http://localhost:3100/auth/oidc/login"
+    as_meta = client.get("/.well-known/oauth-authorization-server", follow_redirects=False)
+    assert as_meta.status_code == 307
+    assert as_meta.headers["location"] == "http://localhost:3101/.well-known/openid-configuration"
+    assert client.get("/.well-known/oauth-protected-resource/mcp/v2").json()["resource"] == "http://localhost:3100/mcp/v2"
 
 
 def test_mcp_org_oidc_disabled_returns_403_naming_setting(world):
@@ -272,6 +273,31 @@ def test_mcp_org_oidc_disabled_returns_403_naming_setting(world):
     assert "oidc_enabled" in resp_tool.json()["error"]["message"]
 
 
+def test_streamable_mcp_accepts_resource_scoped_oidc_token(world, monkeypatch):
+    import jwt
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    issuer = world.settings.oidc_issuer
+    subject = "mcp-operator"
+    user = world.store.upsert_oidc_user(DEFAULT_ORG_ID, issuer, subject, "mcp-operator@example.test")
+    world.store.set_user_role(DEFAULT_ORG_ID, user.id, "admin")
+    world.store.set_org_sign_in(DEFAULT_ORG_ID, oidc_enabled=True)
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    monkeypatch.setattr(world.app.state.oidc, "_signing_key", lambda _kid: key.public_key())
+    now = datetime.now(timezone.utc)
+    claims = {"iss": issuer, "sub": subject, "client_id": "contract", "jti": str(uuid4()), "iat": now,
+              "exp": now + timedelta(minutes=3), "scope": world.settings.mcp_oauth_scope}
+    resource = f"{world.settings.public_url}/mcp/v2"
+    initialize = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+        "protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"},
+    }}
+    with TestClient(world.app, base_url=world.settings.public_url) as client:
+        for audience, status in ((world.settings.oidc_client_id, 401), (resource, 200)):
+            token = jwt.encode({**claims, "aud": audience}, key, algorithm="RS256", headers={"typ": "at+jwt"})
+            response = client.post("/mcp/v2", json=initialize, headers={
+                "Authorization": f"Bearer {token}", "Accept": "application/json, text/event-stream",
+            })
+            assert response.status_code == status, response.text
 def test_streamable_mcp_initializes_and_lists_tools(world):
     with TestClient(world.app, base_url=world.settings.public_url) as client:
         headers = {

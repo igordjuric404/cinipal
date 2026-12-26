@@ -50,6 +50,7 @@ def _norm_followup(row: dict) -> dict:
         "question": row["question"],
         "asked_by": row["asked_by"],
         "answer": row.get("answer"),
+        "state": row.get("state") or ("answered" if row.get("answer") else None),
         "created_at": row["created_at"],
     }
 
@@ -204,7 +205,7 @@ def list_followups(store, org_id: str, investigation_id: str) -> list[dict]:
     with store.connection() as conn:
         rows = conn.execute(
             """
-            SELECT id, org_id, investigation_id, question, asked_by, answer, created_at
+            SELECT id, org_id, investigation_id, question, asked_by, answer, created_at, state
             FROM investigation_followups
             WHERE org_id = %s AND investigation_id = %s
             ORDER BY created_at ASC, id ASC
@@ -214,20 +215,101 @@ def list_followups(store, org_id: str, investigation_id: str) -> list[dict]:
     return [_norm_followup(r) for r in rows]
 
 
+def enqueue_followup(store, org_id, investigation_id, *, question, asked_by, request_key):
+    with store.connection() as conn:
+        row = conn.execute(
+            """INSERT INTO investigation_followups
+                   (id, org_id, investigation_id, question, asked_by, request_key, state)
+               VALUES (%s, %s, %s, %s, %s, %s, 'queued')
+               ON CONFLICT (org_id, investigation_id, asked_by, request_key) DO NOTHING RETURNING *""",
+            (uuid.uuid4(), org_id, investigation_id, question, asked_by, request_key),
+        ).fetchone()
+        if row is None:
+            row = conn.execute(
+                """SELECT * FROM investigation_followups
+                   WHERE org_id = %s AND investigation_id = %s AND asked_by = %s AND request_key = %s""",
+                (org_id, investigation_id, asked_by, request_key),
+            ).fetchone()
+        if row["question"] != question:
+            raise ValueError("This request key already has a different follow-up question.")
+        return _norm_followup(row)
+
+
+def pending_followups(store, org_id):
+    with store.connection() as conn:
+        rows = conn.execute(
+            """SELECT * FROM investigation_followups
+               WHERE org_id = %s AND state = 'queued' AND dispatched_at IS NULL
+               ORDER BY created_at, id LIMIT 25""", (org_id,),
+        ).fetchall()
+    return [_norm_followup(row) for row in rows]
+
+
+def has_queued_followups(store, org_id, investigation_id):
+    if store.is_memory:
+        return False
+    with store.connection() as conn:
+        return conn.execute(
+            """SELECT 1 FROM investigation_followups
+               WHERE org_id = %s AND investigation_id = %s AND state = 'queued' LIMIT 1""",
+            (org_id, investigation_id),
+        ).fetchone() is not None
+
+
+def cancel_queued_followups(store, org_id, investigation_id):
+    if store.is_memory:
+        return 0
+    with store.connection() as conn:
+        return conn.execute(
+            """UPDATE investigation_followups SET state = 'failed'
+               WHERE org_id = %s AND investigation_id = %s AND state = 'queued'""",
+            (org_id, investigation_id),
+        ).rowcount
+
+
+def followup_was_cancelled(store, org_id, followup_id):
+    if store.is_memory:
+        return False
+    with store.connection() as conn:
+        row = conn.execute(
+            "SELECT state FROM investigation_followups WHERE org_id = %s AND id = %s", (org_id, followup_id),
+        ).fetchone()
+    return row is not None and row["state"] == "failed"
+
+
+def finish_followup_dispatch(store, org_id, followup_id, *, failed=False):
+    with store.connection() as conn:
+        conn.execute(
+            """UPDATE investigation_followups
+               SET dispatched_at = now(), state = CASE WHEN %s THEN 'failed' ELSE state END
+               WHERE org_id = %s AND id = %s AND state = 'queued'""", (failed, org_id, followup_id),
+        )
+
+
+def fail_followup(store, org_id, followup_id):
+    if store.is_memory:
+        return
+    with store.connection() as conn:
+        conn.execute(
+            "UPDATE investigation_followups SET state = 'failed' WHERE org_id = %s AND id = %s AND state = 'queued'",
+            (org_id, followup_id),
+        )
+
+
 def set_followup_answer(store, org_id: str, followup_id: str, answer: str) -> dict | None:
     if store.is_memory:
         with store.db.lock:
             for row in store.db.investigation_followups:
                 if row["id"] == followup_id and row["org_id"] == org_id:
-                    row["answer"] = answer
+                    row.update(answer=answer, state="answered")
                     return _norm_followup(row)
         return None
     with store.connection() as conn:
         row = conn.execute(
             """
             UPDATE investigation_followups
-            SET answer = %s
-            WHERE org_id = %s AND id = %s
+            SET answer = %s, state = 'answered'
+            WHERE org_id = %s AND id = %s AND state IS DISTINCT FROM 'failed'
             RETURNING id, org_id, investigation_id, question, asked_by, answer, created_at
             """,
             (answer, org_id, followup_id),

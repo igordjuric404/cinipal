@@ -4,7 +4,10 @@ Mounted under `/admin/analytics/*` (control plane path until M11 lands) and
 `/api/v1/analytics/*`. Admin-only (`analytics.read`).
 """
 
-from fastapi import APIRouter, Depends, Request
+from datetime import datetime
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, Query, Request
 
 from analytics.query import (
     DEFAULT_TOP_LIMIT,
@@ -18,6 +21,7 @@ from api.errors import ApiError, ErrorCode
 
 from ..authz import require
 from ..store import User
+from .sessions import decode_cursor, encode_cursor
 
 router = APIRouter()
 
@@ -37,6 +41,8 @@ def _sessions_handler(
     sort: str = "-started_at",
     value: str | None = None,
     period: str = "current",
+    cursor: str | None = None,
+    limit: int = Query(100, ge=1, le=200),
     user: User = Depends(require("analytics.read")),
 ) -> dict:
     start_utc, end_utc = _resolve_window(request, window)
@@ -50,8 +56,15 @@ def _sessions_handler(
             "window": {"start": format_utc(eff_start), "end": format_utc(eff_end)},
             "total": 0,
             "items": [],
+            "next_cursor": None,
         }
     try:
+        after = None
+        if cursor:
+            stamp, row_id = decode_cursor(cursor)
+            if stamp.tzinfo is None:
+                raise ValueError("Pagination cursor must include a time zone.")
+            after = (stamp, str(UUID(row_id)))
         items = list_metric_sessions(
             request.app.state.store,
             org_id,
@@ -61,11 +74,18 @@ def _sessions_handler(
             sort=sort,
             value=value,
             period=period,
+            after=after,
+            limit=limit + 1,
         )
     except ValueError as exc:
         raise ApiError(ErrorCode.invalid_argument, str(exc)) from exc
 
     eff_start, eff_end = previous_window(start_utc, end_utc) if period == "previous" else (start_utc, end_utc)
+    next_cursor = None
+    if len(items) > limit:
+        last = items[limit - 1]
+        next_cursor = encode_cursor(datetime.fromisoformat(last["started_at"]), last["id"])
+    items = items[:limit]
     return {
         "metric": metric or "sessions",
         "period": period,
@@ -73,6 +93,7 @@ def _sessions_handler(
         "window": {"start": format_utc(eff_start), "end": format_utc(eff_end)},
         "total": len(items),
         "items": items,
+        "next_cursor": next_cursor,
     }
 
 

@@ -9,7 +9,7 @@ import { type PageModule, pages } from "./pages";
 import { RequirePermission, RequireSession } from "./Shell";
 
 export function getAllPages(): PageModule[] {
-  return __MOCK_API__ ? pages : pages.filter(({ path }) => !["chat", "issues", "tasks"].includes(path));
+  return pages;
 }
 
 export function createQueryClient(): QueryClient {

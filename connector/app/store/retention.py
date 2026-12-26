@@ -8,6 +8,7 @@ from psycopg.types.json import Jsonb
 from common.crypto import CryptoConfigError
 
 from .. import messages
+from ..alert_privacy import redact_raw_payload
 from .db import now_utc
 from .events import PURPOSE_EVENT_DATA
 from .ledger import (
@@ -19,6 +20,7 @@ from .ledger import (
 DEFAULT_SESSION_STATE_RETENTION_DAYS = 7
 DEFAULT_LEARNED_KNOWLEDGE_RETENTION = "keep"
 PURPOSE_INVESTIGATION_EVENT_DATA = "investigation_events.data"
+RETENTION_BATCH = 100
 
 # Keys that hold telemetry or tool output wherever they appear.
 _RAW_KEYS = frozenset({"excerpt", "output", "stdout", "stderr", "tool_output"})
@@ -232,31 +234,110 @@ def purge_raw(store, org_id: str, investigation_ids: set[str], channel_ids: set[
                 if table == "events":
                     where = f"({where} OR ({owner} IS NULL AND incident_id = ANY(%s)))"
                     params.append(channels)
-                rows = conn.execute(f"SELECT * FROM {table} WHERE org_id = %s AND {where}", params).fetchall()
-                replay_ids = set()
-                if table == "evidence":
-                    replay_ids = {row["evidence_id"] for row in conn.execute(
-                        "DELETE FROM evidence_replay_payloads WHERE org_id = %s AND evidence_id IN ("
-                        "SELECT id FROM evidence WHERE org_id = %s AND investigation_id = ANY(%s::uuid[])) "
-                        "RETURNING evidence_id",
-                        (org_id, org_id, ids),
-                    )}
-                for row in rows:
-                    changes = _changes(store, org_id, table, row)
-                    if not changes:
-                        if row[key] in replay_ids:
+                for rows in _purge_pages(conn, table, key, where, params):
+                    replay_ids = set()
+                    if table == "evidence":
+                        replay_ids = {row["evidence_id"] for row in conn.execute(
+                            "DELETE FROM evidence_replay_payloads WHERE org_id = %s AND evidence_id = ANY(%s::uuid[]) "
+                            "RETURNING evidence_id", (org_id, [row[key] for row in rows]),
+                        )}
+                    for row in rows:
+                        changes = _changes(store, org_id, table, row)
+                        if changes:
+                            sets = ", ".join(f"{column} = %s" for column in changes)
+                            values = [Jsonb(v) if isinstance(v, (dict, list)) else v for v in changes.values()]
+                            conn.execute(
+                                f"UPDATE {table} SET {sets} WHERE org_id = %s AND {key} = %s",
+                                [*values, org_id, row[key]],
+                            )
+                        if changes or row[key] in replay_ids:
                             note(table, row)
-                        continue
-                    sets = ", ".join(f"{column} = %s" for column in changes)
-                    values = [Jsonb(v) if isinstance(v, (dict, list)) else v for v in changes.values()]
-                    conn.execute(
-                        f"UPDATE {table} SET {sets} WHERE org_id = %s AND {key} = %s",
-                        [*values, org_id, row[key]],
-                    )
-                    note(table, row)
             counts["investigation_events"] = conn.execute(
                 "DELETE FROM investigation_events "
                 "WHERE org_id = %s AND payload_kind = 'raw' AND investigation_id = ANY(%s::uuid[])",
                 (org_id, ids),
             ).rowcount
     return counts, workflow_ids
+
+
+def _purge_pages(conn, table, key, where, params):
+    after = None
+    while True:
+        cursor = f" AND {key} > %s" if after is not None else ""
+        inputs = [*params, after, RETENTION_BATCH] if after is not None else [*params, RETENTION_BATCH]
+        rows = conn.execute(
+            f"SELECT * FROM {table} WHERE org_id = %s AND {where}{cursor} ORDER BY {key} LIMIT %s", inputs,
+        ).fetchall()
+        if not rows:
+            return
+        yield rows
+        if len(rows) < RETENTION_BATCH:
+            return
+        after = rows[-1][key]
+
+
+def due_investigations(conn, org_id, cutoff):
+    return conn.execute(
+        """SELECT id, closed_at, COALESCE(slack_channel_id, id::text) AS channel FROM investigations
+           WHERE org_id = %s AND raw_purged_at IS NULL AND closed_at <= %s
+           ORDER BY closed_at, id LIMIT %s FOR UPDATE SKIP LOCKED""",
+        (org_id, cutoff, RETENTION_BATCH),
+    ).fetchall()
+
+
+def closed_channels(conn, org_id, channels, cutoff):
+    if not channels:
+        return []
+    return conn.execute(
+        """SELECT COALESCE(slack_channel_id, id::text) AS channel, MAX(closed_at) AS last_activity
+           FROM investigations WHERE org_id = %s AND COALESCE(slack_channel_id, id::text) = ANY(%s)
+           GROUP BY 1 HAVING COUNT(*) = COUNT(closed_at) AND MAX(closed_at) <= %s""",
+        (org_id, list(channels), cutoff),
+    ).fetchall()
+
+
+def expired_session_channels(conn, org_id, cutoff):
+    return conn.execute(
+        """WITH groups AS (
+               SELECT COALESCE(i.slack_channel_id, i.id::text) AS channel,
+                      MAX(GREATEST(i.closed_at, s.updated_at)) AS last_activity,
+                      COUNT(s.id) AS session_count
+               FROM investigations i LEFT JOIN sessions s ON s.org_id = i.org_id AND s.investigation_id = i.id
+               WHERE i.org_id = %s GROUP BY 1
+           ) SELECT g.channel, g.last_activity FROM groups g
+           LEFT JOIN retention_volume_watermarks w ON w.org_id = %s AND w.target = 'cinipal-agent-state-' || g.channel
+           LEFT JOIN retention_work work ON work.org_id = %s AND work.kind = 'volume'
+               AND work.target = 'cinipal-agent-state-' || g.channel
+           WHERE g.session_count > 0 AND g.last_activity < %s
+               AND (w.last_activity IS NULL OR w.last_activity < g.last_activity)
+               AND (work.last_activity IS NULL OR work.last_activity < g.last_activity)
+           ORDER BY g.last_activity, g.channel LIMIT %s""",
+        (org_id, org_id, org_id, cutoff, RETENTION_BATCH),
+    ).fetchall()
+
+
+def queue_cleanup(conn, org_id, kind, target, last_activity):
+    conn.execute(
+        """INSERT INTO retention_work (org_id, kind, target, last_activity) VALUES (%s, %s, %s, %s)
+           ON CONFLICT (org_id, kind, target) DO UPDATE SET last_activity = EXCLUDED.last_activity
+           WHERE retention_work.last_activity < EXCLUDED.last_activity""", (org_id, kind, target, last_activity),
+    )
+
+
+def redact_alert_batch(conn, org_id, raw_cutoff):
+    rows = conn.execute(
+        """SELECT id, labels, annotations, raw FROM alerts WHERE org_id = %s AND NOT privacy_applied
+           ORDER BY id LIMIT %s FOR UPDATE SKIP LOCKED""", (org_id, RETENTION_BATCH),
+    ).fetchall()
+    for row in rows:
+        conn.execute(
+            "UPDATE alerts SET labels = %s, annotations = %s, raw = %s, privacy_applied = true WHERE id = %s",
+            (*[Jsonb(redact_raw_payload(row[name])) for name in ("labels", "annotations", "raw")], row["id"]),
+        )
+    expired = conn.execute(
+        """UPDATE alerts SET raw = '{}', annotations = '{}', raw_expired = true WHERE id IN (
+               SELECT id FROM alerts WHERE org_id = %s AND NOT raw_expired AND created_at <= %s
+               ORDER BY created_at, id LIMIT %s FOR UPDATE SKIP LOCKED
+           )""", (org_id, raw_cutoff, RETENTION_BATCH),
+    ).rowcount
+    return len(rows), expired

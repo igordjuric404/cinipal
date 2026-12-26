@@ -4,7 +4,6 @@ services:
       context: ..
       dockerfile: connector/Dockerfile
     image: cinipal-connector:latest
-    # Exception documented in docs/deploy.md: runs with Docker socket access to spawn per-turn agent containers.
     cap_drop:
       - ALL
     security_opt:
@@ -67,8 +66,10 @@ services:
       SETUP_CHECKLIST_DEFAULT_STATE: ${SETUP_CHECKLIST_DEFAULT_STATE:-closed}
       SETUP_REQUIRED_INTEGRATIONS: ${SETUP_REQUIRED_INTEGRATIONS:-slack,orders-sync}
       # M01-01: Postgres state store.
-      DATABASE_URL: ${DATABASE_URL:-postgresql://${POSTGRES_USER:-cinipal}:${POSTGRES_PASSWORD:-cinipal}@postgres:5432/${POSTGRES_DB:-cinipal}}
+      DATABASE_URL: ${CINIPAL_RUNTIME_DATABASE_URL:-${DATABASE_URL:-postgresql://${POSTGRES_USER:-cinipal}:${POSTGRES_PASSWORD:-cinipal}@postgres:5432/${POSTGRES_DB:-cinipal}}}
       CINIPAL_AUTO_MIGRATE: ${CINIPAL_AUTO_MIGRATE:-1}
+      CINIPAL_RUNTIME_DATABASE_URL: ${CINIPAL_RUNTIME_DATABASE_URL:-}
+      CINIPAL_DBOS_DATABASE_URL: ${CINIPAL_DBOS_DATABASE_URL:-}
       # M01-04: DBOS gives a restarted connector the unfinished work of the worker with the same id.
       # The host name would change when the container is made again. Only one connector may run.
       CINIPAL_WORKER_ID: ${CINIPAL_WORKER_ID:-connector}
@@ -76,13 +77,15 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      agent-runner:
+        condition: service_healthy
     ports:
       - "127.0.0.1:8070:8070"
     networks:
       - default
       - agents
     volumes:
-      - ${CINIPAL_DOCKER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock
+      - agent-runner-socket:/run/cinipal-runner:ro
       - connector-data:/data
       - ${CINIPAL_KEK_FILE:-/dev/null}:/run/secrets/cinipal_kek:ro
       # Feature B: the knowledge base. Read-write here; agent containers mount it read-only.
@@ -98,7 +101,26 @@ services:
       retries: 12
       start_period: 15s
 
+  agent-runner:
+    image: cinipal-connector:latest
+    command: ["python", "-m", "app.agent_runner", "--serve"]
+    network_mode: none
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    tmpfs: [/tmp]
+    volumes:
+      - ${CINIPAL_DOCKER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock
+      - agent-runner-socket:/run/cinipal-runner
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; s=socket.socket(socket.AF_UNIX); s.connect('/run/cinipal-runner/agent.sock')"]
+      interval: 3s
+      timeout: 2s
+      retries: 10
+    restart: unless-stopped
+
 volumes:
+  agent-runner-socket:
   connector-data:
   cinipal-kb:
     name: cinipal-kb

@@ -1,0 +1,41 @@
+{
+  "title": "Cinipal verify result",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "recovered",
+    "metric",
+    "summary"
+  ],
+  "properties": {
+    "recovered": {
+      "type": "boolean"
+    },
+    "metric": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "query",
+        "before",
+        "after"
+      ],
+      "properties": {
+        "query": {
+          "type": "string",
+          "description": "The PromQL query."
+        },
+        "before": {
+          "type": "number",
+          "description": "Value just before the fix ran."
+        },
+        "after": {
+          "type": "number",
+          "description": "Value now."
+        }
+      }
+    },
+    "summary": {
+      "type": "string"
+    }
+  }
+}

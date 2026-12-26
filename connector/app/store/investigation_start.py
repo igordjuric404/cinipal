@@ -34,6 +34,17 @@ def pending(store, org_id):
     return [str(row["investigation_id"]) for row in rows]
 
 
+def is_pending(store, org_id, investigation_id):
+    if store.is_memory:
+        return False
+    with store.connection() as conn:
+        return conn.execute(
+            """SELECT 1 FROM investigation_start_requests
+               WHERE org_id = %s AND investigation_id = %s AND dispatched_at IS NULL""",
+            (org_id, investigation_id),
+        ).fetchone() is not None
+
+
 def prepare(store, org_id, investigation):
     inv_id = investigation["id"]
     with store.transaction() as conn:
@@ -44,7 +55,11 @@ def prepare(store, org_id, investigation):
         ).fetchone()
         if row is None:
             return None
-        if investigation["status"] != "open":
+        state = conn.execute(
+            "SELECT status, stop_requested FROM investigations WHERE org_id = %s AND id = %s FOR UPDATE",
+            (org_id, inv_id),
+        ).fetchone()
+        if state is None or state["stop_requested"] or state["status"] != "open":
             mark_dispatched(store, org_id, inv_id)
             return None
         if row["session_id"] is None:

@@ -1,8 +1,10 @@
+import { lazy } from "react";
 import { Link } from "react-router";
 import type { PageModule } from "../../app/pages";
 import { PageHeader } from "../../ui/PageHeader";
-import { UsageSection } from "../settings/UsageSection";
 import "../settings/settings.css";
+
+const UsageSection = lazy(() => import("../settings/UsageSection").then((module) => ({ default: module.UsageSection })));
 
 function UsagePage() {
   return (

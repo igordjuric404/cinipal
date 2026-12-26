@@ -91,6 +91,7 @@ class WebInvestigationActor(BaseModel):
 
 
 class WebInvestigationFollowUp(WebInvestigationActor):
+    request_key: uuid.UUID | None = None
     question: str
 
 
@@ -207,7 +208,7 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
     # DBOS starts the interrupted workflows as soon as it launches, so everything they use is ready.
     if not store.is_memory and os.environ.get("CINIPAL_DISABLE_DBOS", "") != "1":
         approval_schedule.configure(flow)
-        workflow.init_dbos(store.database_url)
+        workflow.init_dbos(os.environ.get("CINIPAL_DBOS_DATABASE_URL") or store.database_url)
         retention_schedule.start(store, flow.org_id)
         approval_schedule.start()
         paging_schedule.start(store, flow.org_id, flow.post, token_loader=_paging_token_loader(write_secrets, org_id))
@@ -587,6 +588,18 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
 
         actor = web_investigation_actor(payload.actor_id)
         try:
+            if payload.request_key is not None:
+                from .follow_up_stop import queue_followup
+
+                if not flow.workflow.use_dbos:
+                    raise HTTPException(status_code=503, detail="The durable queue is unavailable.")
+                row = queue_followup(
+                    flow, investigation_id, question=payload.question, asked_by=str(payload.actor_id),
+                    actor_role=actor.role, request_key=payload.request_key,
+                )
+                from fastapi.encoders import jsonable_encoder
+
+                return JSONResponse(jsonable_encoder(row), status_code=202)
             return flow.follow_up(
                 investigation_id, question=payload.question, asked_by=str(payload.actor_id), actor_role=actor.role
             )
@@ -701,12 +714,16 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
 
 
 def main() -> None:
+    if os.environ.get("CINIPAL_RUNTIME_DATABASE_URL"):
+        from .backends import validate_production_backends
+
+        validate_production_backends()
     auth = domain_guard(os.environ.get("SLACK_BOT_TOKEN", ""))
     print(f"connector: Slack guard passed for {auth.get('url')} as {auth.get('user_id')}", flush=True)
     database_url = database_url_from_env()
     applied = migrate.check_startup_schema(database_url)
     print(f"connector: applied {len(applied)} migrations: {applied}", flush=True)
-    store = PostgresStore(database_url)
+    store = PostgresStore(database_url, pool_size=12)
     try:
         # Feature B: copy missing kb/ seed files into the cinipal-kb volume and import the volume once.
         print(kb.seed(store=store, org_id=DEFAULT_ORG_ID), flush=True)
@@ -729,6 +746,7 @@ def main() -> None:
         uvicorn.run(api, host="0.0.0.0", port=port)
     finally:
         stop.set()
+        store.close()
 
 
 if __name__ == "__main__":

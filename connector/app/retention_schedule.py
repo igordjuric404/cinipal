@@ -23,7 +23,7 @@ def _forget_workflow(workflow_id: str) -> None:
 def retention_workflow(scheduled_at: datetime, context: Any) -> None:
     store, org_id = _TARGET
     counts = retention.run_retention(
-        store, org_id, remove_volume=agent.remove_state_volume, forget_workflow=_forget_workflow
+        store, org_id, remove_volume=agent.remove_expired_volume, forget_workflow=_forget_workflow
     )
     purged = audit_retention.run_retention_job(store)
     print(f"retention run: {counts} audit_purged={purged.deleted_rows}", flush=True)

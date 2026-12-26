@@ -76,12 +76,26 @@ finish() {
     fail "claude gave no structured_output"
   fi
 
-  out="$(printf '%s' "$res" | jq -c --arg turn "$turn" --arg sid "$sid" --arg init_model "$init_model" --arg backend "$backend" \
+  local schema_version=2
+  if [ "${AGENT_MODE:-real}" = "replay" ] && [ -r "$APP/schema-$turn-replay-v1.json" ]; then
+    schema_version=1
+    if [ "$turn" = investigate ]; then
+      res="$(jq -c '.structured_output.fix.params //= {}' <<< "$res")"
+    fi
+    jq -c '.structured_output' <<< "$res" | python3 -c '
+import json, sys, jsonschema
+with open(sys.argv[1], encoding="utf-8") as schema:
+    jsonschema.validate(json.load(sys.stdin), json.load(schema))
+' "$APP/schema-$turn-replay-v1.json" || fail "recording does not match replay schema v1"
+  fi
+
+  out="$(printf '%s' "$res" | jq -c --arg turn "$turn" --arg sid "$sid" --arg init_model "$init_model" --arg backend "$backend" --argjson schema_version "$schema_version" \
     '{
       type: "cinipal_result",
       ok: true,
       turn: $turn,
       backend: $backend,
+      schema_version: $schema_version,
       session_id: $sid,
       auth: "subscription",
       usage: {
@@ -112,6 +126,7 @@ finish_codex() {
       ok: true,
       turn: $turn,
       backend: "codex",
+      schema_version: 2,
       session_id: $sid,
       auth: "subscription",
       usage: {

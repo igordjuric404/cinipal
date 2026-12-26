@@ -25,12 +25,14 @@ RUN npm ci --ignore-scripts --no-audit --no-fund
 FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
 WORKDIR /srv
 COPY control/requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+COPY requirements-runtime.lock /req/runtime.lock
+RUN pip install --no-cache-dir -c /req/runtime.lock -r requirements.txt
 # Shared connector modules keep their import name, app.*.
 COPY connector/app/__init__.py ./app/__init__.py
 COPY connector/app/actions.py ./app/actions.py
 COPY connector/app/messages.py ./app/messages.py
 COPY connector/app/audit_redact.py ./app/audit_redact.py
+COPY connector/app/alert_privacy.py ./app/alert_privacy.py
 COPY connector/app/audit.py ./app/audit.py
 COPY connector/app/budget.py ./app/budget.py
 COPY connector/app/spend.py ./app/spend.py

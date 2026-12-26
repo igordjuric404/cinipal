@@ -70,7 +70,10 @@ def parse_window(
         parts = raw.split("/", 1)
         if len(parts) != 2 or not parts[0].strip() or not parts[1].strip():
             raise ValueError(f"invalid window range: {window!r}")
-        return validate_window(parts[0].strip(), parts[1].strip())
+        start, end = validate_window(parts[0].strip(), parts[1].strip())
+        if end - start > timedelta(days=365):
+            raise ValueError("window cannot exceed 365 days")
+        return start, end
     match = _DAYS_WINDOW_RE.fullmatch(raw)
     if not match:
         raise ValueError(f"invalid window: {window!r}")
@@ -522,6 +525,12 @@ def get_analytics_summary(
     """Return every analytics metric for ``[start, end)`` and its previous equal-length window."""
     start_utc, end_utc = validate_window(start, end)
     prev_start, prev_end = previous_window(start_utc, end_utc)
+    pg = _unwrap_pg_store(store)
+    if pg is not None:
+        with pg.transaction():
+            metrics = _summary_metrics(store, org_id, start_utc, end_utc, prev_start, prev_end, top_limit)
+    else:
+        metrics = _summary_metrics(store, org_id, start_utc, end_utc, prev_start, prev_end, top_limit)
     return {
         "org_id": org_id,
         "window": {
@@ -530,40 +539,57 @@ def get_analytics_summary(
             "previous_start": format_utc(prev_start),
             "previous_end": format_utc(prev_end),
         },
-        "metrics": {
-            "sessions": {
-                "current": count_sessions(store, org_id, start_utc, end_utc),
-                "previous": count_sessions(store, org_id, prev_start, prev_end),
-            },
-            "active_users": {
-                "current": count_active_users(store, org_id, start_utc, end_utc),
-                "previous": count_active_users(store, org_id, prev_start, prev_end),
-            },
-            "sessions_per_user": {
-                "current": sessions_per_user(store, org_id, start_utc, end_utc),
-                "previous": sessions_per_user(store, org_id, prev_start, prev_end),
-            },
-            "new_users": {
-                "current": count_new_users(store, org_id, start_utc, end_utc),
-                "previous": count_new_users(store, org_id, prev_start, prev_end),
-            },
-            "by_origin": {
-                "current": count_sessions_by_origin(store, org_id, start_utc, end_utc),
-                "previous": count_sessions_by_origin(store, org_id, prev_start, prev_end),
-            },
-            "top_users": {
-                "current": top_users(store, org_id, start_utc, end_utc, limit=top_limit),
-                "previous": top_users(store, org_id, prev_start, prev_end, limit=top_limit),
-            },
-            "top_channels": {
-                "current": top_channels(store, org_id, start_utc, end_utc, limit=top_limit),
-                "previous": top_channels(store, org_id, prev_start, prev_end, limit=top_limit),
-            },
-            "top_investigators": {
-                "current": top_investigators(store, org_id, start_utc, end_utc, limit=top_limit),
-                "previous": top_investigators(store, org_id, prev_start, prev_end, limit=top_limit),
-            },
+        "metrics": metrics,
+    }
+
+
+def _summary_metrics(store, org_id, start_utc, end_utc, prev_start, prev_end, top_limit):
+    periods = {"current": (start_utc, end_utc), "previous": (prev_start, prev_end)}
+    pg = _unwrap_pg_store(store)
+    if pg is not None:
+        with pg.connection() as conn:
+            rows = conn.execute(
+                """SELECT CASE WHEN started_at >= %s THEN 'current' ELSE 'previous' END AS period,
+                          COUNT(*) AS sessions, COUNT(NULLIF(starter_id, '')) AS user_sessions,
+                          COUNT(DISTINCT NULLIF(starter_id, '')) AS active_users,
+                          COUNT(*) FILTER (WHERE origin = 'web') AS web,
+                          COUNT(*) FILTER (WHERE origin = 'api') AS api,
+                          COUNT(*) FILTER (WHERE origin = 'mcp') AS mcp
+                   FROM investigations WHERE org_id = %s AND started_at >= %s AND started_at < %s
+                   GROUP BY 1""", (start_utc, org_id, prev_start, end_utc),
+            ).fetchall()
+        by_period = {row["period"]: row for row in rows}
+        basic = {key: {} for key in ("sessions", "active_users", "sessions_per_user", "by_origin")}
+        for period in periods:
+            row = by_period.get(period, {})
+            users, sessions = row.get("active_users", 0), row.get("sessions", 0)
+            origins = {origin: row.get(origin, 0) for origin in ("web", "api", "mcp")}
+            basic["sessions"][period] = sessions
+            basic["active_users"][period] = users
+            basic["sessions_per_user"][period] = round(row["user_sessions"] / users, 4) if users else 0.0
+            basic["by_origin"][period] = {"slack": sessions - sum(origins.values()), **origins}
+    else:
+        basic = {
+            key: {period: query(store, org_id, *window) for period, window in periods.items()}
+            for key, query in (("sessions", count_sessions), ("active_users", count_active_users),
+                               ("sessions_per_user", sessions_per_user), ("by_origin", count_sessions_by_origin))
+        }
+    ranked = {
+        "current": top_users(store, org_id, start_utc, end_utc, limit=top_limit),
+        "previous": top_users(store, org_id, prev_start, prev_end, limit=top_limit),
+    }
+    return {
+        **basic,
+        "new_users": {
+            "current": count_new_users(store, org_id, start_utc, end_utc),
+            "previous": count_new_users(store, org_id, prev_start, prev_end),
         },
+        "top_users": ranked,
+        "top_channels": {
+            "current": top_channels(store, org_id, start_utc, end_utc, limit=top_limit),
+            "previous": top_channels(store, org_id, prev_start, prev_end, limit=top_limit),
+        },
+        "top_investigators": ranked,
     }
 
 
@@ -577,6 +603,8 @@ def list_metric_sessions(
     sort: str = "-started_at",
     value: str | None = None,
     period: str = "current",
+    limit: int | None = None,
+    after: tuple[datetime, str] | None = None,
 ) -> list[dict[str, Any]]:
     """Return the exact sessions behind an analytics metric, sorted by UTC timestamp."""
     if sort not in VALID_SORTS:
@@ -618,6 +646,10 @@ def list_metric_sessions(
             params.append(target)
 
         order_sql = "i.started_at DESC, i.id DESC" if descending else "i.started_at ASC, i.id ASC"
+        if after is not None:
+            operator = "<" if descending else ">"
+            clauses.append(f"(i.started_at, i.id) {operator} (%s, %s::uuid)")
+            params.extend(after)
         sql = (
             "SELECT "
             "  i.id, i.org_id, i.name, i.slack_channel_id, i.alert_record_id, "
@@ -629,6 +661,9 @@ def list_metric_sessions(
             f"WHERE {' AND '.join(clauses)} "
             f"ORDER BY {order_sql}"
         )
+        if limit is not None:
+            sql += " LIMIT %s"
+            params.append(limit)
         with pg.connection() as conn:
             rows = conn.execute(sql, tuple(params)).fetchall()
         return [_format_session_item(_normalize_row(r)) for r in rows]
@@ -652,5 +687,8 @@ def list_metric_sessions(
     else:
         raise ValueError(f"unhandled metric kind: {kind!r}")
 
+    if after is not None:
+        filtered = [r for r in filtered if ((r["started_at"], r["id"]) < after if descending
+                    else (r["started_at"], r["id"]) > after)]
     filtered.sort(key=lambda r: (r["started_at"], r["id"]), reverse=descending)
-    return [_format_session_item(r) for r in filtered]
+    return [_format_session_item(r) for r in filtered[:limit]]

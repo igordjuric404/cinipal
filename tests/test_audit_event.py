@@ -114,6 +114,21 @@ def test_payload_keeps_references_and_drops_content():
     assert "SECRET" not in repr(event)
 
 
+def test_investigation_audit_filters_include_alert_and_spend_activity():
+    store = MemoryStore()
+    inv = investigations.create_investigation(store, DEFAULT_ORG_ID)
+    log = EventLog(store=store)
+    log.add("C1", "alert_correction", {"user_id": "U123", "context": "private"}, investigation_id=inv["id"])
+    log.add("C1", "alert_verdict", {"verdict": "address_now"}, investigation_id=inv["id"])
+    log.add("C1", "spend_review_requested", {}, investigation_id=inv["id"])
+    rows = {row["activity_type"]: row for row in store_audit.list_audit_events(store, DEFAULT_ORG_ID, category="investigation")}
+    assert rows["alert_correction"]["actor_id"] == "U123"
+    assert "context" not in rows["alert_correction"]["payload"]
+    assert rows["alert_verdict"]["payload"]["verdict"] == "address_now"
+    assert rows["spend_review_requested"]["actor_type"] == "system"
+    assert all(row["investigation_id"] == inv["id"] for row in rows.values())
+
+
 def test_event_log_keeps_its_shape_and_old_type_names(world):
     store, org_id = world
     log = EventLog(store=store, org_id=org_id)

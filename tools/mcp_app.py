@@ -206,11 +206,11 @@ def _secret_store(store: PostgresStore) -> SecretStore | None:
 
 def create_default_app() -> Starlette:
     """Entrypoint factory for the cinipal-tools container."""
-    dsn = (os.environ.get("DATABASE_URL") or "").strip()
+    dsn = (os.environ.get("CINIPAL_RUNTIME_DATABASE_URL") or os.environ.get("DATABASE_URL") or "").strip()
     default_org = (os.environ.get("CINIPAL_DEFAULT_ORG_ID") or DEFAULT_ORG_ID).strip()
     if dsn:
         check_startup_schema(dsn)
-        store = PostgresStore(dsn)
+        store = PostgresStore(dsn, pool_size=8)
         connections = PostgresConnectionStore(dsn)
         for connection_id, name, base_url in (
             (BUILTIN_LOKI_CONNECTION_ID, "loki", _default_loki_url()),

@@ -39,7 +39,7 @@ def main() -> None:
         logging.getLogger("cinipal.control").warning("sign-in is off: %s", settings.sign_in_problem)
     database_url = database_url_from_env()
     migrate.check_startup_schema(database_url)
-    pg_store = PostgresStore(database_url)
+    pg_store = PostgresStore(database_url, pool_size=8)
     try:
         crypto = EnvelopeCrypto(kek_provider_from_env(), pg_store)
         secret_store = SecretStore(crypto, pg_store)
@@ -71,7 +71,10 @@ def main() -> None:
                      connection_test_query=tool_server.test_query,
                      alert_store=PostgresAlertStore(pg_store))
     # The access log would hold the OIDC code and state from the callback URL.
-    uvicorn.run(app, host="0.0.0.0", port=3100, access_log=False)
+    try:
+        uvicorn.run(app, host="0.0.0.0", port=3100, access_log=False)
+    finally:
+        pg_store.close()
 
 
 if __name__ == "__main__":

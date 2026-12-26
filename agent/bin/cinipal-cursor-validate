@@ -216,6 +216,7 @@ def main(argv: list[str] | None = None) -> int:
                 "backend": "cursor",
                 "session_id": sid,
                 "auth": "subscription",
+                "schema_version": 2,
                 "usage": parsed["usage"],
                 "duration_ms": parsed["duration_ms"],
                 "num_turns": parsed["num_turns"],

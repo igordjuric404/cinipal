@@ -1,15 +1,15 @@
-import type { ReactNode } from "react";
+import { lazy, type ReactNode } from "react";
 import { NavLink, Outlet, useLocation } from "react-router";
 import type { PageModule } from "../../app/pages";
 import { useSession } from "../../auth/session";
 import { PageHeader } from "../../ui/PageHeader";
 import { EmptyState } from "../../ui/states";
-import { AccountSection } from "./AccountSection";
-import { KeysSection } from "./KeysSection";
-import { PersonalizationSection } from "./PersonalizationSection";
+const AccountSection = lazy(() => import("./AccountSection").then((module) => ({ default: module.AccountSection })));
+const KeysSection = lazy(() => import("./KeysSection").then((module) => ({ default: module.KeysSection })));
+const PersonalizationSection = lazy(() => import("./PersonalizationSection").then((module) => ({ default: module.PersonalizationSection })));
 import { ActionsSettingsSection, ChannelManagementSection, ConnectorsSection } from "./PlaceholderSections";
 import { canAccessSection, SETTINGS_SECTIONS, type SettingsSectionId, visibleSections } from "./sections";
-import { UsageSection } from "./UsageSection";
+const UsageSection = lazy(() => import("./UsageSection").then((module) => ({ default: module.UsageSection })));
 import "./settings.css";
 
 function RequireSection({ id, children }: { id: SettingsSectionId; children: ReactNode }) {

@@ -66,7 +66,8 @@ def remove_volume_agents(volume: str) -> None:
     """Remove agent containers that still use `volume`. A connector that died leaves its last one running."""
     try:
         found = subprocess.run(
-            ["docker", "ps", "-aq", "--filter", f"volume={volume}", "--filter", "name=^cinipal-agent-"],
+            ["docker", "ps", "-a", "--format", "{{.Names}}",
+             "--filter", f"volume={volume}", "--filter", "name=^cinipal-agent-"],
             capture_output=True, text=True,
         )
         ids = (found.stdout or "").split()
@@ -88,6 +89,17 @@ def remove_state_volume(volume: str) -> bool:
     if removed.returncode:
         print(f"could not remove volume {volume}: {removed.stderr.strip()}", flush=True)
     return removed.returncode == 0
+
+
+def remove_expired_volume(volume: str) -> bool | None:
+    """Remove an unused volume. None means absent and False means retry later."""
+    try:
+        result = subprocess.run(["docker", "volume", "rm", volume], capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    if result.returncode == 0:
+        return True
+    return None if "no such volume" in result.stderr.lower() else False
 
 
 def docker_command(

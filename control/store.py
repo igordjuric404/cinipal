@@ -197,6 +197,8 @@ class AuthStore(Protocol):
 
     def upsert_oidc_user(self, org_id: str, issuer: str, subject: str, email: str) -> User: ...
 
+    def get_oidc_user(self, org_id: str, issuer: str, subject: str) -> User | None: ...
+
     def get_user(self, org_id: str, user_id: str) -> User | None: ...
 
     def get_user_by_email(self, org_id: str, email: str) -> User | None: ...
@@ -440,6 +442,11 @@ class MemoryAuthStore:
             user = User(str(uuid.uuid4()), org_id, email, issuer, subject)
             self.users[user.id] = user
             return user
+
+    def get_oidc_user(self, org_id, issuer, subject):
+        with self.lock:
+            return next((user for user in self.users.values()
+                         if (user.org_id, user.oidc_issuer, user.oidc_subject) == (org_id, issuer, subject)), None)
 
     def get_user(self, org_id: str, user_id: str) -> User | None:
         with self.lock:
@@ -1023,6 +1030,14 @@ class PostgresAuthStore:
                 (org_id, email, issuer, subject),
             ).fetchone()
         return _user(row)
+
+    def get_oidc_user(self, org_id, issuer, subject):
+        with self.db.connection() as conn:
+            row = conn.execute(
+                f"SELECT {USER_COLUMNS} FROM users WHERE org_id = %s AND oidc_issuer = %s AND oidc_subject = %s",
+                (org_id, issuer, subject),
+            ).fetchone()
+        return _user(row) if row else None
 
     def get_user(self, org_id: str, user_id: str) -> User | None:
         with self.db.connection() as conn:

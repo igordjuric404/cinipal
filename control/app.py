@@ -11,6 +11,7 @@ from fastapi import APIRouter, FastAPI, Request
 from fastapi.responses import FileResponse
 from fastapi.routing import APIRoute
 from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
 from starlette.routing import Match
 
 from api.errors import ApiError, ErrorCode, error_response, register_error_handlers
@@ -154,7 +155,7 @@ def create_app(settings: Settings, store: AuthStore, org_id: str, *, oidc: OidcC
         ):
             response = await call_next(request)
         else:
-            rejected = enforce_request_auth(request, settings, store, org_id, sessions)
+            rejected = await run_in_threadpool(enforce_request_auth, request, settings, store, org_id, sessions)
             if rejected is None:
                 principal = getattr(request.state, "principal", None)
                 if principal is not None and principal.token_id and is_public_api_path(request.url.path):

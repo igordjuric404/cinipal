@@ -45,6 +45,20 @@ def normalize_backend(raw: str | None = None) -> str:
     return val
 
 
+def validate_production_backends() -> None:
+    if os.environ.get("AGENT_MODE", "real") == "replay":
+        return
+    primary = normalize_backend()
+    if BACKENDS[primary]["verify_only"]:
+        raise ValueError("Set AGENT_BACKEND to a provider that can run investigations.")
+    verifier = normalize_backend(os.environ.get("CINIPAL_VERIFY_BACKEND") or primary)
+    credentials = {"cursor": "CURSOR_API_KEY", "claude": "CLAUDE_CODE_OAUTH_TOKEN", "codex": "CODEX_API_KEY"}
+    for backend in {primary, verifier}:
+        credential = credentials[backend]
+        if not os.environ.get(credential, "").strip():
+            raise ValueError(f"Set {credential} for the selected {backend} backend.")
+
+
 def resolve_model(backend: str, requested_model: str | None = None) -> tuple[str, bool]:
     """Return (effective_model, ignored_override) for the given backend.
 
