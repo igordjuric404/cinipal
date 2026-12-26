@@ -1744,11 +1744,11 @@ class Flow:
                 self.events.add(cid, "fix_proposed", {
                     **self._action_audit_context(cid, inv_id),
                     **({"permission": frozen_perm.value, "identity": req_check.identity} if frozen_perm else {}),
-                    "proposal_id": proposal_id, "action": fix.get("action"),
+                    "proposal_id": proposal_id, "action_id": proposal_id, "action": fix.get("action"),
                     "target": plan["service"] or fix.get("target"), "params": plan["params"],
                     "allowed": plan["runnable"], "message_ts": ts,
                 }, investigation_id=inv_id, action_request=row, action_outcome="requested",
-                    action_reasoning=reasoning)
+                    action_reasoning=reasoning, time=self._action_clock())
             late = None
             if plan["runnable"] and ts:
                 with self.lock:
@@ -2273,6 +2273,14 @@ class Flow:
 
         history_result = {}
 
+        def record_start() -> None:
+            self.events.add(
+                cid, "action_started", {
+                    **exec_ctx, "proposal_id": proposal_id, "action_id": proposal_id,
+                    "tool": plan["action"], "target": plan["service"],
+                }, investigation_id=inv_id, time=self._action_clock(),
+            )
+
         def send() -> dict:
             try:
                 response = executor.execute(
@@ -2290,6 +2298,7 @@ class Flow:
                     incident_id=cid,
                     investigation_id=inv_id,
                     result_limit=MAX_RESULT_BYTES,
+                    before_send=record_start,
                 )
             except Exception as exc:
                 history_result.update(http_status=None, error=M.redact(exc)[:500])
@@ -2369,7 +2378,11 @@ class Flow:
         row = store_proposals.get_proposal(self.store, self.org_id, proposal_id)
         if row is None or row["state"] != ActionState.RUNNING:
             return
-        result = {"http_status": info["http_status"], "response_hash": info["response_hash"], "outcome": outcome}
+        status = info["http_status"]
+        call_outcome = outcome if audit.failed_action_call(status) else "applied"
+        result = {"http_status": status, "response_hash": info["response_hash"], "outcome": call_outcome}
+        if call_outcome != outcome:
+            result["workflow_outcome"] = outcome
         state = ActionState.EXECUTED if outcome in ("applied", "no_op") else ActionState.FAILED
         updated = self._action_transition(row, state, None, outcome, data={
             **info["audit_context"], **result, "action": plan["action"], "target": plan["target"],

@@ -118,9 +118,11 @@ def test_uncertain_write_is_audited_and_buttons_replaced(parked, error, body, wa
     assert parked.flow.outbound.request.call_count == 1
     assert proposals.get_proposal(parked.store, ORG, PROPOSAL)["outcome"] == want
     event, = [event["data"] for event in parked.log.get(CID) if event["type"] == "fix_executed"]
-    assert event["outcome"] == want
+    assert event["outcome"] == (want if error else "applied")
+    assert (event.get("workflow_outcome") or event["outcome"]) == want
     assert event["http_status"] == (None if error else 200)
     assert event["response_hash"] == (None if error else hashlib.sha256(body).hexdigest())
+    assert action_history.get_action_history_entry(parked.store, ORG, PROPOSAL)["outcome"] == want
     updated = parked.slack.chat_update.call_args.kwargs["blocks"]
     assert "Check the target, then file a new request" in parked.texts()
     assert not any(block["type"] == "actions" for block in updated)

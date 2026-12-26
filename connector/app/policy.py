@@ -1216,6 +1216,10 @@ class InMemoryPolicyStore(PolicyStoreBase):
                 "set_at": timestamp,
                 "reason": str(reason or ""),
             }
+            if self._store is not None:
+                from .store.audit import insert_in_memory
+
+                insert_in_memory(self._store.db, _policy_change(row, existing))
             self._rows[key] = row
             return self._record(row)
 
@@ -1340,6 +1344,16 @@ class InMemoryPolicyStore(PolicyStoreBase):
         return dict(row) if row is not None else None
 
 
+def _policy_change(row: dict, existing: dict | None) -> list[dict]:
+    from .audit import tool_permission_change
+
+    return tool_permission_change(
+        str(row["org_id"]), row["tool_id"], "organization" if row["scope"] == "org" else "task",
+        row["scope_id"], existing["permission"] if existing else None, row["permission"],
+        actor_id=row["set_by"], time=row["set_at"], surface="web",
+    )
+
+
 class PostgresPolicyStore(PolicyStoreBase):
     """Postgres-backed `tool_policy` store using the M01 PostgresStore."""
 
@@ -1384,6 +1398,19 @@ class PostgresPolicyStore(PolicyStoreBase):
         cleaned_worker = str(worker_id).strip() if worker_id else None
 
         with self.store.connection() as conn:
+            from .store.audit import insert_in_transaction
+
+            key = (cleaned_org, cleaned_tool, parsed_scope.value, parsed_scope_id)
+            conn.execute(
+                "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                (f"tool_policy:{key!r}",),
+            )
+            existing = conn.execute(
+                """SELECT permission FROM tool_policy
+                   WHERE org_id = %s AND tool_id = %s AND scope = %s AND scope_id IS NOT DISTINCT FROM %s
+                   FOR UPDATE""",
+                key,
+            ).fetchone()
             row = conn.execute(
                 """
                 INSERT INTO tool_policy (
@@ -1412,6 +1439,7 @@ class PostgresPolicyStore(PolicyStoreBase):
                     str(reason or ""),
                 ),
             ).fetchone()
+            insert_in_transaction(conn, _policy_change(row, existing))
         return self._record(row)
 
     def ensure_default_policy(

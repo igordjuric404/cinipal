@@ -122,6 +122,7 @@ class ActionExecutor:
         incident_id: str = "",
         investigation_id: str | None = None,
         result_limit: int | None = None,
+        before_send: Callable[[], None] | None = None,
     ) -> Any:
         """Send the action once. Raises ActionNotSentError when it was refused; a transport error passes."""
         if not action_id or not self._is_approved(action_id):
@@ -135,10 +136,13 @@ class ActionExecutor:
             injection = resolve_write_headers(self._secret_store, self.org_id, connection_id, templates)
         except (InjectionError, SecretStoreError) as exc:
             raise ActionNotSentError(str(exc)) from None
+        body = json.dumps(dict(params)).encode()
+        if before_send is not None:
+            before_send()
         return self._send(
             "POST",
             f"{base_url.rstrip('/')}/admin/fix/{tool.metadata['path']}",
-            body=json.dumps(dict(params)).encode(),
+            body=body,
             headers={
                 "Content-Type": "application/json",
                 "X-Approved-By": approved_by,

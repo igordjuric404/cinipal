@@ -82,10 +82,16 @@ PERMISSION_CHANGE_ALLOWLIST = frozenset({"field", "from", "to"})
 ACTIVITY_ALLOWLIST: dict[str, frozenset[str]] = {
     # Action events
     "action_proposed": frozenset({"type", "message_ts", "allowed", "action", "target", "param_names", "policy_reason"}),
+    "action_requested": frozenset({"type", "message_ts", "allowed", "action", "target", "param_names", "policy_reason"}),
     "action_approved": frozenset({"type", "click_source", "policy_reason", "approver", "proposing_agent"}),
     "action_rejected": frozenset({"type", "policy_reason"}),
     "action_dismissed": frozenset({"type"}),
     "action_expired": frozenset({"type"}),
+    "action_started": frozenset({"type", "identity"}),
+    "action_result": frozenset({
+        "type", "action", "target", "http_status", "param_names", "policy_reason", "identity", "outcome",
+        "response_hash", "approver", "proposing_agent", "workflow_outcome",
+    }),
     "action_executed": frozenset({
         "type", "action", "target", "http_status", "param_names", "policy_reason", "identity", "outcome",
         "response_hash", "approver", "proposing_agent",
@@ -108,7 +114,7 @@ ACTIVITY_ALLOWLIST: dict[str, frozenset[str]] = {
         "investigation_events", "volumes",
     }),
     # Tool permission policy changes (M12-01, REQ-ADM-018)
-    "tool_permissions_updated": frozenset({"type", "changes", "tool", "integration_key"}),
+    "tool_permissions_updated": frozenset({"type", "changes", "tool", "integration_key", "scope", "from", "to"}),
     "permission_checked": frozenset({"type", "stage", "decision", "permission", "tool", "source"}),
     "write_refused": frozenset({"type", "reason", "stage", "identity"}),
     # Investigation events
@@ -599,6 +605,8 @@ def redact_payload(
 
         cleaned: dict[str, Any] = {}
         for key, value in payload.items():
+            if activity_type == "tool_permissions_updated" and key == "from" and value is None:
+                cleaned[key] = None
             if key not in allowed or value is None:
                 continue
             if key in HEADER_FIELD_NAMES:
