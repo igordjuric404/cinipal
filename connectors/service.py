@@ -193,6 +193,7 @@ class ConnectionService:
         for purpose, value in secret_values.items():
             self.secret_store.put(org_id, connection.id, purpose, value)
 
+        plugin = plugin.with_secrets(self.secret_store, org_id, connection.id)
         started = time.monotonic()
         try:
             health = plugin.health(config, secret_values)
@@ -200,19 +201,21 @@ class ConnectionService:
             elapsed = int((time.monotonic() - started) * 1000)
             health = HealthResult(False, f"health check raised {type(exc).__name__}: {exc}", elapsed)
         if health.latency_ms <= 0:
-            health = HealthResult(health.ok, health.detail, int((time.monotonic() - started) * 1000))
+            health = HealthResult(health.ok, health.detail, int((time.monotonic() - started) * 1000), health.pending)
         detail = redact_health_text(health.detail or ("ok" if health.ok else "health check failed"), secret_values)
-        health = HealthResult(bool(health.ok), detail, max(0, int(health.latency_ms)))
+        health = HealthResult(bool(health.ok), detail, max(0, int(health.latency_ms)), health.pending)
 
         if health.ok:
-            self.connections.record_health(
-                org_id,
-                connection.id,
-                ok=True,
-                detail_redacted=detail,
-                latency_ms=health.latency_ms,
-                status="healthy",
-            )
+            # A pending check proves nothing: the row stays unverified, with no health result.
+            if not health.pending:
+                self.connections.record_health(
+                    org_id,
+                    connection.id,
+                    ok=True,
+                    detail_redacted=detail,
+                    latency_ms=health.latency_ms,
+                    status="healthy",
+                )
             connection = self.connections.get_connection(connection.id, org_id=org_id) or connection
             return ConnectionSaveResult(connection, True, health, created=created)
 
@@ -246,6 +249,7 @@ class ConnectionService:
         if connection.status == "credentials_revoked":
             return ConnectionSaveResult(connection, False, error="Connection credentials are revoked.")
         plugin = self.plugin_for(connection.plugin).for_connection(self.connections, org_id, connection.id)
+        plugin = plugin.with_secrets(self.secret_store, org_id, connection.id)
         secret_values: dict[str, bytes] = {}
         started = time.monotonic()
         try:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import time
 from collections.abc import Callable
@@ -10,10 +11,11 @@ from typing import Any
 
 from connectors.mcp import require_allowed_host
 from connectors.store import ConnectionConflictError, ConnectionRecord, ConnectionStoreBase
-from secrets_store import redact_text
+from secrets_store import SecretStore, redact_text
 
 from .classify import mcp_tool_spec
-from .mcp_client import McpClient, refresh_period_s
+from .mcp_auth import build_auth
+from .mcp_client import McpClient, call_timeouts, refresh_period_s
 from .registry import ToolRegistryBase, schema_sha256
 
 log = logging.getLogger(__name__)
@@ -34,6 +36,7 @@ class McpSync:
         refresh_s: float | None = None,
         timeout_s: float = 30.0,
         clock: Callable[[], float] = time.monotonic,
+        secret_store: SecretStore | None = None,
     ):
         self._connections = connections
         self._registry = registry
@@ -41,12 +44,15 @@ class McpSync:
         self._refresh_s = refresh_period_s() if refresh_s is None else refresh_s
         self._timeout_s = timeout_s
         self._clock = clock
+        self._secret_store = secret_store
         self._clients: dict[str, McpClient] = {}
+        self._configs: dict[str, str] = {}
 
     def client(self, row: ConnectionRecord) -> McpClient:
         url, transport = row.config["url"], row.config["transport"]
+        config = json.dumps(row.config, sort_keys=True)
         client = self._clients.get(row.id)
-        if client is not None and (client.url, client.transport) == (url, transport):
+        if client is not None and self._configs[row.id] == config:
             return client
         if client is not None:
             client.close()
@@ -57,9 +63,21 @@ class McpSync:
             if self._check_outbound is not None:
                 self._check_outbound(row.org_id, row.id, target)
 
+        def check_auth_url(target: str) -> None:
+            self._connections.require_destination(row.org_id, row.id, target)
+            if self._check_outbound is not None:
+                self._check_outbound(row.org_id, row.id, target)
+
+        auth = build_auth(
+            row.config, org_id=row.org_id, connection_id=row.id, secret_store=self._secret_store,
+            check_url=check_auth_url, timeout_s=self._timeout_s,
+        )
+        call_timeout_ms, tool_timeouts_ms = call_timeouts(row.config)
         client = McpClient(url, transport, check_url=check_url, timeout_s=self._timeout_s,
-                           refresh_s=self._refresh_s, clock=self._clock)
+                           refresh_s=self._refresh_s, clock=self._clock, auth=auth,
+                           call_timeout_ms=call_timeout_ms, tool_timeouts_ms=tool_timeouts_ms)
         self._clients[row.id] = client
+        self._configs[row.id] = config
         return client
 
     def run_due(self) -> None:

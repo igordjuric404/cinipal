@@ -36,6 +36,8 @@ class HealthResult:
     ok: bool
     detail: str = ""
     latency_ms: int = 0
+    # Nothing failed, but a person must still act before it can be checked: it stays unverified.
+    pending: bool = False
 
 
 @dataclass(frozen=True)
@@ -66,6 +68,10 @@ class ConnectorPlugin(ABC):
 
     def for_connection(self, connections, org_id: str, connection_id: str | None = None) -> "ConnectorPlugin":
         """The plugin to use for one org's connection. ``connection_id`` is None while it is saved."""
+        return self
+
+    def with_secrets(self, secret_store, org_id: str, connection_id: str) -> "ConnectorPlugin":
+        """The plugin for a health check that loads more than the ``read`` credential it is handed."""
         return self
 
     def check_config(self, config: Mapping[str, Any]) -> None:

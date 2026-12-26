@@ -14,6 +14,7 @@ from secrets_store import SECRET_NAME_RE, SecretStore
 
 READ_CALLER = "tool_server"
 WRITE_CALLER = "action_executor"
+MCP_CALLER = "mcp_client"
 
 REDACTED = "[redacted]"
 # Takes the whole word, so `$.load.TOKEN-2` is an invalid name and not `TOKEN` plus `-2`.
@@ -144,6 +145,13 @@ def resolve_read_headers(
 ) -> ResolvedHeaders:
     """For the tool server's read path. It can load `read` secrets only."""
     return _resolve(secret_store, org_id, connection_id, headers, purpose="read", caller=READ_CALLER)
+
+
+def resolve_mcp_auth_headers(
+    secret_store: SecretStore | None, org_id: str, connection_id: str | None, headers: Mapping[str, str],
+) -> ResolvedHeaders:
+    """For the MCP client's auth hooks (tools/mcp_auth.py). It can load `mcp_auth` secrets only."""
+    return _resolve(secret_store, org_id, connection_id, headers, purpose="mcp_auth", caller=MCP_CALLER)
 
 
 def resolve_write_headers(
