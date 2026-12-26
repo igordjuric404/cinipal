@@ -41,7 +41,7 @@ from tools.registry import (
 
 from . import (
     access, actions, agent, approvals, audit, budget, calls, caps, causal, kb, limits, metering, parallel_tests,
-    scratchpad, verify,
+    retention, scratchpad, verify,
 )
 from . import agent as agent_mod
 from . import messages as M
@@ -3069,6 +3069,12 @@ class Flow:
         if not question:
             res = {"ok": False, "error": "empty question"}
             problem = "Ask me something after the mention, for example: why not just restart?"
+        elif (
+            getattr(self, "retention", None) is not None and self.retention.is_swept(cid)
+        ) or retention.RetentionManager(self.events).is_swept(cid):
+            self.update_quiet(cid, reply_ts, M.ask_problem_message(retention.RETENTION_DELETED_MESSAGE))
+            self.events.add(cid, "ask_retention_deleted", {"ts": ts, "reply_ts": reply_ts})
+            return
         else:
             decision_reply = answer_decision_count_question(
                 question,

@@ -144,3 +144,10 @@ Postgres stores sensitive columns encrypted with AES-256-GCM through the shared 
 - **O(1) key rotation:** rotating the KEK re-wraps `org_keys.wrapped_dek` in place without re-encrypting stored ciphertext rows; rotating an org DEK activates a new version while keeping previous DEKs readable.
 - **Covered columns:** `secrets.ciphertext` (integration credentials) plus customer/tool text columns (`evidence.query_text_ciphertext`, `evidence.result_ciphertext`, `ledger_entries.payload_ciphertext`, `events.data_ciphertext`).
 - **Legacy volume files:** `standin-data` (`incidents.json`, `counter.json`) remains covered by host-disk encryption. `events.jsonl` (M01-06), `runbook-drafts.json` and `judge-state.json` (M01-04) are imported into Postgres once, with redaction.
+
+### 3. Raw telemetry retention (M14-01, REQ-ENG-153)
+
+Observability queries to Loki and Prometheus run live and are never cached to `/data`. Raw tool outputs written by Claude Code into per-incident `cinipal-agent-state-<channel_id>` volumes under `/state/claude/` are swept automatically after an investigation closes (resolved, archived, judge-ended, or hang timeout):
+- **`RAW_RETENTION_HOURS`** (default `24`; `0` deletes immediately on close): controls how long raw `/state/claude/` files remain after close.
+- **Schedule:** the connector runs a sweep on startup and hourly thereafter; run `make retention-sweep` to trigger a manual sweep.
+- **Preserved artifacts:** findings (`cinipal_result` in `events.jsonl`), the evidence ledger, and the session ID marker remain intact. Follow-up `ask` turns on a swept incident reply with a clear retention notice instead of starting an agent container.

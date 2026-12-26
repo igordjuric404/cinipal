@@ -253,6 +253,9 @@ bundle:
 	      -o dist/cinipal-bundle.tar.gz HEAD \
 	 && echo "wrote dist/cinipal-bundle.tar.gz: commit $$c, no .env inside"
 
+retention-sweep:
+	docker compose run --rm connector python -m app.retention
+
 # Only the VM may talk to Slack and Claude: the whole laptop stack is stopped first.
 # After the test the VM goes back to the normal settings (hooks off, the person invited).
 e2e-remote:

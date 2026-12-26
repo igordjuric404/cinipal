@@ -22,7 +22,7 @@ from connectors.store import PostgresConnectionStore
 from secrets_store.store import secret_repo_for_store
 from tools.registry import registry_for_store, seed_builtin_tools
 
-from . import approval_schedule, kb, legacy_import, metering, retention_schedule, workflow
+from . import approval_schedule, kb, legacy_import, metering, retention, retention_schedule, workflow
 from .actor import actor_client_from_env
 from .approvals_api import router as approvals_router
 from .eventlog import EventLog
@@ -115,6 +115,8 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
         retention_schedule.start(store, flow.org_id)
         approval_schedule.start()
     flow.tasks.resume()
+    flow.retention = retention.RetentionManager(events)
+    flow.retention.start_background()
 
     @app.event("channel_created")
     def on_channel_created(event):
