@@ -25,6 +25,7 @@ services:
       INCIDENT_CHANNEL_PREFIX: ${INCIDENT_CHANNEL_PREFIX:-inc-}
       # Optional (app/*.py has the same defaults): where a fix runs, and the agent turn limit.
       ORDERS_SYNC_URL: ${ORDERS_SYNC_URL:-http://orders-sync:8080}
+      CONNECTION_HEALTH_S: ${CONNECTION_HEALTH_S:-300}
       AGENT_TURN_TIMEOUT: ${AGENT_TURN_TIMEOUT:-300}
       # Spec 4.3.1: per-run settings.
       AGENT_MODE: ${AGENT_MODE:-real}
@@ -33,6 +34,8 @@ services:
       CINIPAL_DEMO_PROFILE: ${CINIPAL_DEMO_PROFILE:-0}
       E2E_TEST_TOKEN: ${E2E_TEST_TOKEN:-}
       CINIPAL_E2E_SEED_SLACK_USERS: ${CINIPAL_E2E_SEED_SLACK_USERS:-}
+      # Who may approve when there is no control API (app/access.py, M02-09).
+      CINIPAL_ADMIN_SLACK_IDS: ${CINIPAL_ADMIN_SLACK_IDS:-}
       CINIPAL_CONTROL_URL: ${CINIPAL_CONTROL_URL:-}
       CINIPAL_CONNECTOR_SERVICE_KEY: ${CINIPAL_CONNECTOR_SERVICE_KEY:-}
       LOKI_URL: ${LOKI_URL:-http://lgtm:3100}

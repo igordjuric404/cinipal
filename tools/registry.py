@@ -222,7 +222,7 @@ def normalize_tool(tool) -> ToolSpec:
 class ToolRegistryBase:
     """Shared behavior of the in-memory and Postgres-backed registries."""
 
-    def register(self, tool) -> ToolRecord:
+    def register(self, tool, *, if_absent: bool = False) -> ToolRecord:
         raise NotImplementedError
 
     def classify(self, tool, kind) -> ToolRecord:
@@ -279,12 +279,14 @@ class InMemoryToolRegistry(ToolRegistryBase):
         self._by_key: dict[tuple[str, str, str], ToolRecord] = {}
         self._by_id: dict[str, ToolRecord] = {}
 
-    def register(self, tool) -> ToolRecord:
+    def register(self, tool, *, if_absent: bool = False) -> ToolRecord:
         spec = normalize_tool(tool)
         key = (spec.org_id, spec.connection_id, spec.name)
         now = datetime.now(timezone.utc)
         with self.lock:
             existing = self._by_key.get(key)
+            if existing is not None and if_absent:
+                return existing
             if existing is None:
                 row = ToolRecord(
                     id=str(uuid.uuid4()),
@@ -386,7 +388,7 @@ class PostgresToolRegistry(ToolRegistryBase):
             created_at=row["created_at"],
         )
 
-    def register(self, tool) -> ToolRecord:
+    def register(self, tool, *, if_absent: bool = False) -> ToolRecord:
         spec = normalize_tool(tool)
         with self.store.connection() as conn:
             row = conn.execute(
@@ -411,6 +413,7 @@ class PostgresToolRegistry(ToolRegistryBase):
                     classified_by = EXCLUDED.classified_by,
                     classified_at = now(),
                     input_schema_sha256 = EXCLUDED.input_schema_sha256
+                WHERE NOT %s
                 RETURNING id, org_id, connection_id, name, kind, permission,
                           classified_by, classified_at, input_schema_sha256, created_at
                 """,
@@ -422,8 +425,16 @@ class PostgresToolRegistry(ToolRegistryBase):
                     default_permission(spec.kind).value,
                     spec.classified_by.value,
                     spec.input_schema_sha256,
+                    if_absent,
                 ),
             ).fetchone()
+            if row is None:
+                row = conn.execute(
+                    """SELECT id, org_id, connection_id, name, kind, permission,
+                              classified_by, classified_at, input_schema_sha256, created_at
+                       FROM tools WHERE org_id = %s AND connection_id = %s AND name = %s""",
+                    (spec.org_id, spec.connection_id, spec.name),
+                ).fetchone()
         return self._record(row)
 
     def get(self, tool_id: str | None, org_id: str | None = None) -> ToolRecord | None:

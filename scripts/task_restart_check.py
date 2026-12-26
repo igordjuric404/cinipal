@@ -65,6 +65,7 @@ def send(method, url, **kw):
     return Fix()
 
 flow_mod.run_turn = turn
+os.environ["CINIPAL_ADMIN_SLACK_IDS"] = "U1"
 slack = MagicMock()
 slack.chat_postMessage.side_effect = lambda **kw: {"ts": f"{time.time():.6f}"}
 slack.users_info.return_value = {"user": {"is_bot": False, "real_name": "Check"}}

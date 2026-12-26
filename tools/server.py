@@ -18,21 +18,30 @@ import asyncio
 import hashlib
 import json
 import os
-from dataclasses import dataclass, field
+import time
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Mapping
+from urllib.parse import urlsplit
 from uuid import UUID
 
 import httpx
 import jsonschema
 
-from connector.app.audit_redact import load_redaction_patterns, redact_text
-from connector.app.policy import org_policy_for_tool, policy_store_for_store
-from connector.app.store.investigations import get_investigation
-from connector.app.store.ledger import add_evidence
+from app.audit import AuditEvent
+from app.audit_redact import load_redaction_patterns, redact_text
+from app.policy import org_policy_for_tool, policy_store_for_store
+from app.store.audit import insert_audit_events
+from app.store.investigations import get_investigation
+from app.store.ledger import add_evidence
+from connectors.base import ConnectorPlugin
+from connectors.orders_sync import ORDERS_HEALTH_TOOL
+from connectors.plugins import built_in_plugins, register_plugins, test_query_definition
 from connectors.store import ConnectionStoreBase
+from connectors.telemetry import LOKI_INSTANT_TOOL, PROM_INSTANT_TOOL
 from gateway.http import EgressConfig, EgressHTTPClient
-from secrets_store.store import SecretStore
+from secrets_store import SecretStoreError
+from secrets_store.store import SecretStore, secret_repo_for_store
 from tools.formatters import format_loki_response, format_prom_response, parse_since_seconds
 from tools.guards import (
     MAX_TIMEOUT_S,
@@ -43,7 +52,7 @@ from tools.guards import (
     require_query,
     require_read_endpoint,
 )
-from tools.inject import resolve_read_headers
+from tools.inject import InjectionError, resolve_read_headers
 from tools.overrides import overrides_for_store
 from tools.policy_resolve import TaskOverride, can_set_override, effective_permission
 from tools.registry import (
@@ -94,7 +103,7 @@ class ReadLimits:
 @dataclass(frozen=True)
 class ConnectorCallContext:
     org_id: str
-    investigation_id: str
+    investigation_id: str | None
     connection_name: str
     connection_id: str | None
     tool: str
@@ -190,6 +199,12 @@ BUILTIN_SCHEMAS: dict[str, dict[str, Any]] = {
 }
 TELEMETRY_KINDS = {"loki": "loki", "prometheus": "prometheus", "mimir": "prometheus"}
 TELEMETRY_TOOLS = {"loki_query_range": "loki", "prom_query_range": "prometheus"}
+INSTANT_TOOLS = {LOKI_INSTANT_TOOL: "loki", PROM_INSTANT_TOOL: "prometheus"}
+SETUP_PATHS = {
+    ORDERS_HEALTH_TOOL: "/healthz",
+    LOKI_INSTANT_TOOL: "/loki/api/v1/query",
+    PROM_INSTANT_TOOL: "/api/v1/query",
+}
 
 
 def _schema_for_record(rec: ToolRecord) -> Mapping[str, Any] | None:
@@ -297,6 +312,22 @@ def _builtin_prom_handler(ctx: ConnectorCallContext) -> ConnectorReadOutput:
     return ConnectorReadOutput(text=text, row_count=row_count, query_text=str(ctx.arguments["query"]))
 
 
+def _orders_health_handler(ctx: ConnectorCallContext) -> ConnectorReadOutput:
+    payload = _http_get_json(ctx.target_url, {}, ctx.headers, ctx.timeout_s)
+    if payload.get("ok") is not True:
+        raise ConnectorCallError("upstream is not ready")
+    return ConnectorReadOutput(text=json.dumps(payload), row_count=1)
+
+
+def _instant_handler(ctx: ConnectorCallContext) -> ConnectorReadOutput:
+    payload = _http_get_json(ctx.target_url, {"query": ctx.arguments["query"]}, ctx.headers, ctx.timeout_s)
+    data = payload.get("data")
+    if payload.get("status") != "success" or not isinstance(data, dict) or not isinstance(data.get("result"), list):
+        raise ConnectorCallError("instant query failed")
+    rows = data["result"]
+    return ConnectorReadOutput(text=json.dumps(rows[:ctx.arguments["limit"]]), row_count=len(rows))
+
+
 class ToolServer:
     """Single read boundary enforcing policy, schema, limits, secrets, egress, redaction, and evidence."""
 
@@ -316,12 +347,14 @@ class ToolServer:
         header_templates: Mapping[str, Mapping[str, str]] | None = None,
         allow_insecure_internal: bool = True,
         clock: Callable[[], datetime] | None = None,
+        plugins: Mapping[str, ConnectorPlugin] | None = None,
     ) -> None:
         self._registry = tool_registry
         self._store = evidence_store
         self._overrides = overrides_for_store(evidence_store)
         self._policy_store = policy_store_for_store(evidence_store)
         self._secret_store = secret_store
+        self._secret_repo = secret_store.repo if secret_store is not None else secret_repo_for_store(evidence_store)
         self._connection_store = connection_store
         self._egress_config = egress_config
         self._egress_client = EgressHTTPClient(egress_config) if egress_config is not None else None
@@ -330,10 +363,14 @@ class ToolServer:
         self._limits = limits or ReadLimits()
         self._allow_insecure_internal = allow_insecure_internal
         self._clock = clock or (lambda: datetime.now(timezone.utc))
+        self._plugins = built_in_plugins() if plugins is None else register_plugins(plugins)
 
         self._connectors: dict[str, ConnectorHandler] = {
             "loki_query_range": _builtin_loki_handler,
             "prom_query_range": _builtin_prom_handler,
+            ORDERS_HEALTH_TOOL: _orders_health_handler,
+            LOKI_INSTANT_TOOL: _instant_handler,
+            PROM_INSTANT_TOOL: _instant_handler,
         }
         if connectors:
             self._connectors.update(connectors)
@@ -382,7 +419,7 @@ class ToolServer:
         records = self._registry.list_tools(claims.org_id)
         out: list[dict[str, Any]] = []
         for rec in records:
-            if rec.kind != ToolKind.READ:
+            if rec.kind != ToolKind.READ or rec.name in SETUP_PATHS:
                 continue
             permission, _ = effective_permission(rec, task_id, lookup=self._overrides.get)
             if permission != ToolPermission.ALWAYS_ALLOW:
@@ -457,9 +494,10 @@ class ToolServer:
         if self._connection_store is not None and connection_id is not None:
             self._connection_store.require_destination(org_id, connection_id, target_url)
         if self._egress_client is not None:
-            self._egress_client._check_host(target_url)
+            url = urlsplit(target_url)
+            self._egress_client._check_host(url.hostname or "")
             if not self._allow_insecure_internal:
-                self._egress_client._check_scheme(target_url)
+                self._egress_client._check_scheme(url.scheme, url.hostname or "")
 
     def _lookup_tool(self, org_id: str, connection: str, tool: str) -> ToolRecord | None:
         try:
@@ -489,11 +527,69 @@ class ToolServer:
 
         # 2. Look up tool and permission (M02-01); refuse blocked/unknown/non-read with no evidence row.
         tool_record = self._lookup_tool(claims.org_id, connection, tool)
-        if tool_record is None:
+        if tool_record is None or tool_record.name in SETUP_PATHS:
             raise ToolBlockedError(f"unknown tool {tool!r}")
+        result = self._read(
+            claims.org_id, connection, tool_record, arguments,
+            investigation_id=claims.investigation_id, task_id=self._task_id(claims),
+        )
+        assert isinstance(result, (ReadResult, RefusedRead))
+        return result
+
+    def test_query(self, org_id: str, connection_id: str, actor_id: str) -> dict[str, Any]:
+        row = self._connection_store.get_connection(connection_id, org_id=org_id) if self._connection_store else None
+        if row is None:
+            raise KeyError(connection_id)
+        if row.status != "healthy":
+            raise PermissionError("Connection must be healthy before running a test query.")
+        plugin = self._plugins.get(row.plugin)
+        definition = test_query_definition(plugin) if plugin is not None else None
+        if definition is None:
+            raise PermissionError("This connection does not support a test query.")
+        declaration, args = definition
+        rec = self._registry.find_by_name(org_id, connection_id, declaration.name)
+        if rec is None:
+            rec = self._registry.register(ToolSpec(
+                org_id=org_id, connection_id=connection_id, name=declaration.name,
+                kind=ToolKind.READ, classified_by=ClassifiedBy.PLUGIN, input_schema=declaration.input_schema,
+            ), if_absent=True)
+        rec = replace(rec, metadata={**rec.metadata, "input_schema": declaration.input_schema})
+        headers = dict(declaration.headers)
+        started = time.monotonic()
+        result = {"status": "ok", "row_count": 0, "preview": ""}
+        try:
+            if (declaration.name in SETUP_PATHS and any(
+                secret.status == "active" and secret.name == "TOKEN"
+                for secret in self._secret_repo.list_for_connection(connection_id, org_id=org_id, purpose="read")
+            )):
+                headers.setdefault("Authorization", "Bearer $.load.TOKEN")
+            output = self._read(org_id, row.id, rec, args, setup_url=str(
+                row.config.get("base_url") or row.config.get("url") or ""
+            ), setup_headers=headers)
+            assert isinstance(output, ConnectorReadOutput)
+            result.update(row_count=output.row_count, preview=output.text[:2048])
+        except (ToolBlockedError, ToolValidationError, PermissionError, GuardRefusal):
+            result["status"] = "refused"
+        except (ConnectorCallError, InjectionError, SecretStoreError):
+            result["status"] = "error"
+        result["latency_ms"] = int((time.monotonic() - started) * 1000)
+        insert_audit_events(self._store, [AuditEvent(
+            org_id=org_id, category="integration", activity_type="connection_test_query",
+            actor_type="user", actor_id=actor_id, integration_key=connection_id, tool=rec.name,
+            outcome="applied" if result["status"] == "ok" else "failed",
+        ).to_row()])
+        return result
+
+    def _read(
+        self, org_id: str, connection: str, tool_record: ToolRecord,
+        arguments: Mapping[str, Any] | None,
+        *, investigation_id: str | None = None, task_id: str | None = None,
+        setup_url: str | None = None, setup_headers: Mapping[str, str] | None = None,
+    ) -> ReadResult | RefusedRead | ConnectorReadOutput:
+        tool = tool_record.name
         if tool_record.kind != ToolKind.READ:
             raise ToolBlockedError(f"tool {tool!r} is not a read tool")
-        permission, _ = effective_permission(tool_record, self._task_id(claims), lookup=self._overrides.get)
+        permission, _ = effective_permission(tool_record, task_id, lookup=self._overrides.get)
         if permission == ToolPermission.BLOCKED:
             raise ToolBlockedError(f"tool {tool!r} is blocked")
         if permission == ToolPermission.NEEDS_APPROVAL:
@@ -508,14 +604,23 @@ class ToolServer:
             except jsonschema.ValidationError as exc:
                 raise ToolValidationError(exc.message) from exc
 
-        connection_id, target_url, header_template, plugin = self._resolve_connection(
-            claims.org_id, connection, tool_record,
+        if setup_url is None:
+            connection_id, target_url, header_template, plugin = self._resolve_connection(org_id, connection, tool_record)
+        else:
+            connection_id, target_url, header_template, plugin = connection, setup_url, dict(setup_headers or {}), None
+            if not target_url:
+                raise ToolBlockedError("The connection has no target URL.")
+            target_url = target_url.rstrip("/") + SETUP_PATHS.get(tool, "")
+        telemetry_kind = (
+            TELEMETRY_TOOLS.get(tool) or INSTANT_TOOLS.get(tool)
+            or TELEMETRY_KINDS.get(plugin) or TELEMETRY_KINDS.get(connection)
         )
-        telemetry_kind = TELEMETRY_TOOLS.get(tool) or TELEMETRY_KINDS.get(plugin) or TELEMETRY_KINDS.get(connection)
 
         def refuse(reason: str, start: datetime | None = None) -> RefusedRead:
+            if investigation_id is None:
+                raise GuardRefusal(reason)
             row = add_evidence(
-                self._store, claims.org_id, claims.investigation_id, source=connection,
+                self._store, org_id, investigation_id, source=connection,
                 connection_id=connection_id, tool=tool, range_start=start, range_end=now, refused=True,
             )
             return RefusedRead(reason, row["id"])
@@ -532,13 +637,15 @@ class ToolServer:
         if telemetry_kind:
             try:
                 require_read_endpoint(
-                    telemetry_kind, "GET", target_url, operation="query_range" if tool in TELEMETRY_TOOLS else None,
+                    telemetry_kind, "GET", target_url,
+                    operation="query" if tool in INSTANT_TOOLS else "query_range" if tool in TELEMETRY_TOOLS else None,
                 )
                 query = args_dict.get("query")
                 if not isinstance(query, str):
                     raise GuardRefusal("invalid_query")
                 require_query(
-                    telemetry_kind, query, range_s=range_s, max_range_s=self._limits.max_range_s,
+                    telemetry_kind, query, range_s=0 if tool in INSTANT_TOOLS else range_s,
+                    max_range_s=self._limits.max_range_s,
                     max_indices=self._limits.max_indices,
                 )
             except GuardRefusal as exc:
@@ -553,21 +660,23 @@ class ToolServer:
             args_dict["limit"] = min(int(args_dict["limit"]), self._limits.max_limit)
         elif tool == "loki_query_range":
             args_dict["limit"] = self._limits.default_limit
+        elif tool in INSTANT_TOOLS:
+            args_dict["limit"] = min(self._limits.default_limit, self._limits.max_limit)
 
         raw_timeout = float(args_dict.get("timeout_s", self._limits.default_timeout_s))
         timeout_s = min(max(1.0, raw_timeout), self._limits.max_timeout_s, MAX_TIMEOUT_S)
 
         # 5. Inject read secrets (M02-04), check destination (M02-03) and egress allowlist (M17-07), call connector.
-        injection = resolve_read_headers(self._secret_store, claims.org_id, connection_id, header_template)
-        self._check_outbound_policy(claims.org_id, connection_id, target_url)
+        injection = resolve_read_headers(self._secret_store, org_id, connection_id, header_template)
+        self._check_outbound_policy(org_id, connection_id, target_url)
 
         handler = self._connectors.get(tool) or self._connectors.get(connection)
         if handler is None:
             raise ToolBlockedError(f"no read connector registered for tool {tool!r} on connection {connection!r}")
 
         ctx = ConnectorCallContext(
-            org_id=claims.org_id,
-            investigation_id=claims.investigation_id,
+            org_id=org_id,
+            investigation_id=investigation_id,
             connection_name=connection,
             connection_id=connection_id,
             tool=tool,
@@ -587,16 +696,19 @@ class ToolServer:
             output = handler(ctx)
             redacted = redact_for_forwarding(output.text, redact)
             query_text = output.query_text or str(args_dict.get("query") or json.dumps(args_dict, sort_keys=True))
-            redacted_query = redact_for_forwarding(query_text, redact)
+            if investigation_id is not None:
+                redacted_query = redact_for_forwarding(query_text, redact)
         except GuardRefusal as exc:
             return refuse(str(exc), range_start)
+        if investigation_id is None:
+            return ConnectorReadOutput(text=redacted, row_count=output.row_count)
         result_sha256 = hashlib.sha256(redacted.encode("utf-8")).hexdigest()
 
         # 7. Write the evidence row BEFORE returning the result.
         evidence = add_evidence(
             self._store,
-            claims.org_id,
-            claims.investigation_id,
+            org_id,
+            investigation_id,
             source=connection,
             connection_id=connection_id,
             tool=tool,
@@ -624,8 +736,8 @@ class ToolServer:
             connection=connection,
             connection_id=connection_id,
             tool=tool,
-            org_id=claims.org_id,
-            investigation_id=claims.investigation_id,
+            org_id=org_id,
+            investigation_id=investigation_id,
             range_start=range_start,
             range_end=range_end,
         )

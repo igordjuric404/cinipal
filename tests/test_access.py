@@ -4,7 +4,7 @@ import json
 from unittest.mock import MagicMock
 
 import pytest
-from app import access
+from app import access, policy
 from app.access import (
     ADMIN_ENV_VAR,
     AccessDeniedError,
@@ -388,3 +388,31 @@ def test_agent_turn_writes_owner_user_id_and_started_by_into_agent_started(tmp_p
     assert started_events[0]["data"]["started_by"] == "human"
     assert access.can_follow_up(started_events[0]["data"], _actor("user-alice")) is True
     assert access.can_follow_up(started_events[0]["data"], _actor("user-bob")) is False
+
+
+# ---------- M02-09: the org approval right ----------
+
+
+def test_approval_right_comes_from_the_listed_slack_users():
+    env = {ADMIN_ENV_VAR: "U_APPROVER, U_SECOND"}
+    holder = access.approval_actor("U_SECOND", env=env)
+    assert holder.has_role() and holder.can_approve and holder.user_id == "U_SECOND"
+    other = access.approval_actor("U_OTHER", env=env)
+    assert not other.can_approve and other.reason == "no_approval_right"
+    assert not access.approval_actor("U_APPROVER", env={}).can_approve
+
+
+def test_approval_right_is_never_given_to_slackbot():
+    bot = access.approval_actor("USLACKBOT", env={ADMIN_ENV_VAR: "USLACKBOT"})
+    assert bot.is_bot and not bot.can_approve
+
+
+@pytest.mark.parametrize("stage", ["approve", "run"])
+@pytest.mark.parametrize("actor, reason", [
+    (ActorResult(mapped=True, is_bot=True, user_id="B1", role="admin", can_approve=True), "actor_is_bot"),
+    (access.approval_actor("U_OTHER", env={}), "no_approval_right"),
+])
+def test_gate_refuses_a_bot_and_a_person_without_the_right(stage, actor, reason):
+    result = policy.check(stage, "rebuild_price_cache", DEFAULT_ORG_ID, None, actor, approved=True)
+    assert result.denied
+    assert result.reason == reason

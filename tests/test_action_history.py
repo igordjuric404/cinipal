@@ -28,6 +28,8 @@ from app.store import (
 from app.store import audit as store_audit
 from test_outbound_audit import FakeResponse, FakeTransport, http_error
 
+pytestmark = pytest.mark.usefixtures("approvers")
+
 MIGRATIONS = Path(__file__).resolve().parents[1] / "db" / "migrations"
 TOKEN = "xoxb-1111111111-2222222222-SyntheticHistoryToken"
 FORBIDDEN = {"params", "result", "reason", "content", "headers"}
