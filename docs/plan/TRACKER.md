@@ -47,13 +47,13 @@ then run `make plan`. Tickets that wait on an open decision are not listed as re
 
 ## Board
 
-**167 live tickets in 18 epics** (10 dropped). Requirements done: 519 of 632. todo: 28 · in-progress: 0 · review: 0 · blocked: 0 · needs-attention: 0 · done: 139 · dropped: 10
+**167 live tickets in 18 epics** (10 dropped). Requirements done: 521 of 632. todo: 27 · in-progress: 0 · review: 0 · blocked: 0 · needs-attention: 0 · done: 140 · dropped: 10
 
 | Epic | Title | Phase | Status | Tickets | todo | in progress | review | blocked | attention | done |
 |---|---|---|---|---|---|---|---|---|---|---|
 | [M01](tickets/M01-state-store/EPIC.md) | State store and durable runs | 1 | todo | 6 | 0 | 0 | 0 | 0 | 0 | 6 |
 | [M02](tickets/M02-tool-layer/EPIC.md) | Tool layer and connector framework | 1 | todo | 15 | 0 | 0 | 0 | 0 | 0 | 14 |
-| [M03](tickets/M03-policy-engine/EPIC.md) | Policy engine and approval lifecycle | 1 | todo | 15 | 5 | 0 | 0 | 0 | 0 | 10 |
+| [M03](tickets/M03-policy-engine/EPIC.md) | Policy engine and approval lifecycle | 1 | todo | 15 | 4 | 0 | 0 | 0 | 0 | 11 |
 | [M04](tickets/M04-web-app/EPIC.md) | Web app shell, sign-in, roles | 1 | todo | 15 | 1 | 0 | 0 | 0 | 0 | 13 |
 | [M05](tickets/M05-alert-ingestion/EPIC.md) | Alert ingestion and triggers | 1 | todo | 5 | 2 | 0 | 0 | 0 | 0 | 3 |
 | [M06](tickets/M06-audit-redaction/EPIC.md) | Audit log and redaction before storage | 1 | todo | 9 | 1 | 0 | 0 | 0 | 0 | 8 |
@@ -80,10 +80,9 @@ See "Needs your attention" above and [DECISIONS.md](DECISIONS.md).
 
 - none
 
-### Ready to start (18: todo, every dependency done)
+### Ready to start (17: todo, every dependency done)
 
 - [M03-11](tickets/M03-policy-engine/M03-11-approver-rules.md) P1 Approver rules
-- [M03-12](tickets/M03-policy-engine/M03-12-requester-identity.md) P1 Requester identity
 - [M03-13](tickets/M03-policy-engine/M03-13-audit-retention-admin-visibility.md) P1 Audit retention, admin visibility and integration events
 - [M03-14](tickets/M03-policy-engine/M03-14-action-history-view.md) P1 Action history query API and actions view
 - [M03-15](tickets/M03-policy-engine/M03-15-github-write-identity.md) P1 GitHub write identity
@@ -147,7 +146,7 @@ See "Needs your attention" above and [DECISIONS.md](DECISIONS.md).
 | [M03-09](tickets/M03-policy-engine/M03-09-action-history-records.md) | Action history records | P0 | M | done | M01-01, M03-08, M06-01 | 6 |
 | [M03-10](tickets/M03-policy-engine/M03-10-admin-permission-controls.md) | Admin permission controls | P0 | M | done | M03-01, M03-02, M03-03, M04-01 | 5 |
 | [M03-11](tickets/M03-policy-engine/M03-11-approver-rules.md) | Approver rules | P1 | M | todo | M03-03, M04-02, M04-06 | 9 |
-| [M03-12](tickets/M03-policy-engine/M03-12-requester-identity.md) | Requester identity | P1 | S | todo | M03-09, M04-02, M04-03, M04-06 | 2 |
+| [M03-12](tickets/M03-policy-engine/M03-12-requester-identity.md) | Requester identity | P1 | S | done | M03-09, M04-02, M04-03, M04-06 | 2 |
 | [M03-13](tickets/M03-policy-engine/M03-13-audit-retention-admin-visibility.md) | Audit retention, admin visibility and integration events | P1 | S | todo | M03-09, M04-02, M06-07, M02-03 | 3 |
 | [M03-14](tickets/M03-policy-engine/M03-14-action-history-view.md) | Action history query API and actions view | P1 | M | todo | M03-09, M04-01, M04-02 | 4 |
 | [M03-15](tickets/M03-policy-engine/M03-15-github-write-identity.md) | GitHub write identity | P1 | M | todo | M03-04, M04-01, M04-02 | 4 |
@@ -394,3 +393,4 @@ Newest last. One line per change: date, who, what. Never delete lines.
 | 2026-12-25 | Devin | D25: updated plan tickets and decisions with approved build-vs-buy libraries (DBOS Python, official MCP SDK, Presidio, official vendor SDKs, Prism/WireMock, Authlib for M04-01, Promptfoo) and settled M02-02 vs M17-01 on a shared per-org DEK envelope-encryption model. |
 | 2026-12-26 | Cursor | Landed leftover M10-15 (setup checklist gate and connection health) onto current main. |
 | 2026-12-26 | Cursor | Marked 135 already-merged tickets `status: done` so `make plan` / `ready()` match git history on main. |
+| 2026-12-26 | local-orchestrator | M03-12 done (Requester identity) |

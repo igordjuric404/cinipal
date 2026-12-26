@@ -11,6 +11,8 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterable
 
+from common.requester import auto_requester, validate_requester
+
 from . import agent as agent_mod
 from . import messages as M
 from .verify import redact_result
@@ -63,6 +65,7 @@ def build_test_input(
     data_scope: list[str],
     available_sources: tuple[str, ...],
     started_at: str,
+    requester: dict | None = None,
 ) -> dict:
     """Construct the JSON input payload for a single `test` turn container."""
     avail_set = set(available_sources)
@@ -79,6 +82,7 @@ def build_test_input(
         "available_sources": list(available_sources),
         "unavailable_sources": [s for s in data_scope if s not in avail_set],
         "started_at": started_at,
+        "requester": validate_requester(requester) if requester is not None else auto_requester(),
     }
 
 
@@ -186,6 +190,7 @@ def run_parallel_hypothesis_tests(
     status_ts: str | None = None,
     timeout: int = agent_mod.TIMEOUT,
     worker_id: str | None = None,
+    requester: dict | None = None,
 ) -> dict:
     """Run one parallel `test` child run per open hypothesis, bounded by `max_parallel`.
 
@@ -302,6 +307,7 @@ def run_parallel_hypothesis_tests(
                     data_scope=scope_list,
                     available_sources=avail_tuple,
                     started_at=started_iso,
+                    requester=requester,
                 )
                 try:
                     raw_out = exec_runner(input_obj, cname, child_run_id)

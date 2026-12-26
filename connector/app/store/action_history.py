@@ -8,6 +8,8 @@ import uuid
 
 from psycopg.types.json import Jsonb
 
+from common.requester import requester_id as identity_from_requester
+
 from ..audit_redact import redact_text
 from .db import now_utc, str_uuid, to_iso
 
@@ -93,6 +95,9 @@ def lifecycle_row(
 ) -> dict:
     requester = audit_row["requester_id"]
     agent = request.get("requested_by") or {}
+    turn_requester = agent.get("requester") if isinstance(agent.get("requester"), dict) else None
+    if turn_requester is not None:
+        requester = identity_from_requester(turn_requester) or "agent"
     name = proposing_agent(request)
     row = new_row(
         audit_row["org_id"], proposal_id=request["id"], investigation_id=audit_row["investigation_id"],

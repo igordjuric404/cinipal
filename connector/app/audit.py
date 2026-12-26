@@ -7,6 +7,8 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
+from common.requester import requester_for_investigation, requester_id as identity_from_requester
+
 from . import audit_redact
 from .store import audit as store_audit
 from .store import investigations as store_investigations
@@ -318,7 +320,7 @@ def from_legacy(
 
     requester_id = _text(data.get("requester_id"))
     if requester_id is None and action_id is not None:
-        requester_id = _text(investigation.get("starter_id") or investigation.get("owner_id")) or "agent"
+        requester_id = identity_from_requester(requester_for_investigation(investigation)) or "agent"
 
     approver_id = _text(data.get("approver_id"))
     if approver_id is None and action_id is not None:

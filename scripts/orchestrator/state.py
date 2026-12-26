@@ -296,7 +296,7 @@ class StateStore:
     def _write_board_md(self, snapshot: dict[str, Any], workers: list[dict[str, Any]]) -> None:
         """Human-readable board next to live-status.json for the supervising agent."""
         lines = [
-            f"# Orchestrator board",
+            "# Orchestrator board",
             "",
             f"- Updated: `{snapshot.get('updated_at', '')}`",
             f"- Run: `{snapshot.get('run_id', '')}` pid `{snapshot.get('orchestrator_pid', '')}`",

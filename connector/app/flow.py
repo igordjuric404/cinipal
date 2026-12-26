@@ -22,6 +22,10 @@ from urllib.parse import urlencode
 from slack_sdk import WebClient
 
 from common.alert_filters import FILTER_ROUTE_BLOCK, channel_pattern_matches, default_channel_pattern
+from common.requester import (
+    ensure_input_requester, requester_for_investigation, requester_id as identity_from_requester, slack_requester,
+    validate_requester,
+)
 from connectors.demo import DEFAULT_ORDERS_SYNC_URL, ensure_builtin_connections_for_store
 from connectors.store import ConnectionRecord, DestinationNotApprovedError, PostgresConnectionStore
 from secrets_store import SecretStore
@@ -203,6 +207,25 @@ class Flow:
     def _action_clock(self):
         return self.clock() if self.clock else datetime.now(timezone.utc)
 
+    def _investigation_requester(self, investigation_id: str | None) -> dict:
+        inv = (
+            store_investigations.get_investigation(self.store, self.org_id, investigation_id)
+            if investigation_id else None
+        )
+        return requester_for_investigation(inv)
+
+    def _requester_for_turn(self, input_obj: dict, investigation_id: str | None) -> dict:
+        """Validate an explicit turn requester or derive it from the durable investigation."""
+        if input_obj.get("requester") is not None:
+            requester = validate_requester(input_obj["requester"])
+            input_obj["requester"] = requester
+            return requester
+        inv = (
+            store_investigations.get_investigation(self.store, self.org_id, investigation_id)
+            if investigation_id else None
+        )
+        return ensure_input_requester(input_obj, inv)
+
     def _action_audit_context(
         self,
         cid: str,
@@ -214,7 +237,7 @@ class Flow:
     ) -> dict:
         """Build M12-01 action audit fields (requester, approver, policy, origin, alert)."""
         inv = store_investigations.get_investigation(self.store, self.org_id, inv_id) if inv_id else None
-        requester_id = (inv or {}).get("starter_id") or (inv or {}).get("owner_id") or "agent"
+        requester_id = identity_from_requester(requester_for_investigation(inv)) or "agent"
         resolved_origin = origin if origin in audit.ORIGINS else ((inv or {}).get("origin") or "slack")
         if resolved_origin not in audit.ORIGINS:
             resolved_origin = "slack"
@@ -826,10 +849,16 @@ class Flow:
                 trigger_class=trigger_class, trigger_source=source, starter_id=starter_id,
             )
         skill_input = (command.get("text") or "")[:MAX_QUESTION_CHARS]
+        skill_confirmed = bool(actor is not None and actor.mapped and actor.user_id)
+        skill_requester = slack_requester(
+            user,
+            person_id=actor.user_id if skill_confirmed and actor is not None else None,
+            identity_confirmed=skill_confirmed,
+        )
         self.answer_question(
             cid, thread_ts or reply_ts, reply_ts, skill_input, user, time.time(), inv_id,
             requester_id=starter_id or user, trigger_source=source, thread_ts=thread_ts,
-            skill=name, skill_body=body, standalone_skill=standalone,
+            requester=skill_requester, skill=name, skill_body=body, standalone_skill=standalone,
         )
 
     def fail(self, channel: str, what: str, detail: str, *, outcome: str | None = None, not_sent: bool = False) -> None:
@@ -1000,6 +1029,7 @@ class Flow:
             if resolved_inv_id is None:
                 with self.lock:
                     resolved_inv_id = self.investigations.get((cid, ""))
+            self._requester_for_turn(input_obj, resolved_inv_id)
             wf_id = workflow_id or f"turn-{cid}-{turn}-{uuid.uuid4().hex[:8]}"
             sandbox = (store_investigations.get_sandbox(self.store, self.org_id, resolved_inv_id)
                        if resolved_inv_id else None)
@@ -1669,6 +1699,7 @@ class Flow:
             "available_actions": available_actions,
             "available_skills": self.skill_discovery_block(),
             "instruction_layers": self.instruction_layers(cid, inv_id),
+            "requester": self._investigation_requester(inv_id),
             **(alert_route or {}),
         }
         alert_name = kb.alert_rule_from_text(alert_text)
@@ -1757,6 +1788,7 @@ class Flow:
             communicator=self.communicator,
             status_ts=status_ts,
             worker_id=self.workflow.worker_id,
+            requester=self._investigation_requester(inv_id),
         )
 
     def _record_helper_call(self, inv_id: str, turn: str, obj: dict) -> None:
@@ -2145,6 +2177,7 @@ class Flow:
                 "host": socket.gethostname(), "auth": auth, "api_key_source": key_source,
                 "origin": "slack",
                 "turn_id": current_turn_id(),
+                "requester": self._requester_for_turn(input_obj, investigation_id),
             }
             owner_uid: str | None = None
             started_by = "alert"
@@ -3321,6 +3354,14 @@ class Flow:
                 if actor.user_id:
                     requester_id = actor.user_id
                     requester_label = actor.email or requester_label
+        if not user:
+            return
+        identity_confirmed = bool(actor is not None and actor.mapped and actor.user_id)
+        requester = slack_requester(
+            user,
+            person_id=actor.user_id if identity_confirmed and actor is not None else None,
+            identity_confirmed=identity_confirmed,
+        )
         question = self.question_text(event.get("text", ""))
         rca_reference = parse_rca_command(question) if correction_investigation is None else None
         if rca_reference is not None:
@@ -3393,7 +3434,7 @@ class Flow:
                 "ts": ts, "thread_ts": thread_ts, "user": user, "source": source, "question": question,
             }, investigation_id=correction_investigation)
             self.start(self.answer_correction, cid, thread_ts, question, user, correction_investigation,
-                       session_id, requester_id, trigger_source)
+                       session_id, requester_id, trigger_source, requester)
             return
         if owner_id is None and requester_id and sess_row is not None:
             updated_sess = store_sessions.set_owner_user_id(self.store, self.org_id, sess_row["id"], requester_id)
@@ -3635,17 +3676,17 @@ class Flow:
             ask_event_data["parent_investigation_id"] = parent_inv_id
         self.events.add(cid, "ask_received", ask_event_data, investigation_id=thread_inv_id)
         self.start(self.answer_question, cid, ts, reply_ts, question, user, time.time(), metering_inv_id,
-                   requester_id, trigger_source, thread_ts, bool(thread_investigation))
+                   requester_id, trigger_source, thread_ts, bool(thread_investigation), requester)
 
     def answer_correction(self, cid: str, thread_ts: str, question: str, user: str,
                           investigation_id: str, session_id: str, requester_id: str,
-                          trigger_source: str) -> None:
+                          trigger_source: str, requester: dict | None = None) -> None:
         def make_input() -> dict | None:
             if self._ask_retention_swept(cid):
                 return None
             return self._ask_input(
                 cid, session_id, question, user, investigation_id, correction_only=True, in_investigation_thread=True,
-                requester_id=requester_id, trigger_source=trigger_source,
+                requester_id=requester_id, trigger_source=trigger_source, requester=requester,
             )
 
         res = self.run_agent(cid, "ask", make_input, lambda *_: None, timeout=ASK_TIMEOUT,
@@ -3663,12 +3704,22 @@ class Flow:
     def _ask_input(self, cid: str, session_id: str | None, question: str, user: str,
                    investigation_id: str | None, *, skill: str | None = None, skill_body: str = "",
                    in_investigation_thread: bool = False, correction_only: bool = False,
-                   requester_id: str | None = None, trigger_source: str | None = None) -> dict:
+                   requester_id: str | None = None, trigger_source: str | None = None,
+                   requester: dict | None = None) -> dict:
+        if requester is None and user and (trigger_source or "").startswith("slack"):
+            confirmed = bool(requester_id and requester_id != user)
+            requester = slack_requester(
+                user,
+                person_id=requester_id if confirmed else None,
+                identity_confirmed=confirmed,
+            )
         input_obj = {"incident_id": cid, "session_id": session_id, "question": question,
                      "asked_by": user, "asked_at": now_iso(), "available_skills": self.skill_discovery_block(),
                      "instruction_layers": self.instruction_layers(
                          cid, investigation_id, requester_id=requester_id, trigger_source=trigger_source,
                      )}
+        if requester is not None:
+            input_obj["requester"] = validate_requester(requester)
         if skill is not None:
             input_obj.pop("question")
             input_obj.update(skill=skill, skill_input=question, skill_body=skill_body)
@@ -3717,6 +3768,7 @@ class Flow:
         trigger_source: str | None = None,
         thread_ts: str | None = None,
         in_investigation_thread: bool = False,
+        requester: dict | None = None,
         *,
         skill: str | None = None,
         skill_body: str = "",
@@ -3779,7 +3831,7 @@ class Flow:
                 return self._ask_input(
                     cid, session_id, question, user, investigation_id, skill=skill, skill_body=skill_body,
                     in_investigation_thread=in_investigation_thread,
-                    requester_id=requester_id, trigger_source=trigger_source,
+                    requester_id=requester_id, trigger_source=trigger_source, requester=requester,
                 )
 
             res = self.run_agent(

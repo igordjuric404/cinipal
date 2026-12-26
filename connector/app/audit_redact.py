@@ -128,6 +128,7 @@ ACTIVITY_ALLOWLIST: dict[str, frozenset[str]] = {
     "agent_started": frozenset({
         "type", "session_id", "container", "auth", "api_key_source",
         "origin", "trigger_class", "trigger_source", "owner_user_id", "started_by", "turn_id",
+        "requester",
     }),
     "agent_resumed": frozenset({"type", "session_id", "container", "turn"}),
     "agent_retried": frozenset({"type", "turn", "container", "retry", "delay_s"}),
@@ -552,6 +553,22 @@ def _validate_usage_payload(payload: dict[str, Any]) -> None:
         )
 
 
+def _redact_requester(value: Any, *, patterns: dict[str, bool]) -> dict[str, Any] | None:
+    """Keep the M03-12 requester identity, dropping anything outside its small schema."""
+    if not isinstance(value, dict):
+        return None
+    out: dict[str, Any] = {}
+    for key in ("person_id", "api_key_owner_id", "source", "acting_as", "slack_user_id"):
+        item = value.get(key)
+        if item is None and key in ("person_id", "api_key_owner_id") and key in value:
+            out[key] = None
+        elif isinstance(item, str) and item:
+            out[key] = redact_text(item, patterns=patterns, skip_pii=True)
+    if isinstance(value.get("identity_confirmed"), bool):
+        out["identity_confirmed"] = value["identity_confirmed"]
+    return out or None
+
+
 def _redact_seen_before(value: Any, *, patterns: dict[str, bool]) -> dict[str, Any] | None:
     if not isinstance(value, dict):
         return None
@@ -656,6 +673,11 @@ def redact_payload(
                 sb = _redact_seen_before(value, patterns=active_patterns)
                 if sb is not None:
                     cleaned[key] = sb
+                continue
+            if key == "requester":
+                requester = _redact_requester(value, patterns=active_patterns)
+                if requester is not None:
+                    cleaned[key] = requester
                 continue
             if key == "changes":
                 cleaned[key] = _redact_permission_changes(value, patterns=active_patterns)

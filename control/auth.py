@@ -10,11 +10,13 @@ import re
 import secrets
 import uuid
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 
 from fastapi import FastAPI, Request
 from starlette.responses import Response
 from starlette.routing import Match
+
+from common.requester import api_key_requester
 
 from api.errors import ApiError, ErrorCode, error_response
 
@@ -152,6 +154,28 @@ def authenticate_bearer(store: AuthStore, org_id: str, auth_header: str | None, 
         key_kind=api_key.kind,
         key_id=api_key.id,
         auth_method="api_key",
+    )
+
+
+def requester_for_api_key(
+    store: AuthStore,
+    org_id: str,
+    plain_key: str,
+    now: datetime | None = None,
+) -> dict | None:
+    """Resolve a plaintext personal/MCP key to the turn requester of its owner.
+
+    The plaintext key is used only for authentication here and is never put into the
+    returned object. Revoked, malformed, disabled-owner and unknown keys return None;
+    API/MCP routes already refuse the turn because Bearer authentication failed.
+    """
+    checked_at = now or datetime.now(timezone.utc)
+    principal = authenticate_bearer(store, org_id, f"Bearer {plain_key}", checked_at)
+    if principal is None or principal.key_kind is None:
+        return None
+    return api_key_requester(
+        principal.user.id,
+        source="mcp" if principal.key_kind == "mcp" else "api",
     )
 
 

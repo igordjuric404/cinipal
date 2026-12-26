@@ -3,7 +3,7 @@ id: M03-12
 title: Requester identity
 epic: M03
 priority: P1
-status: todo
+status: done
 size: S
 depends_on: [M03-09, M04-02, M04-03, M04-06]
 reqs: [REQ-INT-297, REQ-INT-299]
