@@ -90,6 +90,11 @@ Work in this order:
    - If the action takes a parameter, put it in `fix.params` under its name from the
      service card. Copy the value exactly from a log line. Give only that one parameter.
    - If the action takes no parameter, give `params: {}`.
+   - Include `fix.expected_outcome` (what should change after the fix), `fix.duration`
+     (a human-readable estimate), and `fix.revertible` (true or false) when known.
+     If it is revertible and you know how, give `fix.revert_plan`.
+   - Set `fix.risk_level` to `low`, `medium` or `high` when known. This can raise,
+     but cannot lower, the tool's default risk.
    - Choose `none` if no action on the list removes the cause safely, for example when
      the cause is outside Acme. Then a person decides.
 8. Say how sure you are: `high`, `medium` or `low`.

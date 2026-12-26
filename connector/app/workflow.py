@@ -553,7 +553,8 @@ def investigate_workflow(
                 runtime_id, org_id, investigation_id, cid, body, session_row_id, wf_id, lease_epoch
             )
             prop_info = dbos_propose_fix_step(
-                runtime_id, org_id, investigation_id, cid, rc_info.get("body") or body, status_ts, rc_info, wf_id, lease_epoch
+                runtime_id, org_id, investigation_id, cid, rc_info.get("body") or body, status_ts,
+                {**rc_info, "turn_id": inv_res.get("turn_id")}, wf_id, lease_epoch,
             )
             return {"ok": True, "root_cause": rc_info, "proposal": prop_info}
     finally:
@@ -1004,7 +1005,7 @@ class WorkflowRuntime:
                     cid=cid,
                     body=rc_info.get("body") or body,
                     status_ts=status_ts,
-                    rc_info=rc_info,
+                    rc_info={**rc_info, "turn_id": inv_res.get("turn_id")},
                     workflow_id=wf_id,
                     lease_epoch=lease_epoch,
                 )

@@ -2,6 +2,27 @@
 from app import messages as M
 
 
+def test_fix_approval_card_shows_risk_duration_and_revert_details():
+    _, blocks = M.fix_proposal_message({
+        "action": "rebuild_price_cache", "target": "orders-sync", "reason": "Stale prices",
+        "risk_level": "high", "duration": "2 minutes", "revertible": False,
+        "revert_plan": "Restore the earlier snapshot", "expected_outcome": "Fresh prices",
+    }, "prop-1")
+    card = blocks[0]["text"]["text"]
+    for line in (
+        "*Risk level*: high", "*Duration*: 2 minutes", "*Revertible*: no", "*Why*: Stale prices",
+        "*Revert plan*: Restore the earlier snapshot", "*Expected outcome*: Fresh prices",
+    ):
+        assert line in card
+
+
+def test_fix_approval_card_shows_missing_values():
+    _, blocks = M.fix_proposal_message({"action": "rebuild_price_cache"}, "prop-1")
+    card = blocks[0]["text"]["text"]
+    for label in ("Risk level", "Duration", "Revertible", "Why"):
+        assert f"*{label}*: not given" in card
+
+
 def test_unknown_action_is_not_runnable():
     plan = M.fix_plan({"action": "drop_database"})
     assert not plan["runnable"]

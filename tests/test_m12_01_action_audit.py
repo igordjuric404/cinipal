@@ -77,14 +77,12 @@ def _seed_pending_proposal(store, org_id, *, trigger_class="auto", trigger_sourc
         store, org_id, proposal_id=proposal_id, investigation_id=inv["id"], slack_channel_id=channel, slack_ts="1.1",
         action=fix["action"], target=fix["target"], params=fix["params"], reason=fix["reason"],
     )
-    plan = {"action": fix["action"], "service": "orders-sync", "path": "rebuild-price-cache", "params": fix["params"]}
-    entry = {"state": "pending", "channel": channel, "ts": "1.1", "fix": fix, "plan": plan, "investigation_id": inv["id"]}
-    return channel, proposal_id, inv, entry
+    return channel, proposal_id, inv
 
 
 def test_every_action_state_change_writes_m12_01_audit_fields(world):
     store, org_id = world
-    channel, pid, inv, _ = _seed_pending_proposal(store, org_id, alert_record_id="alert-99")
+    channel, pid, inv = _seed_pending_proposal(store, org_id, alert_record_id="alert-99")
     log = EventLog(store=store, org_id=org_id)
 
     base = {
@@ -229,14 +227,12 @@ def test_execute_splits_timeout_unknown_vs_connection_refused_failed_without_ret
     store, org_id = world
     transport = FakeTransport(exc)
     flow, slack = _make_flow(store, org_id, transport)
-    channel, pid, inv, entry = _seed_pending_proposal(store, org_id)
-    flow.proposals[pid] = entry
+    channel, pid, inv = _seed_pending_proposal(store, org_id)
 
     flow.on_click({"actions": [{"value": pid}], "user": {"id": "U_APPROVER"}}, approve=True)
 
     # Exactly one HTTP call; never retried (REQ-WF-095).
     assert len(transport.requests) == 1
-    assert flow.proposals[pid]["state"] == expected_outcome
     assert proposals.get_proposal(store, org_id, pid)["state"] == expected_outcome
 
     rows = store_audit.list_audit_events(store, org_id, action_id=pid)
@@ -259,8 +255,7 @@ def test_execute_http_status_outcomes(status, expected_outcome):
     resp = FakeResponse(status, b'{"ok": true}') if status == 200 else http_error(status)
     transport = FakeTransport(resp)
     flow, _ = _make_flow(store, DEFAULT_ORG_ID, transport)
-    _, pid, _, entry = _seed_pending_proposal(store, DEFAULT_ORG_ID)
-    flow.proposals[pid] = entry
+    _, pid, _ = _seed_pending_proposal(store, DEFAULT_ORG_ID)
 
     flow.on_click({"actions": [{"value": pid}], "user": {"id": "U1"}}, approve=True)
 
@@ -275,10 +270,9 @@ def test_action_history_groups_by_proposal_id(world):
     store, org_id = world
     transport_ok = FakeTransport(FakeResponse(200, b'{"ok": true}'))
     flow_ok, _ = _make_flow(store, org_id, transport_ok)
-    c1, p1, inv1, e1 = _seed_pending_proposal(
+    c1, p1, inv1 = _seed_pending_proposal(
         store, org_id, trigger_class="human", trigger_source="slack_mention", starter_id="U_STARTER", alert_record_id=None
     )
-    flow_ok.proposals[p1] = e1
     flow_ok.events.add(c1, "fix_proposed", {
         **flow_ok._action_audit_context(c1, inv1["id"]),
         "proposal_id": p1, "action": "rebuild_price_cache", "target": "orders-sync",
@@ -287,8 +281,7 @@ def test_action_history_groups_by_proposal_id(world):
 
     transport_to = FakeTransport(socket.timeout("timed out"))
     flow_to, _ = _make_flow(store, org_id, transport_to)
-    c2, p2, inv2, e2 = _seed_pending_proposal(store, org_id, alert_record_id="alert-77")
-    flow_to.proposals[p2] = e2
+    c2, p2, inv2 = _seed_pending_proposal(store, org_id, alert_record_id="alert-77")
     flow_to.on_click({"actions": [{"value": p2}], "user": {"id": "U_ADMIN2"}}, approve=True)
 
     grouped = action_history.list_action_history_grouped(store, org_id)
@@ -327,9 +320,8 @@ def test_action_history_api_is_admin_only(tmp_path):
     auth_store.create_local_user(org_id, "admin@example.com", hash_password("admin-pass-1234"), role="admin")
     auth_store.create_local_user(org_id, "member@example.com", hash_password("member-pass-1234"), role="member")
 
-    _, pid, _, entry = _seed_pending_proposal(audit_store, org_id, alert_record_id="alert-api")
+    _, pid, _ = _seed_pending_proposal(audit_store, org_id, alert_record_id="alert-api")
     flow, _ = _make_flow(audit_store, org_id, FakeTransport(FakeResponse(200, b'{"ok": true}')))
-    flow.proposals[pid] = entry
     flow.on_click({"actions": [{"value": pid}], "user": {"id": "U_APPROVER"}}, approve=True)
 
     settings = Settings(public_url="http://localhost:3100", dev_insecure_cookies=True, web_dist=tmp_path)

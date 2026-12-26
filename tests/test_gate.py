@@ -77,7 +77,7 @@ def _approve(flow, store, proposal_id: str) -> None:
 
 def _execute(flow, store, proposal_id: str) -> dict:
     row = proposals.get_proposal(store, ORG, proposal_id)
-    return flow._send_fix("C_GATE", flow.proposals[proposal_id], proposal_id, row["decided_by"])
+    return flow._send_fix("C_GATE", flow._proposal_entry(row), proposal_id, row["decided_by"])
 
 
 def _events(flow, kind: str) -> list[dict]:
@@ -210,11 +210,15 @@ def test_read_only_connection_gets_no_proposal():
     assert tx.requests == []
 
 
-@pytest.mark.parametrize("tampered", [{"params": {"pool": "orders-writer-99"}}, {"args_hash": None}])
+@pytest.mark.parametrize("tampered", [{"pool": "orders-writer-99"}, None])
 def test_arguments_that_do_not_match_the_approved_hash_are_refused(tampered):
     flow, store, _pol, tx, _conns, res, _ = _propose()
     _approve(flow, store, res["proposal_id"])
-    store.db.proposals[res["proposal_id"]].update(tampered)
+    row = store.db.proposals[res["proposal_id"]]
+    if tampered is None:
+        row["args_hash"] = None
+    else:
+        row["args"]["params"] = tampered
 
     assert _execute(flow, store, res["proposal_id"])["reason"] == "args_hash_mismatch"
     assert tx.requests == []

@@ -551,12 +551,24 @@ def fix_proposal_message(
     (see fix_plan) has no buttons and says that a person must decide."""
     plan = fix_plan(fix)
     # The agent's action (when not on the list), target and reason are escaped.
-    action = _esc(plan["action"])
-    target = _esc(plan["service"] or fix.get("target") or "?")
+    action = _esc(fix.get("action") or "not given")
+    target = _esc(plan["service"] or fix.get("target") or "not given")
     lines = [":wrench: *Proposed fix* (suggestion)", f"*Action*: `{action}`"]
     if plan["params"]:
         lines.append(f"*Parameter*: {_param_text(plan)}")
-    lines += [f"*Target*: `{target}`", f"*Why*: {_esc(fix.get('reason', ''))}"]
+    revertible = fix.get("revertible")
+    revert_value = {True: "yes", False: "no"}[revertible] if isinstance(revertible, bool) else "not given"
+    lines += [
+        f"*Target*: `{target}`",
+        f"*Risk level*: {_esc(fix.get('risk_level') or 'not given')}",
+        f"*Duration*: {_esc(fix.get('duration') or 'not given')}",
+        f"*Revertible*: {revert_value}",
+        f"*Why*: {_esc(fix.get('reason') or 'not given')}",
+    ]
+    if fix.get("revert_plan"):
+        lines.append(f"*Revert plan*: {_esc(fix['revert_plan'])}")
+    if fix.get("expected_outcome"):
+        lines.append(f"*Expected outcome*: {_esc(fix['expected_outcome'])}")
     if target_warning:
         lines.append(f":warning: *Target mismatch*: {_esc(target_warning)}")
     if not plan["runnable"]:
@@ -564,7 +576,18 @@ def fix_proposal_message(
                      f"I will not run anything. A person must decide what to do._")
         return f"Proposed fix: {action} (needs a person)", [_section("cinipal_fix_proposal", "\n".join(lines))]
     lines.append("*Runs as*: the person who clicks Approve. Nothing runs before that.")
-    blocks = [_section("cinipal_fix_proposal_text", "\n".join(lines)), DIVIDER]
+    blocks = [_section("cinipal_fix_proposal_text", "\n".join(lines))]
+    evidence = fix.get("evidence") or []
+    if evidence:
+        refs = ["*Evidence ledger references*"]
+        for item in evidence:
+            ref = _esc(item["id"])
+            link = item.get("citation_url")
+            label = f"<{_esc(link)}|{ref}>" if link else f"`{ref}`"
+            time_range = f"{_esc(item.get('range_start') or '?')} to {_esc(item.get('range_end') or '?')}"
+            refs.append(f"• {label}: {_esc(item['query'])} ({time_range}); result hash `{_esc(item['result_hash'])}`")
+        blocks.append(_section("cinipal_fix_evidence", "\n".join(refs)))
+    blocks.append(DIVIDER)
     if decision is None:
         blocks.append({
             "type": "actions",

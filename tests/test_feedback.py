@@ -413,16 +413,7 @@ def test_feedback_records_on_finished_and_reset_investigation_while_proposal_sta
     inv = investigations.create_investigation(
         store, DEFAULT_ORG_ID, slack_channel_id="C9", status="closed"
     )
-    fix = {"action": "rebuild_price_cache", "target": "orders-sync", "reason": "stale cache", "params": {}}
     prop_id = "prop-ended123"
-    flow.proposals[prop_id] = {
-        "state": "pending",
-        "channel": "C9",
-        "ts": "1700.9",
-        "fix": fix,
-        "plan": M.fix_plan(fix),
-        "investigation_id": inv["id"],
-    }
     proposals.create_proposal(
         store,
         DEFAULT_ORG_ID,

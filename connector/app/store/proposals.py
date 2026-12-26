@@ -19,23 +19,23 @@ def args_hash(action: str, target: str, params: dict | None) -> str:
 
 
 def _norm_proposal(row: dict) -> dict:
+    args = copy.deepcopy(row["args"])
     return {
-        "id": row["id"],
+        **row,
         "org_id": str(row["org_id"]),
-        "investigation_id": str(row["investigation_id"]),
+        "incident_id": str(row["incident_id"]),
+        "investigation_id": str(row["incident_id"]),
         "step_run_id": str_uuid(row.get("step_run_id")),
-        "slack_channel_id": row["slack_channel_id"],
-        "slack_ts": row["slack_ts"],
-        "action": row["action"],
-        "target": row["target"],
-        "params": copy.deepcopy(row["params"]) if row["params"] is not None else {},
-        "reason": row["reason"],
-        "state": row["state"],
-        "created_at": row["created_at"],
-        "decided_by": row["decided_by"],
-        "decided_at": row["decided_at"],
-        "frozen_permission": row.get("frozen_permission"),
-        "args_hash": row.get("args_hash"),
+        "connection_id": str_uuid(row.get("connection_id")),
+        "slack_channel_id": row["channel_id"],
+        "slack_ts": row["card_ts"],
+        "args": args,
+        "action": args["action"],
+        "target": args["target"],
+        "params": args["params"],
+        "evidence": copy.deepcopy(row["evidence"]),
+        "requested_by": copy.deepcopy(row["requested_by"]),
+        "frozen_permission": row["permission_at_request"],
     }
 
 
@@ -54,62 +54,75 @@ def create_proposal(
     state: str = "pending",
     step_run_id: str | None = None,
     frozen_permission: str | None = None,
+    tool_id: str | None = None,
+    connection_id: str | None = None,
+    evidence: list[dict] | None = None,
+    source: str | None = None,
+    expected_outcome: str | None = None,
+    risk_level: str | None = None,
+    duration_estimate: str | None = None,
+    revertible: bool | None = None,
+    revert_plan: str | None = None,
+    requested_by: dict | None = None,
+    expires_at=None,
 ) -> dict:
-    params_val = copy.deepcopy(params) if params is not None else {}
-    hashed = args_hash(action, target, params_val)
-    effective_step_run_id = step_run_id if step_run_id is not None else current_step_run_id()
+    args = {"action": action, "target": target, "params": copy.deepcopy(params or {})}
+    row = {
+        "id": proposal_id,
+        "org_id": org_id,
+        "incident_id": investigation_id,
+        "step_run_id": step_run_id if step_run_id is not None else current_step_run_id(),
+        "channel_id": slack_channel_id,
+        "card_ts": slack_ts,
+        "tool_id": tool_id or action,
+        "connection_id": connection_id,
+        "args": args,
+        "args_hash": args_hash(**args),
+        "reason": reason,
+        "evidence": copy.deepcopy(evidence or []),
+        "source": source or slack_channel_id,
+        "expected_outcome": expected_outcome,
+        "risk_level": risk_level,
+        "duration_estimate": duration_estimate,
+        "revertible": revertible,
+        "revert_plan": revert_plan,
+        "requested_by": copy.deepcopy(requested_by or {}),
+        "permission_at_request": frozen_permission,
+        "state": state,
+        "expires_at": expires_at,
+    }
     if store.is_memory:
         with store.db.lock:
-            row = {
-                "id": proposal_id,
-                "org_id": org_id,
-                "investigation_id": investigation_id,
-                "step_run_id": effective_step_run_id,
-                "slack_channel_id": slack_channel_id,
-                "slack_ts": slack_ts,
-                "action": action,
-                "target": target,
-                "params": params_val,
-                "reason": reason,
-                "state": state,
-                "created_at": now_utc(),
-                "decided_by": None,
-                "decided_at": None,
-                "frozen_permission": frozen_permission,
-                "args_hash": hashed,
-            }
+            if proposal_id in store.db.proposals:
+                raise ValueError("duplicate approval request id")
+            row.update(created_at=now_utc(), decided_by=None, decided_at=None)
             store.db.proposals[proposal_id] = row
             return _norm_proposal(row)
 
+    values = tuple(Jsonb(v) if isinstance(v, (dict, list)) else v for v in row.values())
+    placeholders = ", ".join(["%s"] * len(values))
     with store.connection() as conn:
         row = conn.execute(
-            """
-            INSERT INTO proposals (
-                id, org_id, investigation_id, step_run_id, slack_channel_id, slack_ts,
-                action, target, params, reason, state, frozen_permission, args_hash
-            )
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-            RETURNING id, org_id, investigation_id, step_run_id, slack_channel_id, slack_ts,
-                      action, target, params, reason, state, created_at, decided_by, decided_at,
-                      frozen_permission, args_hash
-            """,
-            (
-                proposal_id,
-                org_id,
-                investigation_id,
-                effective_step_run_id,
-                slack_channel_id,
-                slack_ts,
-                action,
-                target,
-                Jsonb(params_val),
-                reason,
-                state,
-                frozen_permission,
-                hashed,
-            ),
+            f"INSERT INTO approval_requests ({', '.join(row)}) VALUES ({placeholders}) RETURNING *",
+            values,
         ).fetchone()
     return _norm_proposal(row)
+
+
+def set_card_ts(store, org_id: str, proposal_id: str, card_ts: str) -> dict | None:
+    if store.is_memory:
+        with store.db.lock:
+            row = store.db.proposals.get(proposal_id)
+            if not row or row["org_id"] != org_id:
+                return None
+            row["card_ts"] = card_ts
+            return _norm_proposal(row)
+    with store.connection() as conn:
+        row = conn.execute(
+            "UPDATE approval_requests SET card_ts = %s WHERE org_id = %s AND id = %s RETURNING *",
+            (card_ts, org_id, proposal_id),
+        ).fetchone()
+    return _norm_proposal(row) if row else None
 
 
 def get_proposal(store, org_id: str, proposal_id: str) -> dict | None:
@@ -122,10 +135,7 @@ def get_proposal(store, org_id: str, proposal_id: str) -> dict | None:
     with store.connection() as conn:
         row = conn.execute(
             """
-            SELECT id, org_id, investigation_id, step_run_id, slack_channel_id, slack_ts,
-                   action, target, params, reason, state, created_at, decided_by, decided_at,
-                   frozen_permission, args_hash
-            FROM proposals
+            SELECT * FROM approval_requests
             WHERE org_id = %s AND id = %s
             """,
             (org_id, proposal_id),
@@ -148,8 +158,8 @@ def list_proposals(
                 for r in store.db.proposals.values()
                 if r["org_id"] == org_id
                 and (state is None or r["state"] == state)
-                and (slack_channel_id is None or r["slack_channel_id"] == slack_channel_id)
-                and (investigation_id is None or r["investigation_id"] == investigation_id)
+                and (slack_channel_id is None or r["channel_id"] == slack_channel_id)
+                and (investigation_id is None or r["incident_id"] == investigation_id)
             ]
             rows.sort(key=lambda r: r["created_at"])
             return rows
@@ -160,16 +170,12 @@ def list_proposals(
         clauses.append("state = %s")
         params.append(state)
     if slack_channel_id is not None:
-        clauses.append("slack_channel_id = %s")
+        clauses.append("channel_id = %s")
         params.append(slack_channel_id)
     if investigation_id is not None:
-        clauses.append("investigation_id = %s")
+        clauses.append("incident_id = %s")
         params.append(investigation_id)
-    sql = (
-        "SELECT id, org_id, investigation_id, step_run_id, slack_channel_id, slack_ts, "
-        "action, target, params, reason, state, created_at, decided_by, decided_at, frozen_permission, args_hash "
-        f"FROM proposals WHERE {' AND '.join(clauses)} ORDER BY created_at ASC"
-    )
+    sql = f"SELECT * FROM approval_requests WHERE {' AND '.join(clauses)} ORDER BY created_at ASC"
     with store.connection() as conn:
         rows = conn.execute(sql, params).fetchall()
     return [_norm_proposal(r) for r in rows]
@@ -201,14 +207,12 @@ def update_proposal_state(
     with store.connection() as conn:
         row = conn.execute(
             """
-            UPDATE proposals
+            UPDATE approval_requests
             SET state = %s,
                 decided_by = COALESCE(%s::text, decided_by),
                 decided_at = COALESCE(%s::timestamptz, decided_at)
             WHERE org_id = %s AND id = %s
-            RETURNING id, org_id, investigation_id, step_run_id, slack_channel_id, slack_ts,
-                      action, target, params, reason, state, created_at, decided_by, decided_at,
-                      frozen_permission, args_hash
+            RETURNING *
             """,
             (state, decided_by, effective_decided_at, org_id, proposal_id),
         ).fetchone()
@@ -242,14 +246,12 @@ def claim_proposal(
     with store.connection() as conn:
         row = conn.execute(
             """
-            UPDATE proposals
+            UPDATE approval_requests
             SET state = %s,
                 decided_by = COALESCE(%s::text, decided_by),
                 decided_at = COALESCE(%s::timestamptz, decided_at)
             WHERE org_id = %s AND id = %s AND state = 'pending'
-            RETURNING id, org_id, investigation_id, step_run_id, slack_channel_id, slack_ts,
-                      action, target, params, reason, state, created_at, decided_by, decided_at,
-                      frozen_permission, args_hash
+            RETURNING *
             """,
             (state, decided_by, effective_decided_at, org_id, proposal_id),
         ).fetchone()
@@ -263,7 +265,7 @@ def end_pending_for_channel(store, org_id: str, slack_channel_id: str) -> list[d
             for row in store.db.proposals.values():
                 if (
                     row["org_id"] == org_id
-                    and row["slack_channel_id"] == slack_channel_id
+                    and row["channel_id"] == slack_channel_id
                     and row["state"] == "pending"
                 ):
                     row["state"] = "ended"
@@ -273,12 +275,10 @@ def end_pending_for_channel(store, org_id: str, slack_channel_id: str) -> list[d
     with store.connection() as conn:
         rows = conn.execute(
             """
-            UPDATE proposals
+            UPDATE approval_requests
             SET state = 'ended'
-            WHERE org_id = %s AND slack_channel_id = %s AND state = 'pending'
-            RETURNING id, org_id, investigation_id, step_run_id, slack_channel_id, slack_ts,
-                      action, target, params, reason, state, created_at, decided_by, decided_at,
-                      frozen_permission, args_hash
+            WHERE org_id = %s AND channel_id = %s AND state = 'pending'
+            RETURNING *
             """,
             (org_id, slack_channel_id),
         ).fetchall()
