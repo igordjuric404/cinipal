@@ -26,6 +26,7 @@ from .errors import ApiError, ErrorCode, register_error_handlers
 from .investigations import InMemoryInvestigationRepository
 from .knowledge_files import InMemoryKnowledgeFileStore
 from .mcp import build_mcp_tool_registry, handle_mcp_jsonrpc
+from .postmortems import InMemoryPostmortemRepository, validate_web_request
 from .sessions import SessionRepository
 
 # The event log under /api/v0 is the legacy surface and is marked beta with this header.
@@ -42,6 +43,15 @@ class StartInvestigationRequest(BaseModel):
     source: str | None = None
     alertId: str | None = None
     labels: dict[str, str] | None = None
+
+
+class CreatePostmortemRequest(BaseModel):
+    description: str | None = None
+    channel_url: str | None = None
+
+
+class EditPostmortemRequest(BaseModel):
+    instruction: str = ""
 
 
 class CreateChatRequest(BaseModel):
@@ -68,6 +78,7 @@ def create_app(
     chat_repo: InMemoryChatRepository | None = None,
     session_repo: SessionRepository | None = None,
     session_agent_runner: Callable[[dict], object] | None = None,
+    postmortem_repo: InMemoryPostmortemRepository | None = None,
     org_id: str = "00000000-0000-0000-0000-000000000001",
     clock: Callable[[], datetime] | None = None,
 ) -> FastAPI:
@@ -221,6 +232,21 @@ def create_app(
         @app.get("/api/v1/investigations/{canvas_id}")
         def get_investigation(canvas_id: str, principal=Depends(rest_dep)):
             return inv_repo.get_investigation(org_id, canvas_id)
+
+        pm_repo = postmortem_repo or InMemoryPostmortemRepository()
+
+        @app.post("/api/v1/postmortems")
+        def create_postmortem(body: CreatePostmortemRequest, principal=Depends(rest_dep)):
+            validate_web_request(body.description, body.channel_url)
+            return pm_repo.create(org_id, body.description or "", body.channel_url or "")
+
+        @app.get("/api/v1/postmortems/{proposal_id}")
+        def get_postmortem(proposal_id: str, principal=Depends(rest_dep)):
+            return pm_repo.get(org_id, proposal_id)
+
+        @app.post("/api/v1/postmortems/{proposal_id}/edit")
+        def edit_postmortem(proposal_id: str, body: EditPostmortemRequest, principal=Depends(rest_dep)):
+            return pm_repo.edit(org_id, proposal_id, body.instruction)
 
         chats = chat_repo or InMemoryChatRepository()
 

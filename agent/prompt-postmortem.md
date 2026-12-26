@@ -10,6 +10,7 @@ Input:
 - `initial_investigation`: the first analysis, as posted before any fix.
 - `template`: the Markdown template of the postmortem. Its headings are the sections.
 - `description`: a person's description of the incident, when there is one.
+- `steering`: optional steering text from a person who asked for the postmortem.
 
 Rules:
 

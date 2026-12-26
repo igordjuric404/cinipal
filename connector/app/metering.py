@@ -59,6 +59,7 @@ TURN_TO_BILLABLE_ACTION: dict[str, str] = {
     "verify": "incident",
     "runbook": "task",
     "postmortem": "task",
+    "postmortem_edit": "task",
     "review": "task",
     "schedule": "task",
     "triage": "triage",

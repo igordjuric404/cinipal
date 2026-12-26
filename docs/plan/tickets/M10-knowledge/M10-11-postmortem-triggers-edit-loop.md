@@ -3,7 +3,7 @@ id: M10-11
 title: Postmortem triggers, requests and edit loop
 epic: M10
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M10-10, M10-03]
 reqs: [REQ-ENG-091, REQ-ENG-092, REQ-WF-069, REQ-WF-070, REQ-WF-071, REQ-WF-075]
@@ -30,13 +30,13 @@ Post a draft postmortem into the incident channel when the room agrees the incid
 
 ## Acceptance criteria
 
-- [ ] When the agreement signal is true, one postmortem draft is posted with the reason line (REQ-WF-069).
-- [ ] A mention after resolution produces a draft that uses the steering text (REQ-WF-070, REQ-ENG-092).
-- [ ] A mention before resolution produces "not resolved yet" and no postmortem turn.
-- [ ] A web request with only a description, only a channel link, or both creates a draft; with neither, it returns 400 (REQ-WF-071).
-- [ ] A follow-up edit rewrites only the named section and creates a new version; the old version is still readable (REQ-WF-075).
-- [ ] Every postmortem result is a `proposed` draft and nothing is saved before Approve (blueprint rule 3, M10-03).
-- [ ] An agreement signal that is not true (for example still investigating) posts nothing.
+- [x] When the agreement signal is true, one postmortem draft is posted with the reason line (REQ-WF-069).
+- [x] A mention after resolution produces a draft that uses the steering text (REQ-WF-070, REQ-ENG-092).
+- [x] A mention before resolution produces "not resolved yet" and no postmortem turn.
+- [x] A web request with only a description, only a channel link, or both creates a draft; with neither, it returns 400 (REQ-WF-071).
+- [x] A follow-up edit rewrites only the named section and creates a new version; the old version is still readable (REQ-WF-075).
+- [x] Every postmortem result is a `proposed` draft and nothing is saved before Approve (blueprint rule 3, M10-03).
+- [x] An agreement signal that is not true (for example still investigating) posts nothing.
 
 ## Tests
 

@@ -29,6 +29,7 @@ from .api import sessions as sessions_api
 from .api import tools as tools_api
 from .api import retention as retention_api
 from .api import usage as usage_api
+from .api import postmortems as postmortems_api
 from .api import usage_settings as usage_settings_api
 from .audit import is_v1_api_path, record_api_request
 from .auth import (
@@ -202,6 +203,7 @@ def create_app(settings: Settings, store: AuthStore, org_id: str, *, oidc: OidcC
     app.include_router(evidence_api.router)
     app.include_router(usage_api.router)
     app.include_router(usage_settings_api.router)
+    app.include_router(postmortems_api.router)
     app.include_router(retention_api.router)
     app.include_router(mcp.router)
     app.include_router(mcp.well_known_router)

@@ -393,6 +393,55 @@ def update_proposal_metadata(
     return _norm(row) if row else None
 
 
+def revise_proposed_body(
+    store,
+    org_id: str,
+    proposal_id: str,
+    *,
+    body: str,
+    metadata_patch: dict | None = None,
+) -> dict:
+    """Replace the body of a `proposed` draft and keep the previous text in metadata."""
+    text = str(body or "")
+    if store.is_memory:
+        with store.db.lock:
+            row = _find_memory_row(store, org_id, proposal_id)
+            if not row:
+                raise ProposalError(f"proposal {proposal_id!r} not found")
+            if row["state"] != "proposed":
+                raise InvalidProposalTransitionError(
+                    f"proposal {proposal_id!r} is {row['state']!r}, not 'proposed'"
+                )
+            row["body"] = text
+            if metadata_patch:
+                row["metadata"].update(copy.deepcopy(metadata_patch))
+            return _norm(row)
+
+    existing = get_proposal(store, org_id, proposal_id)
+    if not existing:
+        raise ProposalError(f"proposal {proposal_id!r} not found")
+    if existing["state"] != "proposed":
+        raise InvalidProposalTransitionError(
+            f"proposal {proposal_id!r} is {existing['state']!r}, not 'proposed'"
+        )
+    meta = dict(existing["metadata"])
+    if metadata_patch:
+        meta.update(metadata_patch)
+    with store.connection() as conn:
+        row = conn.execute(
+            f"""
+            UPDATE knowledge_proposals
+            SET body = %s, metadata = %s
+            WHERE org_id = %s AND id = %s AND state = 'proposed'
+            RETURNING {_COLUMNS}
+            """,
+            (text, Jsonb(meta), org_id, existing["id"]),
+        ).fetchone()
+    if row is None:
+        raise InvalidProposalTransitionError(f"proposal {proposal_id!r} is no longer in 'proposed' state")
+    return _norm(row)
+
+
 def approve_proposal(
     store,
     org_id: str,

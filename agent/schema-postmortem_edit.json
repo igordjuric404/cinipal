@@ -1,0 +1,11 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CinipalPostmortemEdit",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["section", "text"],
+  "properties": {
+    "section": { "type": "string", "minLength": 1 },
+    "text": { "type": "string", "minLength": 1 }
+  }
+}

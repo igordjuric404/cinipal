@@ -41,6 +41,7 @@ describe("Knowledge page (M04-08 + Wave 1C parity)", () => {
     ]);
     expect(tabs[0]).toHaveAttribute("aria-selected", "true");
     expect(await screen.findByLabelText("1 pending")).toBeVisible();
+    expect(screen.getByRole("heading", { name: "Request a postmortem" })).toBeVisible();
 
     const nav = within(screen.getByRole("navigation", { name: "Main" }));
     expect(nav.getByRole("link", { name: "Knowledge" })).toBeVisible();
@@ -352,5 +353,16 @@ describe("Knowledge page (M04-08 + Wave 1C parity)", () => {
     server.use(http.get("/api/v1/knowledge/files", () => HttpResponse.json({ items: [], next_cursor: null })));
     await user.click(retry);
     expect(await screen.findByText("No knowledge files yet")).toBeVisible();
+  });
+
+  it("creates a postmortem draft from a description and keeps it proposed after an edit", async () => {
+    const { user } = renderApp("/knowledge", "member");
+    expect(await screen.findByRole("heading", { name: "Request a postmortem" })).toBeVisible();
+    await user.type(screen.getByLabelText("Postmortem description"), "Checkout showed stale prices.");
+    await user.click(screen.getByRole("button", { name: "Create draft" }));
+    expect(await screen.findByText(/is proposed, version 1/)).toBeVisible();
+    await user.type(screen.getByLabelText("Postmortem edit instruction"), "Explain the Timeline");
+    await user.click(screen.getByRole("button", { name: "Save edit as draft" }));
+    expect(await screen.findByText(/is proposed, version 2/)).toBeVisible();
   });
 });

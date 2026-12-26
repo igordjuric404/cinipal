@@ -33,6 +33,9 @@ UNTRUSTED_KEYS: frozenset[str] = frozenset(
         "memories",
         "channel_record",
         "initial_investigation",
+        "steering",
+        "instruction",
+        "current_draft",
     }
 )
 

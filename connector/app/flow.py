@@ -86,6 +86,7 @@ from .store import hypotheses as store_hypotheses
 from .store import intake as store_intake
 from .store import investigations as store_investigations
 from .store import knowledge as store_knowledge
+from .store import knowledge_proposals as store_knowledge_proposals
 from .store import ledger as store_ledger
 from .store import limits as store_limits
 from .store import proposals as store_proposals
@@ -204,6 +205,7 @@ class Flow:
         self.triage_escalating: set[str] = set()  # investigation ids with a Continue Investigation run starting
         self.channel_settings: dict[str, dict] = {}  # channel id -> {proactive_posting, pin_summary, ...}
         self.summary_ts: dict[str, str] = {}  # channel id -> ts of the single agent summary message
+        self.pending_postmortem_edits: set[str] = set()  # channels waiting for a postmortem follow-up
         self.summary_lines: dict[str, str] = {}  # channel id -> latest text shown in the summary message
         self.scratchpad_retries: set[tuple[str, str]] = set()  # (channel_id, turn) marked for one retry
         self.decision_store = DecisionStore()  # M12-12: triage decision counts for chat queries
@@ -1190,7 +1192,7 @@ class Flow:
                             self.store,
                             self.org_id,
                             step_run_id,
-                            result=verify.redact_result(res) if turn in (verify.TURN, postmortem.TURN) else res,
+                            result=verify.redact_result(res) if turn in (verify.TURN, postmortem.TURN, postmortem.EDIT_TURN) else res,
                             worker_id=worker_id,
                             lease_epoch=lease_epoch,
                         )
@@ -2785,6 +2787,8 @@ class Flow:
             self.tasks.closed(row["id"], ActionState.EXPIRED)
             self._sync_closed_card(row, text)
         self.events.add(cid, "proposals_ended", {"reset": reset, "pending_proposals": len(stale)})
+        if not reset:
+            self.maybe_post_postmortem(cid)
 
     def _prefer_rollback(self, fix: dict) -> dict:
         action = str(fix.get("action") or "")
@@ -3043,6 +3047,7 @@ class Flow:
         res = self._verify_fix(cid, inv_id, info, session_id, self.next_container(cid, "verify"))
         if res.get("recovered"):
             self.runbooks.draft(cid, info["fix"], user_id, investigation_id=inv_id)
+            self.after_fix_verified(cid)
 
     def run_execute_fix_step(self, row: dict, workflow_id: str, _step_run: dict) -> dict:
         """The fix of a task (tasks.py): `row` is its approved proposal."""
@@ -3384,15 +3389,212 @@ class Flow:
             )
             return None
 
-    def draft_postmortem(self, cid: str, *, template_skill: str | None = None, description: str = "") -> dict:
+    def draft_postmortem(self, cid: str, *, template_skill: str | None = None, description: str = "",
+                         source: str = "investigation") -> dict:
         """M10-10: a postmortem draft for the caller to show. Posts nothing."""
         def run(input_obj, inv_id):
             return self.run_agent(cid, postmortem.TURN, lambda: input_obj, lambda *_: None, investigation_id=inv_id)
 
+        name = ""
+        try:
+            name = self.channel_name(cid) if cid and not str(cid).startswith("web-") else ""
+        except Exception:
+            name = ""
         return postmortem.generate(
             self.store, self.org_id, cid, run_turn=run, template_skill=template_skill,
-            description=description, channel_name=self.channel_name(cid),
+            description=description, channel_name=name or cid, source=source,
         )
+
+    def channel_events(self, cid: str) -> list[dict]:
+        return store_events.list_events(self.store, self.org_id, incident_id=cid)
+
+    def postmortem_skill_names(self) -> tuple[str, ...]:
+        names = ["postmortem"]
+        try:
+            for skill, _ in self.skills.published_commands():
+                if "postmortem" in str(skill).lower():
+                    names.append(skill)
+        except Exception:
+            pass
+        return tuple(dict.fromkeys(names))
+
+    def record_agreement(self, cid: str, kind: str, data: dict | None = None) -> None:
+        if not cid:
+            return
+        self.events.add(cid, kind, data or {})
+
+    def after_fix_verified(self, cid: str) -> None:
+        """After verify recovered: offer Resolve, and post a draft only when the room agreed."""
+        events = self.channel_events(cid)
+        if not postmortem.agreed(events):
+            try:
+                self.post(cid, postmortem.resolve_message(), proactive=True)
+            except Exception as e:
+                print(f"could not post Resolve: {M.redact(e)}", flush=True)
+            return
+        self.maybe_post_postmortem(cid)
+
+    def maybe_post_postmortem(self, cid: str) -> dict | None:
+        """Proactive trigger: post one draft when `postmortem.agreed` is true."""
+        events = self.channel_events(cid)
+        reason = postmortem.agreement_reason(events)
+        if not reason:
+            return None
+        existing = postmortem.latest_proposal(self.store, self.org_id, cid)
+        if existing and existing.get("state") == "proposed" and (existing.get("metadata") or {}).get("posted"):
+            return existing
+        out = self.draft_postmortem(cid)
+        if not out.get("ok"):
+            print(f"postmortem draft failed for {cid}: {out.get('error')}", flush=True)
+            return None
+        return self.post_postmortem_draft(cid, out["proposal"], reason=f"Posting a postmortem draft because {reason}.")
+
+    def post_postmortem_draft(self, cid: str, proposal: dict, *, reason: str = "", thread_ts: str | None = None) -> dict:
+        thread = thread_ts or self.summary_ts.get(cid) or ""
+        msg = postmortem.draft_message(proposal, reason=reason)
+        ts = None
+        try:
+            if cid and not str(cid).startswith("web-"):
+                ts = self.reply(cid, thread, msg) if thread else self.post(cid, msg, proactive=True)
+                if thread:
+                    self.post(cid, postmortem.pointer_message(), proactive=True)
+        except Exception as e:
+            print(f"could not post postmortem draft: {M.redact(e)}", flush=True)
+        patch = {"posted": True, "reason": reason, "thread_ts": thread or ts, "incident_id": cid}
+        updated = store_knowledge_proposals.update_proposal_metadata(
+            self.store, self.org_id, proposal["id"], slack_ts=ts, metadata_patch=patch,
+        ) or proposal
+        self.events.add(cid, "postmortem_draft_posted", {
+            "proposal_id": updated["id"], "reason": reason, "message_ts": ts, "thread_ts": thread,
+        })
+        return updated
+
+    def request_postmortem(self, *, description: str = "", channel_url: str = "", cid: str = "",
+                           source: str = "chat", post: bool = True) -> dict:
+        parsed = postmortem.validate_web_request(description, channel_url or None)
+        if cid and not parsed.get("ok"):
+            parsed = {"ok": True, "description": (description or "")[: postmortem.STEERING_MAX],
+                      "channel_url": "", "channel_id": cid}
+        if not parsed.get("ok"):
+            return parsed
+        incident_id = parsed.get("channel_id") or cid or f"web-{uuid.uuid4().hex[:12]}"
+        out = self.draft_postmortem(incident_id, description=parsed.get("description") or description, source=source)
+        if not out.get("ok"):
+            return out
+        proposal = out["proposal"]
+        if post and parsed.get("channel_id"):
+            proposal = self.post_postmortem_draft(
+                parsed["channel_id"], proposal,
+                reason="Posting a postmortem draft because it was requested.",
+            )
+        return {"ok": True, "proposal": proposal, "markdown": out["markdown"], "draft": out["draft"]}
+
+    def edit_postmortem(self, proposal_id: str, instruction: str, cid: str = "", post: bool = True) -> dict:
+        def run(input_obj, inv_id):
+            channel = cid or "postmortem"
+            return self.run_agent(channel, postmortem.EDIT_TURN, lambda: input_obj, lambda *_: None,
+                                  investigation_id=inv_id)
+
+        out = postmortem.edit_draft(
+            self.store, self.org_id, proposal_id, instruction=instruction, run_turn=run, incident_id=cid,
+        )
+        if out.get("ok") and post and cid:
+            proposal = out["proposal"]
+            thread = (proposal.get("metadata") or {}).get("thread_ts") or self.summary_ts.get(cid) or ""
+            try:
+                ts = self.reply(cid, thread, postmortem.draft_message(
+                    proposal, reason=f"Updated the {out['section']} section. This is still a draft.",
+                )) if thread else self.post(cid, postmortem.draft_message(proposal), proactive=True)
+                store_knowledge_proposals.update_proposal_metadata(
+                    self.store, self.org_id, proposal["id"], slack_ts=ts,
+                )
+            except Exception as e:
+                print(f"could not post edited postmortem: {M.redact(e)}", flush=True)
+        return out
+
+    def on_resolve_click(self, body: dict) -> None:
+        cid = (body.get("channel") or {}).get("id") or ""
+        user = (body.get("user") or {}).get("id") or ""
+        if not cid:
+            return
+        self.record_agreement(cid, "resolve_clicked", {"user_id": user, "source": "resolve_button"})
+        self.maybe_post_postmortem(cid)
+
+    def on_postmortem_edit_click(self, body: dict) -> None:
+        cid = (body.get("channel") or {}).get("id") or ""
+        thread = ((body.get("container") or {}).get("thread_ts")
+                  or (body.get("message") or {}).get("thread_ts")
+                  or self.summary_ts.get(cid) or "")
+        if cid:
+            with self.lock:
+                self.pending_postmortem_edits.add(cid)
+        try:
+            self.reply(cid, thread, M.status_message(
+                "Reply in this thread with the section to change, for example: explain the Timeline.",
+            )) if thread else self.post(cid, M.status_message(
+                "Reply in this thread with the section to change.",
+            ))
+        except Exception as e:
+            print(f"could not prompt for a postmortem edit: {M.redact(e)}", flush=True)
+
+    def handle_postmortem_mention(self, cid: str, ts: str, thread_ts: str, user: str, question: str) -> bool:
+        """True when this mention was a postmortem request (handled here)."""
+        skills = self.postmortem_skill_names()
+        if not postmortem.is_request(question, skills):
+            return False
+        events = self.channel_events(cid)
+        if not postmortem.agreed(events):
+            try:
+                self.reply(cid, thread_ts, M.status_message(postmortem.NOT_RESOLVED))
+            except Exception as e:
+                print(f"could not reply not resolved: {M.redact(e)}", flush=True)
+                return True
+            with self.lock:
+                self.asked.add((cid, ts))
+            self.events.add(cid, "postmortem_refused", {"ts": ts, "reason": "not_resolved", "user": user})
+            return True
+        steering = postmortem.steering_text(question, skills)
+        try:
+            reply_ts = self.reply(cid, thread_ts, M.status_message("Drafting a postmortem..."))
+        except Exception as e:
+            print(f"could not ack postmortem request: {M.redact(e)}", flush=True)
+            return True
+        with self.lock:
+            self.asked.add((cid, ts))
+        self.events.add(cid, "postmortem_requested", {"ts": ts, "user": user, "steering": steering})
+        self.start(self.finish_postmortem_request, cid, thread_ts, reply_ts, steering)
+        return True
+
+    def finish_postmortem_request(self, cid: str, thread_ts: str, reply_ts: str, steering: str) -> None:
+        out = self.draft_postmortem(cid, description=steering, source="chat")
+        if not out.get("ok"):
+            self.update_quiet(cid, reply_ts, M.status_message(f"I could not draft a postmortem: {out.get('error')}"))
+            return
+        proposal = self.post_postmortem_draft(
+            cid, out["proposal"],
+            reason="Posting a postmortem draft because it was requested.",
+            thread_ts=thread_ts,
+        )
+        self.update_quiet(cid, reply_ts, M.status_message(
+            f"Postmortem draft version {(proposal.get('metadata') or {}).get('version') or 1} is ready. "
+            "Nothing is saved until Approve.",
+        ))
+
+    def handle_postmortem_followup(self, cid: str, thread_ts: str, text: str) -> bool:
+        proposal = postmortem.latest_proposal(self.store, self.org_id, cid)
+        if not proposal or proposal.get("state") != "proposed":
+            return False
+        draft_thread = (proposal.get("metadata") or {}).get("thread_ts") or proposal.get("slack_ts") or ""
+        if not draft_thread or thread_ts not in (draft_thread, proposal.get("slack_ts")):
+            return False
+        with self.lock:
+            pending = cid in self.pending_postmortem_edits
+            if pending:
+                self.pending_postmortem_edits.discard(cid)
+        if not pending and not postmortem.mentioned_section(text, proposal.get("body") or ""):
+            return False
+        self.start(self.edit_postmortem, proposal["id"], text, cid, True)
+        return True
 
     def _verify_fix(self, cid: str, inv_id: str | None, info: dict, session_id: str, verify_name: str) -> dict:
         """Resume the agent session to check the fix, and post what it found."""
@@ -3810,6 +4012,8 @@ class Flow:
                 or user == self.bot_user_id or event.get("subtype") or event.get("bot_id")
                 or re.search(rf"<@{re.escape(self.bot_user_id)}(?:\|[^>]*)?>", text)):
             return
+        if self.handle_postmortem_followup(cid, thread_ts, text):
+            return
         inv = self._investigation_for_reply(cid, thread_ts)
         if inv is None:
             return
@@ -3904,6 +4108,8 @@ class Flow:
         if self._setup_gate_open(cid, thread_ts=thread_ts, user=user, ts=ts):
             with self.lock:
                 self.asked.add((cid, ts))
+            return
+        if correction_investigation is None and self.handle_postmortem_mention(cid, ts, thread_ts, user, question):
             return
 
         thread_inv = (

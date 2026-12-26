@@ -268,6 +268,7 @@ def generate(
     template_skill: str | None = None,
     description: str = "",
     channel_name: str = "",
+    source: str = "investigation",
 ) -> dict:
     """Draft a postmortem. `run_turn(input, investigation_id)` runs the agent turn.
 
@@ -286,6 +287,7 @@ def generate(
         "initial_investigation": json.dumps(investigation, default=str)[:MAX_INVESTIGATION_CHARS],
         "template": template or DEFAULT_TEMPLATE,
         "description": description,
+        "steering": description,
     }, investigation_id)
     if not res.get("ok") or not isinstance(res.get("result"), Mapping):
         return {"ok": False, "error": res.get("error") or "the postmortem turn gave no result"}
@@ -298,12 +300,319 @@ def generate(
         store,
         org_id,
         kind="postmortem",
-        source="investigation",
+        source=source if source in ("investigation", "chat", "integration") else "investigation",
         target_path=f"incidents/postmortem-{kb.clean_id(incident_id) or 'incident'}.md",
         title=f"Postmortem: {title}",
         body=markdown,
         investigation_id=investigation_id,
-        slack_channel_id=incident_id,
-        metadata={"draft": draft, "template_skill": template_skill if template else None},
+        slack_channel_id=incident_id if incident_id and not str(incident_id).startswith("web-") else None,
+        metadata={
+            "draft": draft,
+            "template_skill": template_skill if template else None,
+            "version": 1,
+            "versions": [{"version": 1, "body": markdown}],
+            "steering": description,
+        },
     )
     return {"ok": True, "draft": draft, "markdown": markdown, "proposal": proposal}
+
+
+# ---------- M10-11: agreement, requests, posting and the edit loop ----------
+
+EDIT_TURN = "postmortem_edit"
+STEERING_MAX = 2000
+NOT_RESOLVED = "not resolved yet"
+RESOLVE_ACTION = "incident_resolve"
+EDIT_ACTION = "postmortem_edit"
+AGREE_RESOLVE = frozenset({"incident_resolved", "resolve_clicked", "resolved"})
+AGREE_ARCHIVE = frozenset({"incident_archived", "channel_archived", "archived"})
+REQUEST_RE = re.compile(r"\bpost[- ]?mortems?\b", re.I)
+CHANNEL_URL_RE = re.compile(
+    r"(?:https?://)?(?:[a-z0-9-]+\.)?slack\.com/archives/([A-Z0-9]+)|<#([A-Z0-9]+)(?:\|[^>]*)?>|\b([CGD][A-Z0-9]{8,})\b",
+    re.I,
+)
+HEADING_RE = re.compile(r"^(#{1,6})[ \t]+(.+?)[ \t#]*$", re.M)
+
+
+def _event_type(event: Mapping) -> str:
+    return str(event.get("type") or "")
+
+
+def _event_data(event: Mapping) -> dict:
+    data = event.get("data")
+    return data if isinstance(data, Mapping) else {}
+
+
+def agreed(channel_events: list[dict]) -> bool:
+    """True when the room agreed the incident is closed (D15: Resolve click, judge resolve, or archive)."""
+    return agreement_reason(channel_events) is not None
+
+
+def agreement_reason(channel_events: list[dict]) -> str | None:
+    """Why the room counts as agreed, or None while the incident is still open."""
+    for event in channel_events or []:
+        kind = _event_type(event)
+        data = _event_data(event)
+        how = str(data.get("how") or data.get("end_kind") or "").lower()
+        topic = str(data.get("topic") or data.get("text") or "").lower()
+        if kind in AGREE_ARCHIVE or how == "archived":
+            return "the channel was archived"
+        if kind == "resolve_clicked" or data.get("source") == "resolve_button":
+            return "a member clicked Resolve"
+        if kind in AGREE_RESOLVE or how == "resolved" or "status: resolved" in topic:
+            return "the incident was marked resolved"
+        if kind == "judge_ended" and how in ("resolved", "archived"):
+            return "the incident was marked resolved" if how == "resolved" else "the channel was archived"
+    return None
+
+
+def is_request(text: str, skill_names: tuple[str, ...] | list[str] = ()) -> bool:
+    """A mention asks for a postmortem when it names the word or a postmortem skill."""
+    raw = str(text or "")
+    if REQUEST_RE.search(raw):
+        return True
+    lowered = raw.lower()
+    for name in skill_names:
+        token = str(name or "").strip().lower()
+        if token and (token == "postmortem" or "postmortem" in token) and re.search(rf"\b{re.escape(token)}\b", lowered):
+            return True
+    return False
+
+
+def steering_text(text: str, skill_names: tuple[str, ...] | list[str] = ()) -> str:
+    """The mention text after the postmortem keyword or skill name, capped at 2000 characters."""
+    raw = REQUEST_RE.sub(" ", str(text or ""))
+    for name in skill_names:
+        token = str(name or "").strip()
+        if token:
+            raw = re.sub(rf"\b{re.escape(token)}\b", " ", raw, flags=re.I)
+    return re.sub(r"\s+", " ", raw).strip()[:STEERING_MAX]
+
+
+def channel_id_from_url(value: str) -> str:
+    """A Slack channel id from a channel link, a <#C…> mention, or a bare id."""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    match = CHANNEL_URL_RE.search(text)
+    if not match:
+        return ""
+    return next((part for part in match.groups() if part), "").upper()
+
+
+def validate_web_request(description: str | None, channel_url: str | None) -> dict:
+    """REQ-WF-071: one of description or channel_url is required."""
+    desc = str(description or "").strip()[:STEERING_MAX]
+    url = str(channel_url or "").strip()
+    if not desc and not url:
+        return {"ok": False, "error": "description or channel_url is required"}
+    channel_id = channel_id_from_url(url) if url else ""
+    if url and not channel_id:
+        return {"ok": False, "error": "channel_url is not a Slack channel link"}
+    return {"ok": True, "description": desc, "channel_url": url, "channel_id": channel_id}
+
+
+def split_sections(markdown: str) -> list[tuple[str, str]]:
+    """`(heading, body)` for each `##` section. Text before the first heading is kept as `""`."""
+    text = str(markdown or "").replace("\r\n", "\n")
+    matches = list(HEADING_RE.finditer(text))
+    if not matches:
+        return [("", text)]
+    out = []
+    if matches[0].start() > 0:
+        out.append(("", text[: matches[0].start()]))
+    for i, match in enumerate(matches):
+        end = matches[i + 1].start() if i + 1 < len(matches) else len(text)
+        body = text[match.end() : end].strip("\n")
+        out.append((match.group(2).strip(), body))
+    return out
+
+
+def join_sections(sections: list[tuple[str, str]]) -> str:
+    parts = []
+    for heading, body in sections:
+        if not heading:
+            if body.strip():
+                parts.append(body.rstrip())
+            continue
+        parts.append(f"## {heading}\n{body}".rstrip())
+    return "\n\n".join(parts).rstrip() + "\n"
+
+
+def mentioned_section(instruction: str, markdown: str) -> str:
+    """The draft heading named in the follow-up, or empty when none is named."""
+    text = str(instruction or "").lower()
+    for heading, _ in split_sections(markdown):
+        if heading and heading.lower() in text:
+            return heading
+    return ""
+
+
+def named_section(instruction: str, markdown: str) -> str:
+    """The draft heading named in the follow-up, or the closest heading, or the first section."""
+    headings = [h for h, _ in split_sections(markdown) if h]
+    if not headings:
+        return ""
+    named = mentioned_section(instruction, markdown)
+    if named:
+        return named
+    text = str(instruction or "").lower()
+    words = set(re.findall(r"[a-z0-9]+", text))
+    best, score = headings[0], 0
+    for heading in headings:
+        hit = len(words & set(re.findall(r"[a-z0-9]+", heading.lower())))
+        if hit > score:
+            best, score = heading, hit
+    return best
+
+
+def replace_section(markdown: str, heading: str, new_body: str) -> str:
+    """Rewrite only `heading`. Every other section stays as it was."""
+    wanted = str(heading or "").strip().lower()
+    sections = split_sections(markdown)
+    found = False
+    out = []
+    for name, body in sections:
+        if name and name.lower() == wanted:
+            out.append((name, str(new_body or "").strip()))
+            found = True
+        else:
+            out.append((name, body))
+    if not found and wanted:
+        out.append((heading.strip(), str(new_body or "").strip()))
+    return join_sections(out)
+
+
+def section_body(markdown: str, heading: str) -> str:
+    wanted = str(heading or "").strip().lower()
+    for name, body in split_sections(markdown):
+        if name.lower() == wanted:
+            return body
+    return ""
+
+
+def draft_message(proposal: dict, reason: str = "", decision: str | None = None) -> tuple[str, list]:
+    """The draft in Slack: reason line, body, then Approve and Edit (runbook draft pattern)."""
+    body = str(proposal.get("body") or "")
+    version = (proposal.get("metadata") or {}).get("version") or 1
+    lines = [":memo: *Postmortem draft*"]
+    if reason:
+        lines.append(reason)
+    lines.append(f"Version {version}. Nothing is saved until a person clicks Approve.")
+    if decision is None:
+        lines.append("Approve saves it. Edit lets you refine a section in this thread.")
+    intro = "\n".join(lines)
+    shown = body if len(body) <= 2900 else body[:2890] + "\n…"
+    blocks = [
+        {"type": "section", "block_id": "postmortem_draft_intro", "text": {"type": "mrkdwn", "text": intro}},
+        {"type": "section", "block_id": "postmortem_draft",
+         "text": {"type": "mrkdwn", "text": shown, "verbatim": True}},
+    ]
+    if decision is None:
+        value = proposal["id"]
+        blocks.append({
+            "type": "actions",
+            "block_id": "postmortem_draft_actions",
+            "elements": [
+                {"type": "button", "action_id": "knowledge_proposal_approve", "style": "primary",
+                 "text": {"type": "plain_text", "text": "Approve"}, "value": value},
+                {"type": "button", "action_id": EDIT_ACTION,
+                 "text": {"type": "plain_text", "text": "Edit"}, "value": value},
+            ],
+        })
+    else:
+        blocks.append({"type": "section", "block_id": "postmortem_draft_decision",
+                       "text": {"type": "mrkdwn", "text": decision}})
+    fallback = "Postmortem draft: Approve or Edit."
+    if reason:
+        fallback = f"{reason} {fallback}"
+    return fallback, blocks
+
+
+def resolve_message() -> tuple[str, list]:
+    text = "If the room agrees this incident is resolved, click Resolve to draft a postmortem."
+    return text, [
+        {"type": "section", "block_id": "incident_resolve_intro", "text": {"type": "mrkdwn", "text": text}},
+        {"type": "actions", "block_id": "incident_resolve_actions", "elements": [
+            {"type": "button", "action_id": RESOLVE_ACTION, "style": "primary",
+             "text": {"type": "plain_text", "text": "Resolve"}, "value": "resolve"},
+        ]},
+    ]
+
+
+def pointer_message() -> tuple[str, list]:
+    text = "A postmortem draft is in the incident thread."
+    return text, [{"type": "section", "block_id": "postmortem_pointer", "text": {"type": "mrkdwn", "text": text}}]
+
+
+def latest_proposal(store, org_id: str, incident_id: str) -> dict | None:
+    rows = [
+        row for row in knowledge_proposals.list_proposals(store, org_id, kind="postmortem")
+        if row.get("slack_channel_id") == incident_id or (row.get("metadata") or {}).get("incident_id") == incident_id
+    ]
+    proposed = [row for row in rows if row.get("state") == "proposed"]
+    pool = proposed or rows
+    return pool[-1] if pool else None
+
+
+def version_body(proposal: Mapping, version: int | None = None) -> str:
+    versions = list((proposal.get("metadata") or {}).get("versions") or [])
+    if version is None:
+        return str(proposal.get("body") or "")
+    for row in versions:
+        if int(row.get("version") or 0) == int(version):
+            return str(row.get("body") or "")
+    return ""
+
+
+def edit_draft(
+    store,
+    org_id: str,
+    proposal_id: str,
+    *,
+    instruction: str,
+    run_turn: Callable[[dict, str | None], dict],
+    incident_id: str = "",
+) -> dict:
+    """Rewrite only the named section and keep the previous version readable."""
+    proposal = knowledge_proposals.get_proposal(store, org_id, proposal_id)
+    if proposal is None or proposal.get("kind") != "postmortem":
+        return {"ok": False, "error": "postmortem draft not found"}
+    if proposal.get("state") != "proposed":
+        return {"ok": False, "error": "only a proposed draft can be edited"}
+    instruction = str(instruction or "").strip()[:STEERING_MAX]
+    if not instruction:
+        return {"ok": False, "error": "edit instruction is required"}
+    current = str(proposal.get("body") or "")
+    heading = named_section(instruction, current)
+    cid = incident_id or proposal.get("slack_channel_id") or ""
+    events = store_events.list_events(store, org_id, incident_id=cid) if cid else []
+    rows = build_record(events)
+    res = run_turn({
+        "incident_id": cid or proposal_id,
+        "current_draft": current,
+        "section": heading,
+        "instruction": instruction,
+        "channel_record": _record_text(rows),
+    }, proposal.get("investigation_id"))
+    if not res.get("ok") or not isinstance(res.get("result"), Mapping):
+        return {"ok": False, "error": res.get("error") or "the postmortem edit turn gave no result"}
+    result = res["result"]
+    chosen = str(result.get("section") or heading).strip() or heading
+    if chosen.lower() not in {h.lower() for h, _ in split_sections(current) if h}:
+        chosen = heading
+    new_body = str(result.get("text") or "").strip()
+    if not new_body:
+        return {"ok": False, "error": "the edit turn returned an empty section"}
+    patterns = load_redaction_patterns(required=True)
+    new_body = redact_for_storage(new_body, patterns)
+    markdown = replace_section(current, chosen, new_body)
+    meta = dict(proposal.get("metadata") or {})
+    versions = list(meta.get("versions") or [{"version": 1, "body": current}])
+    next_version = int(meta.get("version") or len(versions) or 1) + 1
+    versions.append({"version": next_version, "body": markdown, "section": chosen})
+    updated = knowledge_proposals.revise_proposed_body(
+        store, org_id, proposal_id, body=markdown,
+        metadata_patch={"version": next_version, "versions": versions, "last_edit": instruction, "section": chosen},
+    )
+    return {"ok": True, "proposal": updated, "markdown": markdown, "section": chosen, "version": next_version}

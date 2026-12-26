@@ -38,6 +38,7 @@ from .flow import Flow
 from .judge import START_ACTION, JudgeButton
 from .knowledge_proposals import GENERALISE_MODAL_CALLBACK
 from .messages import CONFIRM_ROOT_CAUSE_ACTION, TRIAGE_ESCALATE_ACTION, redact
+from .postmortems_api import router as postmortems_router
 from .policy import policy_store_for_store, seed_default_policies
 from .sandbox import SandboxManager
 from .skills import SkillInvalid, SkillStore, validate_name
@@ -179,8 +180,15 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
     @app.event("message")
     def on_message(event):
         judge.on_message(event or {})
-        if judge.end_kind(event or {}) == "archived":
-            flow.close_investigations((event or {}).get("channel"))
+        end_kind = judge.end_kind(event or {})
+        channel = (event or {}).get("channel") or ""
+        if end_kind == "archived":
+            flow.close_investigations(channel)
+            flow.record_agreement(channel, "channel_archived", {"how": "archived"})
+            flow.start(flow.maybe_post_postmortem, channel)
+        elif end_kind == "resolved":
+            flow.record_agreement(channel, "incident_resolved", {"how": "resolved", "source": "judge"})
+            flow.start(flow.maybe_post_postmortem, channel)
         if (event or {}).get("thread_ts"):
             flow.start(flow.on_investigation_reply, event)
 
@@ -256,6 +264,16 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
         flow.runbooks.on_submit(ack, body, view)
 
     # M10-03: generic knowledge proposals (doc_edit, guidance_edit).
+    @app.action("incident_resolve")
+    def on_incident_resolve(ack, body):
+        ack()
+        flow.start(flow.on_resolve_click, body)
+
+    @app.action("postmortem_edit")
+    def on_postmortem_edit(ack, body):
+        ack()
+        flow.start(flow.on_postmortem_edit_click, body)
+
     @app.action("knowledge_proposal_approve")
     def on_knowledge_proposal_approve(ack, body):
         ack()
@@ -368,6 +386,7 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
     handler = SocketModeHandler(app, os.environ["SLACK_APP_TOKEN"])
     api = FastAPI()
     api.include_router(approvals_router(flow))
+    api.include_router(postmortems_router(flow))
     api.include_router(skills_router(SkillStore(store, org_id)))
 
     @api.post("/hooks/channel-join")

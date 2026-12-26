@@ -30,6 +30,7 @@ TURN_BUDGET_CLASS: dict[str, str] = {
     "ask": "deep",
     "runbook": "deep",
     "postmortem": "deep",
+    "postmortem_edit": "deep",
 }
 
 

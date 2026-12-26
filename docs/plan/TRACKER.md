@@ -47,7 +47,7 @@ then run `make plan`. Tickets that wait on an open decision are not listed as re
 
 ## Board
 
-**167 live tickets in 18 epics** (10 dropped). Requirements done: 546 of 632. todo: 20 · in-progress: 0 · review: 0 · blocked: 0 · needs-attention: 0 · done: 147 · dropped: 10
+**167 live tickets in 18 epics** (10 dropped). Requirements done: 552 of 632. todo: 19 · in-progress: 0 · review: 0 · blocked: 0 · needs-attention: 0 · done: 148 · dropped: 10
 
 | Epic | Title | Phase | Status | Tickets | todo | in progress | review | blocked | attention | done |
 |---|---|---|---|---|---|---|---|---|---|---|
@@ -60,7 +60,7 @@ then run `make plan`. Tickets that wait on an open decision are not listed as re
 | [M07](tickets/M07-investigation-core/EPIC.md) | Investigation core v2 | 2 | todo | 10 | 4 | 0 | 0 | 0 | 0 | 6 |
 | [M08](tickets/M08-triage-on-call/EPIC.md) | Triage and primary on-call | 2 | todo | 12 | 9 | 0 | 0 | 0 | 0 | 3 |
 | [M09](tickets/M09-core-integrations/EPIC.md) | Core integrations | 2 | todo | 15 | 0 | 0 | 0 | 0 | 0 | 14 |
-| [M10](tickets/M10-knowledge/EPIC.md) | Knowledge v2 | 2 | todo | 17 | 3 | 0 | 0 | 0 | 0 | 14 |
+| [M10](tickets/M10-knowledge/EPIC.md) | Knowledge v2 | 2 | todo | 17 | 2 | 0 | 0 | 0 | 0 | 15 |
 | [M11](tickets/M11-surfaces/EPIC.md) | Surfaces: REST, SSE, MCP, Slack v2 | 2 | todo | 14 | 2 | 0 | 0 | 0 | 0 | 12 |
 | [M12](tickets/M12-metering-analytics/EPIC.md) | Metering, limits and analytics v1 | 2 | todo | 14 | 1 | 0 | 0 | 0 | 0 | 13 |
 | [M13](tickets/M13-evals-models/EPIC.md) | Evals and models | 2 | todo | 8 | 0 | 0 | 0 | 0 | 0 | 7 |
@@ -80,7 +80,7 @@ See "Needs your attention" above and [DECISIONS.md](DECISIONS.md).
 
 - none
 
-### Ready to start (10: todo, every dependency done)
+### Ready to start (9: todo, every dependency done)
 
 - [M03-15](tickets/M03-policy-engine/M03-15-github-write-identity.md) P1 GitHub write identity
 - [M07-07](tickets/M07-investigation-core/M07-07-revisions-milestones.md) P1 Report revisions and milestones
@@ -88,7 +88,6 @@ See "Needs your attention" above and [DECISIONS.md](DECISIONS.md).
 - [M07-10](tickets/M07-investigation-core/M07-10-feedback.md) P1 Feedback on each investigation and report
 - [M08-04](tickets/M08-triage-on-call/M08-04-depth-modes.md) P1 Depth modes per filter level
 - [M08-08](tickets/M08-triage-on-call/M08-08-paging-adapters-and-digest.md) P1 Paging adapters, on-call roster and daily digest
-- [M10-11](tickets/M10-knowledge/M10-11-postmortem-triggers-edit-loop.md) P1 Postmortem triggers, requests and edit loop
 - [M10-16](tickets/M10-knowledge/M10-16-knowledge-bank-web-memories-feedback.md) P1 Knowledge Bank web views for memories and feedback
 - [M10-17](tickets/M10-knowledge/M10-17-skills-page-new-skill-editor.md) P1 Skills page with new-skill editor
 - [M11-11](tickets/M11-surfaces/M11-11-mcp-client-connection.md) P1 MCP client: connect, tools/list health, timeouts and auth methods
@@ -254,7 +253,7 @@ See "Needs your attention" above and [DECISIONS.md](DECISIONS.md).
 | [M10-08](tickets/M10-knowledge/M10-08-skill-slash-commands-slack.md) | Skill slash commands and skill attribution in Slack | P1 | S | done | M10-07, M11-05 | 3 |
 | [M10-09](tickets/M10-knowledge/M10-09-skill-authoring-templates-git-corrections.md) | Skill authoring from templates, Git import and corrections | P1 | M | done | M10-06, M10-03 | 7 |
 | [M10-10](tickets/M10-knowledge/M10-10-postmortem-draft-generation.md) | Postmortem draft generation | P1 | M | done | M10-03, M10-06, M01-01 | 5 |
-| [M10-11](tickets/M10-knowledge/M10-11-postmortem-triggers-edit-loop.md) | Postmortem triggers, requests and edit loop | P1 | M | todo | M10-10, M10-03 | 6 |
+| [M10-11](tickets/M10-knowledge/M10-11-postmortem-triggers-edit-loop.md) | Postmortem triggers, requests and edit loop | P1 | M | done | M10-10, M10-03 | 6 |
 | [M10-12](tickets/M10-knowledge/M10-12-link-investigations-to-issues.md) | Link investigations to Issues | P1 | S | done | M01-01 | 1 |
 | [M10-13](tickets/M10-knowledge/M10-13-feedback-capture-thumbs.md) | Thumbs feedback capture on investigations | P1 | M | done | M01-01 | 7 |
 | [M10-14](tickets/M10-knowledge/M10-14-feedback-analytics-reinvestigate.md) | Feedback analytics and Reinvestigate action | P1 | S | done | M10-13, M07-07 | 3 |
@@ -394,3 +393,4 @@ Newest last. One line per change: date, who, what. Never delete lines.
 | 2026-12-26 | local-orchestrator | M03-11 done (Approver rules) |
 | 2026-12-26 | Cursor | M03-13 done (Audit retention, admin visibility and integration events) |
 | 2026-12-26 | Cursor | M03-14 done (Action history query API and actions view) |
+| 2026-12-26 | Cursor | M10-11 done (Postmortem triggers, requests and edit loop) |

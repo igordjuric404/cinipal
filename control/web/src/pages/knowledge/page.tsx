@@ -6,6 +6,7 @@ import type { PageModule } from "../../app/pages";
 import { can, useMe } from "../../auth/session";
 import { PageHeader } from "../../ui/PageHeader";
 import { FilesTab } from "./FilesTab";
+import { PostmortemRequest } from "./PostmortemRequest";
 import { GuidanceTab } from "./GuidanceTab";
 import { KNOWLEDGE_PROPOSALS_QUERY_KEY, ProposalsTab } from "./ProposalsTab";
 import { SkillsTab } from "./SkillsTab";
@@ -78,6 +79,8 @@ function KnowledgePage() {
           </span>
         }
       />
+
+      <PostmortemRequest />
 
       <div className="knowledge-tabs" role="tablist" aria-label="Knowledge sections">
         <button
