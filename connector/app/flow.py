@@ -17,6 +17,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
+from urllib.parse import urlencode
 
 from slack_sdk import WebClient
 
@@ -975,6 +976,10 @@ class Flow:
                             print(f"skill invocation event failed for {skill}: {M.redact(e)}", flush=True)
 
                 def _on_line(obj: dict, n: str = attempt_name, m: metering.TurnMeter | None = meter) -> None:
+                    if obj.get("type") == "cinipal_helper_call":
+                        if resolved_inv_id:
+                            self._record_helper_call(resolved_inv_id, turn, obj)
+                        return
                     try:
                         names = self.record_skill_invocations(cid, turn, obj, input_obj, resolved_inv_id)
                         skill_names.update(dict.fromkeys(names))
@@ -1524,7 +1529,7 @@ class Flow:
                     cid,
                     "test",
                     input_obj,
-                    lambda _obj: None,
+                    lambda obj: self._record_helper_call(inv_id, "test", obj),
                     cname,
                     timeout=agent.TIMEOUT,
                     role="investigator",
@@ -1551,6 +1556,53 @@ class Flow:
             worker_id=self.workflow.worker_id,
         )
 
+    def _record_helper_call(self, inv_id: str, turn: str, obj: dict) -> None:
+        if obj.get("type") != "cinipal_helper_call":
+            return
+        tool = obj.get("tool")
+        if tool not in ("loki_query_range", "prom_query_range") or not isinstance(obj.get("args"), dict):
+            return
+        try:
+            call_id = str(uuid.UUID(obj["call_id"]))
+            started_at = datetime.fromisoformat(obj["started_at"])
+            ended_at = datetime.fromisoformat(obj["ended_at"])
+        except (KeyError, TypeError, ValueError, AttributeError):
+            return
+        if started_at.tzinfo is None or ended_at.tzinfo is None or ended_at < started_at:
+            return
+        result_hash = obj.get("result_hash")
+        if not isinstance(result_hash, str) or not re.fullmatch(r"[0-9a-f]{64}", result_hash):
+            result_hash = store_ledger.EMPTY_RESULT_HASH
+        row_count = obj.get("row_count")
+        if type(row_count) is not int or not (0 <= row_count < 2**31):
+            return
+        print(f"helper trail {inv_id} {turn} {call_id}", flush=True)
+        store_ledger.record_tool_call(
+            self.store, self.org_id, inv_id, call_id=call_id, turn=turn, tool=tool, args=obj["args"],
+            started_at=started_at, ended_at=ended_at, result_hash=result_hash, row_count=row_count, fallback=True,
+        )
+
+    def _citation_sources(self, inv_id: str, items: list[dict]) -> list[dict | None]:
+        rows = store_ledger.list_evidence_by_investigation(self.store, self.org_id, inv_id)
+        _, sources = verify.prepare(items, rows)
+        for item, row in zip(items, sources):
+            if row is None or any(marker in row["query_text"] for marker in ("[redacted]", "[pii]")):
+                continue
+            datasource = "loki" if item["kind"] == "log" else "prometheus"
+            pane = {
+                "datasource": datasource,
+                "queries": [{"refId": "A", "datasource": {"uid": datasource, "type": datasource},
+                             "expr": row["query_text"]}],
+                "range": {"from": str(int(row["range_start"].timestamp() * 1000)),
+                          "to": str(int(row["range_end"].timestamp() * 1000))},
+            }
+            source_url = f"{M.GRAFANA_PUBLIC_URL}/explore?" + urlencode({
+                "schemaVersion": 1, "panes": json.dumps({"citation": pane}, separators=(",", ":")),
+            })
+            if len(source_url) <= M.MAX_SECTION - 1200:
+                row["source_url"] = source_url
+        return sources
+
     def _run_post_root_cause_step(
         self,
         cid: str,
@@ -1568,9 +1620,14 @@ class Flow:
                 org_id=self.org_id,
                 investigation_id=inv_id,
             )
+            evidence = body.get("evidence") or []
+            if os.environ.get("AGENT_MODE") == "replay":
+                verify.seed_replay_evidence(self.store, self.org_id, inv_id)
             recorded = store_hypotheses.record_investigate_result(
-                self.store, self.org_id, inv_id, body
+                self.store, self.org_id, inv_id, body, citation_sources=self._citation_sources(inv_id, evidence)
             )
+            for item, row in zip(evidence, recorded["evidence"]):
+                item.update(row["result"], citation_id=row["id"])
             self._persist_scratchpad(
                 cid,
                 inv_id,
@@ -1594,8 +1651,6 @@ class Flow:
             if status_ts:
                 self.update_summary(cid, status_ts, "verifying", quiet=True)
             if os.environ.get("AGENT_MODE") == "replay":
-                verify.seed_replay_evidence(self.store, self.org_id, inv_id)
-
                 def rerun(input_obj):
                     return verify.replay_turn(self.store, self.org_id, inv_id, input_obj)
             else:
@@ -1630,6 +1685,7 @@ class Flow:
                     "message_ts": rc_ts,
                     "seen_before": seen,
                     "fix_action": (body.get("fix") or {}).get("action"),
+                    "evidence": evidence,
                     "evidence_refs": [ev_row["id"]] if verified and ev_row and ev_row.get("id") else [],
                     "hypothesis_ids": [h["id"] for h in recorded["hypotheses"]],
                     "causal_ok": causal_check.ok,

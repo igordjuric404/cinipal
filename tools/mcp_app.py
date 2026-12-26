@@ -1,7 +1,7 @@
 """Official Python MCP SDK (Streamable HTTP) wrapper for the Cinipal tool server (M02-05, D25).
 
 Exposes two MCP tools over Streamable HTTP at ``/mcp``:
-  - ``read(connection, tool, arguments, investigation_id=None)``
+  - ``read(connection, tool, arguments, investigation_id=None, call_id=None)``
   - ``list_tools(investigation_id=None)``
 
 Authentication uses the per-turn bearer token in ``Authorization: Bearer <token>``.
@@ -88,6 +88,7 @@ def build_mcp_server(tool_server: ToolServer) -> FastMCP:
         tool: str,
         arguments: dict[str, Any],
         investigation_id: str | None = None,
+        call_id: UUID | None = None,
     ) -> dict[str, Any]:
         token = _current_bearer_token.get()
         header_inv = _current_header_inv.get()
@@ -99,6 +100,7 @@ def build_mcp_server(tool_server: ToolServer) -> FastMCP:
             tool=tool,
             arguments=arguments,
             expected_investigation_id=expected_inv,
+            call_id=call_id,
         )
         return result.to_dict()
 

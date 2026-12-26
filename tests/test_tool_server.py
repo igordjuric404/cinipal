@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import pathlib
 import socket
@@ -17,7 +18,7 @@ import uvicorn
 
 from common.crypto import EnvelopeCrypto, LocalFileKekProvider
 from connector.app.store import MemoryStore
-from connector.app.store.ledger import list_evidence_by_investigation
+from connector.app.store.ledger import list_evidence_by_investigation, list_tool_calls
 from connectors.store import DestinationNotApprovedError, InMemoryConnectionStore
 from gateway.http import EgressConfig, EgressDeniedError
 from secrets_store.store import MemorySecretRepo, SecretStore
@@ -534,7 +535,7 @@ def _free_port() -> int:
         return s.getsockname()[1]
 
 
-def test_mcp_streamable_http_and_bash_helpers_end_to_end():
+def test_mcp_streamable_http_and_bash_helpers_end_to_end(tmp_path):
     def fake_loki(_ctx: ConnectorCallContext) -> ConnectorReadOutput:
         text, rows = format_loki_response(RECORDED_LOKI_PAYLOAD)
         return ConnectorReadOutput(text=text, row_count=rows, query_text='{service_name="orders-sync"}')
@@ -593,10 +594,12 @@ def test_mcp_streamable_http_and_bash_helpers_end_to_end():
         assert body["result"]["isError"] is False
 
         # 2. cinipal-logs bash helper preserves exact line format
+        helper_trail = tmp_path / "helper-trail.jsonl"
         env = {
             "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
             "CINIPAL_TOOLS_URL": base_url,
             "CINIPAL_TOOLS_TOKEN": tok,
+            "CINIPAL_HELPER_TRAIL": str(helper_trail),
         }
         proc_logs = subprocess.run(
             [str(REPO / "agent" / "bin" / "cinipal-logs"), '{service_name="orders-sync"}', "--since", "30m", "--limit", "50"],
@@ -624,6 +627,13 @@ def test_mcp_streamable_http_and_bash_helpers_end_to_end():
         assert len(evidence_rows) == 2
         assert evidence_rows[0]["result_sha256"] == hashlib.sha256(EXPECTED_LOKI_TEXT.encode("utf-8")).hexdigest()
         assert evidence_rows[1]["result_sha256"] == hashlib.sha256(EXPECTED_PROM_TEXT.encode("utf-8")).hexdigest()
+        trail = list_tool_calls(store, ORG_ID, INV_A)
+        helper_lines = [json.loads(line) for line in helper_trail.read_text().splitlines()]
+        assert len(trail) == len(helper_lines) == 2
+        for call, helper, evidence in zip(trail, helper_lines, evidence_rows):
+            assert call["call_id"] == helper["call_id"]
+            assert call["result_hash"] == helper["result_hash"] == evidence["result_sha256"]
+            assert call["row_count"] == helper["row_count"] == evidence["row_count"]
 
         # 4. Mismatched investigation header refused over Streamable HTTP
         mismatch_resp = httpx.post(

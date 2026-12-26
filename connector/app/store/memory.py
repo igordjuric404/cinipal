@@ -37,6 +37,7 @@ class MemoryDatabase:
         self.investigation_events: list[dict] = []
         self.ledger_entries: list[dict] = []
         self.evidence: dict[str, dict] = {}
+        self.tool_calls: dict[tuple[str, str, str], dict] = {}
         self.sandboxes: dict[tuple[str, str], dict] = {}
         self.usage_events: dict[str, dict] = {}
         self.investigation_units: dict[str, dict] = {}

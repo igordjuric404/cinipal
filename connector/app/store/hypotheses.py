@@ -8,7 +8,9 @@ from typing import Iterable
 
 from psycopg.types.json import Jsonb
 
+from ..audit_redact import redact_text
 from .db import now_utc
+from .ledger import CITATION_KINDS
 
 CANDIDATE_COMPONENTS: tuple[str, ...] = (
     "price-cache",
@@ -639,6 +641,8 @@ def _evidence_source(item: dict) -> str:
         return "loki"
     if kind == "metric":
         return "prom"
+    if kind in CITATION_KINDS:
+        return kind
     return "investigate"
 
 
@@ -649,6 +653,7 @@ def record_investigate_result(
     body: dict,
     *,
     step_run_id: str | None = None,
+    citation_sources: list[dict | None] | None = None,
 ) -> dict:
     """Persist the investigate result, evidence rows, and hypothesis ledger in one transaction.
 
@@ -666,7 +671,29 @@ def record_investigate_result(
         )
 
     raw_evidence = [e for e in (body_val.get("evidence") or []) if isinstance(e, dict)]
+    for item in raw_evidence:
+        for key in ("query", "excerpt"):
+            if isinstance(item.get(key), str):
+                item[key] = redact_text(item[key])
+        item.pop("source_url", None)
+        if item.get("kind") in CITATION_KINDS:
+            item["status"] = "available" if item["kind"] in ("log", "metric") else "unavailable"
+    sources = citation_sources or []
     now = now_utc()
+
+    def citation_values(idx, item):
+        source = sources[idx] if idx < len(sources) else None
+        result = copy.deepcopy(item)
+        if source and source.get("source_url"):
+            result["source_url"] = source["source_url"]
+        return (
+            source["source"] if source else _evidence_source(item),
+            str(item.get("query") or ""),
+            source["range_start"] if source else None,
+            source["range_end"] if source else None,
+            source["result_hash"] if source else _sha256_json(item),
+            result,
+        )
 
     if store.is_memory:
         with store.db.lock:
@@ -691,7 +718,7 @@ def record_investigate_result(
             for idx, item in enumerate(raw_evidence):
                 item_id = item.get("id")
                 existing_ev = None
-                if isinstance(item_id, str) and item_id.strip() in store.db.evidence:
+                if item.get("kind") not in CITATION_KINDS and isinstance(item_id, str) and item_id.strip() in store.db.evidence:
                     cand = store.db.evidence[item_id.strip()]
                     if cand["org_id"] == org_id and cand["investigation_id"] == investigation_id:
                         existing_ev = cand
@@ -700,19 +727,17 @@ def record_investigate_result(
                     inserted_evidence.append(_norm_evidence_row(existing_ev))
                 else:
                     ev_id = str(uuid.uuid4())
-                    src = _evidence_source(item)
-                    qtext = str(item.get("query") or "")
-                    rhash = _sha256_json(item)
+                    src, qtext, start, end, rhash, citation = citation_values(idx, item)
                     ev_row = {
                         "id": ev_id,
                         "org_id": org_id,
                         "investigation_id": investigation_id,
                         "source": src,
                         "query_text": qtext,
-                        "range_start": None,
-                        "range_end": None,
+                        "range_start": start,
+                        "range_end": end,
                         "result_hash": rhash,
-                        "result": copy.deepcopy(item),
+                        "result": citation,
                         "created_at": now,
                     }
                     store.db.evidence[ev_id] = ev_row
@@ -880,7 +905,7 @@ def record_investigate_result(
             for idx, item in enumerate(raw_evidence):
                 item_id = item.get("id")
                 existing_ev = None
-                if isinstance(item_id, str) and _is_uuid(item_id.strip()):
+                if item.get("kind") not in CITATION_KINDS and isinstance(item_id, str) and _is_uuid(item_id.strip()):
                     existing_ev = conn.execute(
                         """
                         SELECT id, org_id, investigation_id, source, query_text,
@@ -895,20 +920,18 @@ def record_investigate_result(
                     inserted_evidence.append(_norm_evidence_row(existing_ev))
                 else:
                     ev_id = str(uuid.uuid4())
-                    src = _evidence_source(item)
-                    qtext = str(item.get("query") or "")
-                    rhash = _sha256_json(item)
+                    src, qtext, start, end, rhash, citation = citation_values(idx, item)
                     ev_row = conn.execute(
                         """
                         INSERT INTO evidence (
                             id, org_id, investigation_id, source, query_text,
                             range_start, range_end, result_hash, result, created_at
                         )
-                        VALUES (%s, %s, %s, %s, %s, NULL, NULL, %s, %s, %s)
+                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                         RETURNING id, org_id, investigation_id, source, query_text,
                                   range_start, range_end, result_hash, result, created_at
                         """,
-                        (ev_id, org_id, investigation_id, src, qtext, rhash, Jsonb(item), now),
+                        (ev_id, org_id, investigation_id, src, qtext, start, end, rhash, Jsonb(citation), now),
                     ).fetchone()
                     conn.execute(
                         """

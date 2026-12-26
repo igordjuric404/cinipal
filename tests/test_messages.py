@@ -21,6 +21,38 @@ def test_root_cause_keeps_seen_before_and_skill_attribution_with_long_summary():
     assert len(text) <= M.MAX_SECTION
 
 
+def test_root_cause_links_only_available_urls(monkeypatch):
+    result = {"evidence": [
+        {"kind": "log", "excerpt": "exact log excerpt", "source_url": "https://grafana.test/explore?orgId=1&x=y"},
+        {"kind": "metric", "query": "up", "value": 1},
+        {"kind": "deploy", "excerpt": "Release", "status": "unavailable"},
+    ]}
+    monkeypatch.setenv("WEB_APP_URL", "https://cinipal.test/")
+    _, blocks = M.root_cause_message(result, investigation_id="inv")
+    assert "<https://cinipal.test/investigations/inv|Open in Cinipal>" in blocks[0]["text"]["text"]
+    evidence = next(block["text"]["text"] for block in blocks if block.get("block_id") == "cinipal_root_cause_evidence")
+    assert "`exact log excerpt`  <https://grafana.test/explore?orgId=1&amp;x=y|Loki query>" in evidence
+    assert evidence.count("|") == 1
+    assert "Release (unavailable)" in evidence
+    monkeypatch.delenv("WEB_APP_URL")
+    _, blocks = M.root_cause_message(result, investigation_id="inv")
+    assert "Open in Cinipal" not in str(blocks)
+
+
+def test_root_cause_preserves_web_link_and_splits_citation_links_at_line_boundaries(monkeypatch):
+    monkeypatch.setenv("WEB_APP_URL", "https://cinipal.test")
+    source_url = "https://grafana.test/explore?panes=" + "x" * 1500
+    result = {
+        "root_cause": {"summary": "Long summary " * 300},
+        "evidence": [{"kind": "log", "excerpt": "example log line", "source_url": source_url}] * 3,
+    }
+    _, blocks = M.root_cause_message(result, investigation_id="inv")
+    assert "<https://cinipal.test/investigations/inv|Open in Cinipal>" in blocks[0]["text"]["text"]
+    sections = [b["text"]["text"] for b in blocks if b.get("block_id", "").startswith("cinipal_root_cause_evidence")]
+    assert len(sections) == 3
+    assert all(f"<{source_url}|Loki query>" in section and len(section) <= M.MAX_SECTION for section in sections)
+
+
 def test_fix_approval_card_shows_risk_duration_and_revert_details():
     _, blocks = M.fix_proposal_message({
         "action": "rebuild_price_cache", "target": "orders-sync", "reason": "Stale prices",

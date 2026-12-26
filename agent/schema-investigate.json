@@ -120,6 +120,18 @@
                 "description": "Time of the point, UTC, ISO 8601."
               }
             }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "query", "excerpt", "ts"],
+            "properties": {
+              "id": {"type": "string", "minLength": 1},
+              "kind": {"enum": ["deploy", "diff", "pull_request", "topology"]},
+              "query": {"type": "string"},
+              "excerpt": {"type": "string"},
+              "ts": {"type": "string"}
+            }
           }
         ]
       }
