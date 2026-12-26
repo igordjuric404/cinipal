@@ -108,6 +108,7 @@ EVENT_MAP: dict[str, tuple[str, str, str]] = {
     # Tool permission policy changes and enforcement checks (M12-01, M03-03)
     "tool_permissions_updated": ("policy", "tool_permissions_updated", "user"),
     "policy_check": ("policy", "policy_check", "system"),
+    "permission_checked": ("policy", "permission_checked", "system"),
     "policy_blocked": ("policy", "policy_blocked", "system"),
     "approval_refused": ("policy", "approval_refused", "system"),
     "action_blocked": ("action", "action_blocked", "system"),

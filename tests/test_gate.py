@@ -12,7 +12,8 @@ from connectors.demo import demo_writes_enabled, ensure_demo_connections
 from connectors.store import InMemoryConnectionStore
 from secrets_store.store import secret_repo_for_store
 from tools.executor import ActionExecutor
-from tools.registry import DEMO_CONNECTION_IDS, InMemoryToolRegistry, seed_builtin_tools
+from tools.policy_resolve import TaskOverride
+from tools.registry import DEMO_CONNECTION_IDS, InMemoryToolRegistry, ToolPermission, seed_builtin_tools
 from tools.server import ConnectorReadOutput, ToolServer, register_builtin_read_tools
 from tools.tokens import mint_turn_token
 
@@ -112,6 +113,21 @@ def test_blocked_after_proposal_is_refused_at_approval():
     assert proposals.get_proposal(store, ORG, res["proposal_id"])["state"] == "pending"
     assert _events(flow, "approval_refused")[0]["reason"] == "tool_blocked"
     assert tx.requests == []
+
+
+def test_task_override_blocks_execution_and_records_permission_sources():
+    flow, store, _pol, tx, _conns, res, _ = _propose()
+    _approve(flow, store, res["proposal_id"])
+    tool = flow.tool_registry.find_by_name(ORG, CONNECTION, "restart_worker_pool")
+    flow.tool_overrides.put(tool, "C_GATE", TaskOverride(ToolPermission.BLOCKED, str(uuid.uuid4()), "member"))
+
+    assert _execute(flow, store, res["proposal_id"])["reason"] == "tool_blocked"
+    assert tx.requests == []
+    events = _events(flow, "permission_checked")
+    assert [(event["stage"], event["source"]) for event in events] == [
+        ("request", "org_policy"), ("approve", "org_policy"), ("run", "task_override"),
+    ]
+    assert events[-1]["task_id"] == "C_GATE"
 
 
 def test_blocked_after_approval_is_refused_at_execute():

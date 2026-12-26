@@ -12,8 +12,12 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import contextvars
+import hashlib
 import os
+import re
+from collections.abc import Callable
 from typing import Any
+from uuid import UUID
 
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
@@ -26,7 +30,8 @@ from starlette.routing import Mount, Route
 from connector.app.store import DEFAULT_ORG_ID, MemoryStore, PostgresStore
 from connector.app.store.migrate import apply_migrations
 from gateway.http import EgressConfig
-from tools.registry import ToolRegistryBase, registry_for_store
+from tools.policy_resolve import TaskOverride
+from tools.registry import ToolPermission, ToolRegistryBase, registry_for_store
 from tools.server import (
     BUILTIN_LOKI_CONNECTION_ID,
     BUILTIN_PROM_CONNECTION_ID,
@@ -97,13 +102,63 @@ def build_mcp_server(tool_server: ToolServer) -> FastMCP:
     return mcp
 
 
-def create_asgi_app(tool_server: ToolServer) -> Starlette:
+def _personal_key_actor(store: PostgresStore, authorization: str) -> tuple[str, str, str] | None:
+    scheme, _, token = authorization.partition(" ")
+    if scheme.lower() != "bearer" or not re.fullmatch(r"nk_personal_[A-Za-z0-9_-]{43}", token):
+        return None
+    with store.connection() as conn:
+        row = conn.execute(
+            """
+            UPDATE api_keys k SET last_used_at = now() FROM users u
+            WHERE k.key_hash = %s AND k.kind = 'personal' AND k.revoked_at IS NULL
+              AND u.id = k.owner_user_id AND u.org_id = k.org_id AND u.status = 'active'
+            RETURNING u.org_id, u.id, u.role
+            """,
+            (hashlib.sha256(token.encode()).hexdigest(),),
+        ).fetchone()
+    return (str(row["org_id"]), str(row["id"]), row["role"]) if row else None
+
+
+def create_asgi_app(
+    tool_server: ToolServer,
+    *,
+    override_actor: Callable[[str], tuple[str, str, str] | None] | None = None,
+) -> Starlette:
     """Build the Starlette ASGI application serving /healthz and Streamable HTTP MCP at /mcp."""
     mcp = build_mcp_server(tool_server)
     mcp_http = mcp.streamable_http_app()
 
     async def healthz(_request: Request) -> JSONResponse:
         return JSONResponse({"ok": True, "service": "cinipal-tools"})
+
+    async def put_task_override(request: Request) -> JSONResponse:
+        authorization = request.headers.get("authorization", "")
+        actor = await asyncio.to_thread(override_actor, authorization) if override_actor else None
+        if actor is None:
+            return JSONResponse({"detail": "A personal API key is required."}, status_code=401)
+        org_id, user_id, role = actor
+        if role not in ("admin", "member"):
+            return JSONResponse({"detail": "This role cannot set task overrides."}, status_code=403)
+        task_id = request.path_params["task_id"].strip()
+        try:
+            tool_id = str(UUID(request.path_params["id"]))
+            data = await request.json()
+            permission = ToolPermission(data["permission"])
+            if not task_id:
+                raise ValueError("missing task")
+        except (ValueError, KeyError, TypeError):
+            return JSONResponse({"detail": "A tool UUID, task ID and valid permission are required."}, status_code=422)
+        override = TaskOverride(permission, user_id, role)
+        try:
+            await asyncio.to_thread(tool_server.set_task_override, org_id, tool_id, task_id, override)
+        except KeyError:
+            return JSONResponse({"detail": "Tool not found."}, status_code=404)
+        except PermissionError as exc:
+            return JSONResponse({"detail": str(exc)}, status_code=403)
+        return JSONResponse({
+            "tool_id": tool_id, "scope": "task", "scope_id": task_id, "permission": permission.value,
+            "set_by": user_id, "set_by_role": role,
+        })
 
     @contextlib.asynccontextmanager
     async def lifespan(_app: Starlette):
@@ -113,6 +168,7 @@ def create_asgi_app(tool_server: ToolServer) -> Starlette:
     app = Starlette(
         routes=[
             Route("/healthz", healthz, methods=["GET"]),
+            Route("/tools/{id}/overrides/task/{task_id}", put_task_override, methods=["PUT"]),
             Mount("/", app=mcp_http),
         ],
         lifespan=lifespan,
@@ -158,7 +214,7 @@ def create_default_app() -> Starlette:
         evidence_store=store,
         egress_config=_egress_config_from_env(),
     )
-    return create_asgi_app(server)
+    return create_asgi_app(server, override_actor=(lambda header: _personal_key_actor(store, header)) if dsn else None)
 
 
 app = None
