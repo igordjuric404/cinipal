@@ -768,6 +768,15 @@ def publish_proposal(
                 doc = knowledge.get_published_document(store, org_id, publishing["target_path"])
                 doc_id = doc["id"] if doc else None
             meta_patch = write_result.get("metadata_patch")
+        elif doc_kind == "skill":
+            from ..skills import authoring_warnings, parse_document
+            from .skills import publish_edit
+
+            skill = parse_document(publishing["target_path"], publishing["body"])
+            res = publish_edit(store, org_id, name=skill.name, description=skill.description,
+                               body=skill.body, proposal=publishing)
+            doc_id = res["document"]["id"]
+            meta_patch = {"published_version": res["document"]["version"], "warnings": authoring_warnings(skill.body)}
         else:
             is_memory = publishing["kind"] == "memory"
             if is_memory and kb_dir:

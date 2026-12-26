@@ -21,7 +21,9 @@ from __future__ import annotations
 import base64
 import fnmatch
 import os
+import re
 from typing import Any, Callable
+from urllib.parse import quote
 
 import httpx
 
@@ -288,6 +290,33 @@ class GitHubReadOnlyConnector:
         """REQ-DEP-210: Refuse out-of-scope repos and refuse checkouts in M09."""
         self.assert_repo_in_scope(repo)
         raise GitHubCheckoutRefusedError("No repository checkout path is registered in M09 (REQ-DEP-210)")
+
+    def _contents(self, repo: str, path: str) -> Any:
+        norm_repo = self.assert_repo_in_scope(repo)
+        if not re.fullmatch(r"[a-z0-9-]+/[a-z0-9_.-]+", norm_repo) or norm_repo.rsplit("/", 1)[-1] in (".", ".."):
+            raise GitHubNotFoundError("invalid repository name")
+        if path and (any(part in ("", ".", "..") for part in path.split("/")) or "\\" in path):
+            raise ValueError("invalid GitHub contents path")
+        with self._client() as client:
+            response = client.get(
+                f"{self.config['base_url']}/repos/{norm_repo}/contents/{quote(path)}",
+                headers=self._headers(),
+            )
+            if response.status_code != 200:
+                raise RuntimeError(f"GitHub contents request failed: HTTP {response.status_code}")
+            return response.json()
+
+    def list_directory(self, repo: str, path: str) -> list[dict]:
+        entries = self._contents(repo, path)
+        if not isinstance(entries, list):
+            raise ValueError("GitHub path is not a directory")
+        return entries
+
+    def read_file(self, repo: str, path: str) -> bytes:
+        payload = self._contents(repo, path)
+        if not isinstance(payload, dict) or payload.get("encoding") != "base64":
+            raise ValueError("GitHub did not return inline file contents")
+        return base64.b64decode(payload["content"])
 
     def import_directory_markdown(
         self,

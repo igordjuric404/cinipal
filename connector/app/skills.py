@@ -5,6 +5,7 @@ This is the only place with the name, description, front matter and size rules.
 
 import re
 from dataclasses import dataclass
+from pathlib import Path
 
 import yaml
 
@@ -24,6 +25,12 @@ SEGMENT_MAX_BYTES = 255
 
 _NAME_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 _FENCE_RE = re.compile(r"^---[ \t]*\r?$", re.MULTILINE)
+_TEMPLATES = Path(__file__).with_name("skill_templates")
+_HEADING_RE = re.compile(r"^ {0,3}(#{1,6})[ \t]+(.+?)[ \t#]*$")
+_CODE_FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+_PROCEDURE_RE = re.compile(r"^(?:procedure|steps|workflow)(?:\b|$)", re.IGNORECASE)
+_FRAGILE_RE = re.compile(r"\b(?:fragile(?: operation)?|rollback|migration|failover|restore)\b", re.IGNORECASE)
+_NUMBERED_RE = re.compile(r"^[ \t]*\d+[.)][ \t]+\S")
 
 
 class SkillInvalid(ValueError):
@@ -88,6 +95,14 @@ def _check_size(data: bytes) -> None:
         raise SkillTooLarge(f"a skill file may be at most {FILE_MAX_BYTES} bytes")
 
 
+def _front_matter_fences(text: str) -> tuple[re.Match, re.Match]:
+    opening = _FENCE_RE.match(text)
+    closing = _FENCE_RE.search(text, opening.end()) if opening else None
+    if opening is None or closing is None:
+        raise SkillInvalid(f"{ENTRY_FILE} must start with YAML front matter between two --- lines")
+    return opening, closing
+
+
 def parse(data: bytes, folder: str | None = None) -> ParsedSkill:
     """Check the bytes of a SKILL.md. `folder`: the name in the upload path, when there is one."""
     _check_size(data)
@@ -98,10 +113,7 @@ def parse(data: bytes, folder: str | None = None) -> ParsedSkill:
     if not _storable(text):
         raise SkillInvalid(f"{ENTRY_FILE} must not contain NUL characters")
 
-    opening = _FENCE_RE.match(text)
-    closing = _FENCE_RE.search(text, opening.end()) if opening else None
-    if closing is None:
-        raise SkillInvalid(f"{ENTRY_FILE} must start with YAML front matter between two --- lines")
+    opening, closing = _front_matter_fences(text)
     header = text[opening.end():closing.start()]
     if len(header) > FRONT_MATTER_MAX:
         raise SkillInvalid(f"front matter may be at most {FRONT_MATTER_MAX} characters")
@@ -123,14 +135,20 @@ def parse(data: bytes, folder: str | None = None) -> ParsedSkill:
     return ParsedSkill(name, validate_description(fields["description"]), body, text)
 
 
-def clean_file_path(path: str) -> str:
-    """The checked path of a supporting file, relative to its skill folder."""
+def validate_relative_path(path: str) -> str:
+    """Check a relative file or directory path without normalizing it."""
     if "\\" in path or any(ord(c) < 32 or ord(c) == 127 for c in path) or not _storable(path):
         raise SkillInvalid("a file path must not contain backslashes or control characters")
     segments = path.split("/")
     if any(s in ("", ".", "..") or len(s.encode()) > SEGMENT_MAX_BYTES for s in segments):
         raise SkillInvalid("a file path must be relative, without empty, . or .. segments, "
                            f"each up to {SEGMENT_MAX_BYTES} bytes")
+    return path
+
+
+def clean_file_path(path: str) -> str:
+    """The checked path of a supporting file, relative to its skill folder."""
+    validate_relative_path(path)
     if path.casefold() == ENTRY_FILE.casefold():
         raise SkillInvalid(f"{ENTRY_FILE} is the skill itself, not a supporting file")
     return path
@@ -139,6 +157,57 @@ def clean_file_path(path: str) -> str:
 def folder_path(name: str, file: str = ENTRY_FILE) -> str:
     """The knowledge path. Skills have their own root, so none can shadow runbooks/ or services/."""
     return f"skills/{name}/{file}"
+
+
+def parse_document(path: str, text: str) -> ParsedSkill:
+    parts = path.split("/")
+    if len(parts) != 3 or parts[0] != "skills" or parts[2] != ENTRY_FILE:
+        raise SkillInvalid("a skill proposal must target skills/<name>/SKILL.md")
+    if not _storable(text):
+        raise SkillInvalid("a skill proposal must contain valid UTF-8 text")
+    return parse(text.encode(), parts[1])
+
+
+def with_description(skill: ParsedSkill, description: str) -> str:
+    description = validate_description(description)
+    opening, closing = _front_matter_fences(skill.text)
+    fields = yaml.load(skill.text[opening.end():closing.start()], Loader=_FrontMatterLoader)  # noqa: S506
+    fields["description"] = description
+    header = yaml.safe_dump(fields, sort_keys=False, allow_unicode=True)
+    return f"{skill.text[:opening.end()]}\n{header}{skill.text[closing.start():]}"
+
+
+def authoring_warnings(body: str) -> list[str]:
+    warnings = []
+    headings = []
+    sections: list[tuple[str, list[str]]] = [("", [])]
+    fence = ""
+    for line in body.splitlines():
+        if match := _CODE_FENCE_RE.match(line):
+            marker, tail = match.groups()
+            if not fence:
+                fence = marker
+            elif marker.startswith(fence) and not tail.strip():
+                fence = ""
+            continue
+        if fence:
+            continue
+        if match := _HEADING_RE.match(line):
+            marker, title = match.groups()
+            headings.append((len(marker), title))
+            sections.append((title, []))
+        else:
+            sections[-1][1].append(line)
+    procedures = [level for level, title in headings if _PROCEDURE_RE.match(title)]
+    if procedures and procedures.count(min(procedures)) > 1:
+        warnings.append("Keep one top-level procedure per skill.")
+    for title, lines in sections:
+        if (_FRAGILE_RE.search(title) or any(_FRAGILE_RE.search(line) for line in lines)) and not any(
+            _NUMBERED_RE.match(line) for line in lines
+        ):
+            warnings.append("Use prescriptive numbered steps for fragile operations.")
+            break
+    return warnings
 
 
 class SkillStore:
@@ -157,7 +226,17 @@ class SkillStore:
                                     body=skill.body, path=path, text=skill.text, created_by=created_by)
         except repo.SkillNameTaken as exc:
             raise SkillConflict(f"the skill name {skill.name} is already taken") from exc
-        return {**row, "path": path}
+        return {**row, "path": path, "warnings": authoring_warnings(skill.body)}
+
+    def list_templates(self) -> list[dict]:
+        templates = [parse(path.read_bytes(), path.stem) for path in sorted(_TEMPLATES.glob("*.md"))]
+        return [{"name": skill.name, "description": skill.description} for skill in templates]
+
+    def create_from_template(self, name: str, created_by: str | None = None) -> dict:
+        path = _TEMPLATES / f"{validate_name(name)}.md"
+        if not path.is_file():
+            raise SkillInvalid("unknown skill template")
+        return self.create(path.read_bytes(), name, created_by)
 
     def add_file(self, name: str, path: str, data: bytes, created_by: str | None = None) -> dict:
         """Store one supporting file (any bytes). Sending the same path again replaces it."""

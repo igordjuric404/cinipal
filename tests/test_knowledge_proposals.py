@@ -25,6 +25,7 @@ from app.store import (  # noqa: E402
     investigations,
     knowledge,
     knowledge_proposals,
+    sessions,
 )
 
 
@@ -306,6 +307,99 @@ class TestKnowledgeProposalFlow(unittest.TestCase):
     def tearDown(self):
         self._kb_patch.stop()
         self._tmpdir.cleanup()
+
+    def test_thread_correction_and_generalisation_require_separate_approvals(self):
+        flow, client = _make_flow(self.tmp, store=self.store)
+        cid, root_ts = "C_INC1", "10.1"
+        inv_id = flow.ensure_investigation(cid, "")
+        sessions.create_session(self.store, DEFAULT_ORG_ID, inv_id, agent_session_id="original-session")
+        flow.events.add(cid, "root_cause_posted", {"message_ts": root_ts}, investigation_id=inv_id)
+        flow.channel_name = mock.Mock(return_value="inc-correction")
+        flow.start = lambda target, *args: target(*args)
+        path = "skills/payment-routing/SKILL.md"
+        skill = (
+            "---\nname: payment-routing\ndescription: When the payment latency alert fires during a rollout.\n"
+            "metadata:\n  team: payments\n---\n\n## Procedure\n\n1. Check payments-api rather than checkout.\n"
+        )
+        proposal = {"kind": "doc_edit", "path": path, "title": "Correct the suspected service",
+                    "body": skill, "correction": True}
+
+        def ask(channel, turn, make_input, *_args, **kwargs):
+            self.assertEqual((channel, turn, kwargs["investigation_id"]), (cid, "ask", inv_id))
+            input_ = make_input()
+            self.assertTrue(input_["correction_only"])
+            self.assertTrue(input_["in_investigation_thread"])
+            self.assertEqual(input_["session_id"], "original-session")
+            return {"ok": True, "result": {"proposal": proposal}}
+
+        flow.run_agent = mock.Mock(side_effect=ask)
+        flow.on_investigation_reply({
+            "channel": cid, "thread_ts": root_ts, "ts": "10.2", "user": "U_ALICE",
+            "text": "The service is payments-api, not checkout.",
+        })
+        flow.run_agent.assert_called_once()
+        first, = knowledge_proposals.list_proposals(self.store, DEFAULT_ORG_ID)
+        click = {"actions": [{"value": first["id"]}], "user": {"id": "U_ALICE"}, "channel": {"id": cid}}
+        self.assertEqual(first["state"], "proposed")
+        self.assertEqual(client.posted[-1]["thread_ts"], root_ts)
+        self.assertIn("This is one correction. Review before it applies to other alerts.",
+                      client.posted[-1]["text"])
+        self.assertNotIn("knowledge_proposal_generalise", repr(client.posted[-1]["blocks"]))
+        with self.assertRaises(ProposalApprovalRequiredError):
+            knowledge_proposals.publish_proposal(self.store, DEFAULT_ORG_ID, first["id"])
+        self.assertIsNone(flow.skills.body("payment-routing"))
+        flow.knowledge_proposals.on_click(click, "generalise")
+        self.assertEqual(client.modals, [])
+
+        flow.knowledge_proposals.on_click(click, "approve")
+        self.assertIn("knowledge_proposal_generalise", repr(client.updated[-1]["blocks"]))
+        self.assertIn("payments-api", flow.skills.body("payment-routing"))
+        flow.knowledge_proposals.on_click(click, "generalise")
+        modal = client.modals[-1]["view"]
+        key = kp_flow.TRIGGER_INPUT
+        broad = "When a payment service alerts on latency or errors."
+
+        def submit(description):
+            flow.knowledge_proposals.on_generalise(mock.Mock(), click, {
+                "private_metadata": modal["private_metadata"],
+                "state": {"values": {key: {key: {"value": description}}}},
+            })
+
+        submit("")
+        self.assertEqual(len(knowledge_proposals.list_proposals(self.store, DEFAULT_ORG_ID)), 1)
+        submit(broad)
+        first, second = knowledge_proposals.list_proposals(self.store, DEFAULT_ORG_ID)
+        self.assertEqual((first["state"], second["state"]), ("published", "proposed"))
+        self.assertEqual((second["target_path"], second["document_id"]), (path, first["document_id"]))
+        self.assertEqual(second["metadata"]["generalises"], first["id"])
+        self.assertNotIn("knowledge_proposal_generalise", repr(client.posted[-1]["blocks"]))
+        self.assertNotEqual(flow.skills.discovery(), [("payment-routing", broad)])
+        flow.knowledge_proposals.on_click({**click, "actions": [{"value": second["id"]}]}, "approve")
+        self.assertEqual(flow.skills.discovery(), [("payment-routing", broad)])
+        self.assertEqual(knowledge.get_document_version(self.store, DEFAULT_ORG_ID, path=path, version=1)["body"],
+                         skill)
+        version = knowledge.get_document_version(self.store, DEFAULT_ORG_ID, path=path, version=2)
+        self.assertIn("team: payments", version["body"])
+        self.assertIn("Check payments-api", version["body"])
+
+    def test_thread_routing_ignores_unrelated_replies_and_no_correction_result(self):
+        flow, client = _make_flow(self.tmp, store=self.store)
+        cid = "C_INC1"
+        inv_id = flow.ensure_investigation(cid, "")
+        sessions.create_session(self.store, DEFAULT_ORG_ID, inv_id, agent_session_id="original-session")
+        flow.events.add(cid, "root_cause_posted", {"message_ts": "10.1"}, investigation_id=inv_id)
+        flow.channel_name = mock.Mock(return_value="inc-correction")
+        flow.start = lambda target, *args: target(*args)
+        flow.run_agent = mock.Mock(return_value={"ok": True, "result": {"answer": "", "evidence": []}})
+        event = {"channel": cid, "thread_ts": "20.1", "ts": "20.2", "user": "U_ALICE", "text": "Thanks"}
+        flow.on_investigation_reply(event)
+        flow.on_investigation_reply({**event, "thread_ts": "10.1", "bot_id": "B_OTHER"})
+        flow.on_investigation_reply({**event, "thread_ts": "10.1", "text": "<@U_BOT> Thanks"})
+        flow.run_agent.assert_not_called()
+        flow.on_investigation_reply({**event, "thread_ts": "10.1"})
+        flow.run_agent.assert_called_once()
+        self.assertEqual(knowledge_proposals.list_proposals(self.store, DEFAULT_ORG_ID), [])
+        self.assertEqual(client.posted, [])
 
     def test_chat_doc_edit_proposal_review_and_publish(self):
         knowledge.put_document_version(
