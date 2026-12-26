@@ -101,8 +101,8 @@ class AlertPollService:
         connection = self.alert_store.get_connection(self.org_id, connection_id)
         if connection is None:
             return PollOutcome(connection_id=connection_id, status="missing", message="alert connection not found")
-        reader = self._reader_for(connection)
         try:
+            reader = None if connection.disabled_at is not None else self._reader_for(connection)
             return poll_connection(
                 self.alert_store,
                 self.org_id,

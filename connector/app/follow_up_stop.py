@@ -99,7 +99,7 @@ def require_stop_or_follow_up(flow, inv: dict, actor_id: str, actor_role: str | 
 def investigation_is_busy(flow, inv: dict) -> bool:
     inv_id = inv["id"]
     cid = _channel_id(inv)
-    if inv.get("status") == "paused_spend":
+    if inv.get("status") in ("paused_spend", "stopping"):
         return True
     if inv.get("origin") in ("web", "api") and investigation_start.is_pending(flow.store, flow.org_id, inv_id):
         return True
@@ -142,6 +142,13 @@ def cancel_child_runs(flow, investigation_id: str) -> list[str]:
     for run in runs:
         if run.get("status") != "running":
             continue
+        if sandbox is not None:
+            from .workflow import workflow_container_name
+
+            sandbox.stop_investigation(
+                run["child_run_id"], actor_id="system", actor_role="admin", reason="stopped_by_user",
+                known_containers=(workflow_container_name(run["workflow_id"], "test", 1),),
+            )
         store_test_runs.finish_test_run(
             flow.store,
             flow.org_id,
@@ -150,16 +157,6 @@ def cancel_child_runs(flow, investigation_id: str) -> list[str]:
             error="stopped",
         )
         cancelled.append(run["child_run_id"])
-        if sandbox is not None:
-            try:
-                sandbox.stop_investigation(
-                    run["child_run_id"],
-                    actor_id="system",
-                    actor_role="admin",
-                    reason="stopped_by_user",
-                )
-            except Exception:
-                pass
     return cancelled
 
 
@@ -206,9 +203,13 @@ def stop_investigation(
 
     inv_id = inv["id"]
     cid = _channel_id(inv)
-    store_investigations.set_stop_requested(
-        flow.store, flow.org_id, inv_id, requested=True, actor_id=actor_id
-    )
+    if inv.get("status") != "stopping":
+        with investigation_start.intake_transaction(flow.store):
+            store_investigations.set_stop_requested(
+                flow.store, flow.org_id, inv_id, requested=True, actor_id=actor_id
+            )
+            if found:
+                store_investigations.update_investigation(flow.store, flow.org_id, inv_id, status="stopping")
     if found:
         from .spend import decide_review
 
@@ -221,11 +222,14 @@ def stop_investigation(
         if cid != inv_id:
             cancelled_queued += workflow.cancel_queued(cid)
 
-    cancelled_children = cancel_child_runs(flow, inv_id)
-
     sandbox: SandboxManager | None = getattr(flow, "sandbox", None)
     sandbox_result: dict[str, Any] = {}
     t0 = time.time()
+    try:
+        cancelled_children = cancel_child_runs(flow, inv_id) if found else []
+    except Exception:
+        return {"ok": False, "changed": True, "status": "stopping", "investigation_id": inv_id,
+                "message": "Waiting for the runner to confirm child shutdown."}
     if sandbox is not None:
         # Register under both keys so a Slack channel stop and an API UUID stop hit the same containers.
         state = sandbox.get(inv_id) or sandbox.get(cid)
@@ -239,19 +243,31 @@ def stop_investigation(
                 subagents=list(state.subagent_containers),
             )
         try:
+            from .store.workflows import get_investigation_lease, list_step_runs
+
+            runs = list_step_runs(flow.store, flow.org_id, investigation_id=inv_id) if found else []
+            containers = tuple(run["container_name"] for run in runs if run.get("container_name"))
             sandbox_result = sandbox.stop_investigation(
                 inv_id if sandbox.get(inv_id) is not None else cid,
                 actor_id=actor_id,
                 actor_role=actor_role,
                 reason="stopped_by_user",
+                known_containers=containers,
             )
+            lease = get_investigation_lease(flow.store, flow.org_id, inv_id) if found else None
+            if (lease and lease["expires_at"] > now_utc()
+                    and any(run["status"] == "running" and run.get("container_name") for run in runs)):
+                sandbox_result["ok"] = False
         except PermissionError:
             raise
-        except Exception as exc:
-            sandbox_result = {"ok": False, "error": str(exc)}
+        except Exception:
+            sandbox_result = {"ok": False, "error": "Container shutdown has not been confirmed."}
     elapsed = time.time() - t0
     if elapsed > kill_timeout_s:
         sandbox_result = {**sandbox_result, "kill_timeout": True}
+    if sandbox_result and not sandbox_result.get("ok"):
+        return {"ok": False, "changed": True, "status": "stopping", "investigation_id": inv_id,
+                "message": "Waiting for the runner to confirm shutdown."}
 
     findings = collect_findings(flow.store, flow.org_id, inv_id, events=flow.events, channel_id=cid)
     revision = store_revisions.write_revision(
@@ -326,6 +342,8 @@ def queue_followup(flow, investigation_id, *, question, asked_by, actor_role, re
     if inv is None:
         raise KeyError(investigation_id)
     require_stop_or_follow_up(flow, inv, asked_by, actor_role)
+    if inv["status"] == "stopping":
+        raise ValueError("The investigation is still stopping.")
     return store_revisions.enqueue_followup(
         flow.store, flow.org_id, inv["id"], question=question, asked_by=asked_by, request_key=request_key,
     )

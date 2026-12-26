@@ -103,12 +103,13 @@ def run_retention_job(
     config: Mapping | None = None,
     env: Mapping[str, str] | None = None,
     now: datetime | None = None,
+    maintenance_store=None,
 ) -> RetentionResult:
     """Drop expired audit partitions (Postgres, as `audit_retention`) or rows (MemoryStore). Idempotent."""
     days = resolve_retention_days(retention_days, config=config, env=env)
     cutoff = retention_cutoff(now, retention_days=days)
     org_counts = _expired_counts_by_org(store, cutoff)
-    outcome = store_audit.prune_audit_events(store, cutoff)
+    outcome = store_audit.prune_audit_events(store, cutoff, maintenance_store=maintenance_store)
     stamp = now or now_utc()
     events = [
         from_legacy(
@@ -267,12 +268,30 @@ class JsonlRetentionPruner:
 
 def main() -> None:
     store = PostgresStore(database_url_from_env())
-    result = run_retention_job(store)
+    result = run_retention_job(store, maintenance_store=configured_maintenance_store())
     print(
         f"audit retention: cutoff={result.cutoff.isoformat()} "
         f"dropped_partitions={len(result.dropped_partitions)} ({', '.join(result.dropped_partitions)})",
         flush=True,
     )
+
+
+def configured_maintenance_store():
+    url = os.environ.get("CINIPAL_AUDIT_MAINTENANCE_DATABASE_URL", "").strip()
+    if url:
+        store = PostgresStore(url)
+        with store.connection() as conn:
+            allowed = conn.execute("""SELECT has_function_privilege(current_user, 'public.audit_events_prune(timestamptz)', 'EXECUTE')
+                                             AND NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolbypassrls
+                                                 OR has_schema_privilege(current_user, 'public', 'CREATE')
+                                                 OR has_table_privilege(current_user, 'public.audit_events', 'INSERT')) AS allowed
+                                      FROM pg_roles WHERE rolname = current_user""").fetchone()["allowed"]
+        if not allowed:
+            raise RuntimeError("Provision the audit maintenance login with only the audit pruning grant.")
+        return store
+    if os.environ.get("CINIPAL_RUNTIME_DATABASE_URL", "").strip():
+        raise RuntimeError("CINIPAL_AUDIT_MAINTENANCE_DATABASE_URL is required with a restricted runtime role.")
+    return None
 
 
 if __name__ == "__main__":

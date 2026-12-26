@@ -8,21 +8,20 @@ the missing scope, and 401 with an empty body on missing or invalid bearer token
 
 from __future__ import annotations
 
-import json
 import logging
 import os
-import urllib.error
-import urllib.request
 from typing import Any
 
+import httpx
 from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse
+from starlette.concurrency import run_in_threadpool
 
 from api.errors import ErrorCode, error_response
 from app import audit as audit_model
 from app.store import events as events_repo
 
-from .alerts import _log_access
+from .alerts import WebhookLimitExceeded, _log_access, read_webhook_payload
 from .store import AlertStore, verify_ingest_token
 
 HOOKS_CHANNELS_PREFIX = "/hooks/channels/"
@@ -42,35 +41,30 @@ def _extract_bearer_only(request: Request) -> str | None:
     return None
 
 
-class SlackHttpClient:
-    """Minimal stdlib Slack Web API client for `conversations.join`."""
+class ConnectorChannelClient:
+    """Request a policy-checked join from the service that owns the Slack identity."""
 
-    def __init__(self, bot_token: str, *, base_url: str = "https://slack.com/api", timeout_s: float = 10.0) -> None:
-        self._bot_token = bot_token
+    def __init__(self, service_key: str, base_url: str) -> None:
+        self._service_key = service_key
         self._base_url = base_url.rstrip("/")
-        self._timeout_s = timeout_s
 
     def conversations_join(self, *, channel: str) -> dict[str, Any]:
-        req = urllib.request.Request(
-            f"{self._base_url}/conversations.join",
-            data=json.dumps({"channel": channel}).encode("utf-8"),
-            headers={
-                "Authorization": f"Bearer {self._bot_token}",
-                "Content-Type": "application/json; charset=utf-8",
-            },
-            method="POST",
+        response = httpx.post(
+            f"{self._base_url}/internal/slack/channel-join",
+            json={"channel": channel}, headers={"Authorization": f"Bearer {self._service_key}"},
+            timeout=15, follow_redirects=False, trust_env=False,
         )
-        with urllib.request.urlopen(req, timeout=self._timeout_s) as resp:
-            return json.loads(resp.read().decode("utf-8"))
+        response.raise_for_status()
+        return response.json()
 
 
 def _resolve_slack_client(request: Request) -> Any | None:
     client = getattr(request.app.state, "slack_client", None)
     if client is not None:
         return client
-    bot_token = os.environ.get("SLACK_BOT_TOKEN", "").strip()
-    if bot_token:
-        return SlackHttpClient(bot_token)
+    service_key = request.app.state.settings.connector_service_key
+    if service_key:
+        return ConnectorChannelClient(service_key, os.environ.get("CINIPAL_CONNECTOR_URL") or "http://connector:8070")
     return None
 
 
@@ -161,14 +155,18 @@ async def auto_join_channel_webhook(connection_id: str, request: Request) -> Res
             status_code = 401
             return Response(status_code=401)
 
-        conn = alert_store.get_connection(org_id, connection_id)
-        if conn is None or conn.disabled_at is not None or not verify_ingest_token(token, conn.token_hash):
+        conn = await run_in_threadpool(alert_store.get_connection, org_id, connection_id)
+        if (conn is None or conn.kind != "channel" or conn.disabled_at is not None
+                or not verify_ingest_token(token, conn.token_hash)):
             status_code = 401
             return Response(status_code=401)
 
         try:
-            body = await request.json()
-        except Exception:
+            body = await read_webhook_payload(request, limit=8192)
+        except WebhookLimitExceeded:
+            status_code = 413
+            return error_response(413, ErrorCode.invalid_argument, "Webhook payload exceeds the allowed size.")
+        except (ValueError, UnicodeError):
             status_code = 400
             return error_response(400, ErrorCode.invalid_argument, "Invalid JSON body.")
 
@@ -197,7 +195,7 @@ async def auto_join_channel_webhook(connection_id: str, request: Request) -> Res
             return error_response(503, ErrorCode.unavailable, "Slack integration is not configured.")
 
         try:
-            result = slack_client.conversations_join(channel=channel_id)
+            result = await run_in_threadpool(slack_client.conversations_join, channel=channel_id)
         except Exception as exc:
             err, needed = _extract_slack_error(exc)
             if _is_missing_join_scope(err, needed):
@@ -257,7 +255,8 @@ async def auto_join_channel_webhook(connection_id: str, request: Request) -> Res
                     f"Slack refused to join channel ({err or 'unknown_error'}).",
                 )
 
-        ev = _record_channel_seen(
+        ev = await run_in_threadpool(
+            _record_channel_seen,
             request,
             org_id=org_id,
             connection_id=conn.id,

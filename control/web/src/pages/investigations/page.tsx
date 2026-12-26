@@ -36,6 +36,7 @@ type RangePreset = "24h" | "7d" | "30d" | "custom";
 const STATUS_LABEL: Record<InvestigationStatus, string> = {
   queued: "Queued",
   running: "Running",
+  stopping: "Stopping",
   completed: "Completed",
   failed: "Failed",
   cancelled: "Cancelled",

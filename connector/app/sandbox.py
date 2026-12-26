@@ -50,23 +50,26 @@ class SubprocessDockerClient:
     """Default Docker CLI wrapper."""
 
     def kill(self, container: str) -> None:
-        subprocess.run(["docker", "kill", container], capture_output=True)
+        subprocess.run(["docker", "kill", container], capture_output=True, timeout=15)
 
     def remove_container(self, container: str) -> None:
-        subprocess.run(["docker", "rm", "-f", container], capture_output=True)
+        result = subprocess.run(["docker", "rm", "-f", container], capture_output=True, timeout=15)
+        if result.returncode and container in self.list_containers(container):
+            raise RuntimeError("Runner could not remove the managed container")
 
     def list_containers(self, prefix: str) -> list[str]:
         res = subprocess.run(
             ["docker", "ps", "-a", "--format", "{{.Names}}"],
             capture_output=True,
             text=True,
+            timeout=15,
         )
         if res.returncode != 0:
-            return []
+            raise RuntimeError("Runner could not list managed containers")
         return [line.strip() for line in res.stdout.splitlines() if line.strip().startswith(prefix)]
 
     def remove_network(self, network: str) -> None:
-        subprocess.run(["docker", "network", "rm", network], capture_output=True)
+        subprocess.run(["docker", "network", "rm", network], capture_output=True, check=True, timeout=15)
 
 
 @dataclass
@@ -171,6 +174,7 @@ class SandboxManager:
         actor_id: str,
         actor_role: str | None = None,
         reason: str = "stopped_by_user",
+        known_containers: tuple[str, ...] = (),
     ) -> dict[str, Any]:
         """Cancel in-flight turn + all sub-agents, release container/network, keep volume, close transcript."""
         if reason not in END_REASONS:
@@ -190,21 +194,12 @@ class SandboxManager:
             if not self._is_allowed(st, actor_id, actor_role):
                 raise PermissionError(f"user {actor_id!r} is not permitted to stop investigation {investigation_id!r}")
 
-            parent = st.active_container
-            targets: list[str] = []
-            if parent:
-                targets.append(parent)
-                # Discover any running sub-agents matching M07 `<container>-sub-<n>` scheme.
-                discovered = self._docker.list_containers(f"{parent}-sub-")
-                for name in list(st.subagent_containers) + list(discovered):
-                    if name not in targets:
-                        targets.append(name)
-            else:
-                for name in st.subagent_containers:
-                    if name not in targets:
-                        targets.append(name)
-
+            parents = tuple(dict.fromkeys(name for name in (st.active_container, *known_containers) if name))
+            targets = dict.fromkeys((*parents, *st.subagent_containers))
             network = st.sandbox_network
+
+        for parent in parents:
+            targets.update(dict.fromkeys(self._docker.list_containers(f"{parent}-sub-")))
 
         # 1. Record stop_requested before killing containers.
         self._emit_event(
@@ -230,6 +225,8 @@ class SandboxManager:
 
         # 4. Update state and close transcript with `ended` + end_reason.
         with self._lock:
+            if st.active_container and st.active_container not in targets:
+                raise RuntimeError("A new container registered during Stop")
             st.active_container = None
             st.subagent_containers.clear()
             st.sandbox_network = None

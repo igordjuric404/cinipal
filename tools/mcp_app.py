@@ -162,13 +162,13 @@ def create_asgi_app(
             return JSONResponse({"detail": "A tool UUID, task ID and valid permission are required."}, status_code=422)
         override = TaskOverride(permission, user_id, role)
         try:
-            await asyncio.to_thread(tool_server.set_task_override, org_id, tool_id, task_id, override)
+            scope_id = await asyncio.to_thread(tool_server.set_task_override, org_id, tool_id, task_id, override)
         except KeyError:
-            return JSONResponse({"detail": "Tool not found."}, status_code=404)
+            return JSONResponse({"detail": "Tool or investigation not found."}, status_code=404)
         except PermissionError as exc:
             return JSONResponse({"detail": str(exc)}, status_code=403)
         return JSONResponse({
-            "tool_id": tool_id, "scope": "task", "scope_id": task_id, "permission": permission.value,
+            "tool_id": tool_id, "scope": "task", "scope_id": scope_id, "permission": permission.value,
             "set_by": user_id, "set_by_role": role,
         })
 

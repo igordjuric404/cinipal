@@ -11,6 +11,7 @@ from .base import ConnectorPlugin, HealthResult, SecretValues, ToolDef
 
 PROM_INSTANT_TOOL = "prom_query_instant"
 LOKI_INSTANT_TOOL = "loki_query_instant"
+PROM_ALERTS_TOOL = "alerts_list"
 
 
 class TelemetryPlugin(ConnectorPlugin):
@@ -57,6 +58,11 @@ class PrometheusPlugin(TelemetryPlugin):
     ready_path = "/-/ready"
     test_tool = PROM_INSTANT_TOOL
     query = "up"
+
+    def tools(self) -> list[ToolDef]:
+        return [*super().tools(), ToolDef(name=PROM_ALERTS_TOOL, input_schema={
+            "type": "object", "properties": {"cursor": {"type": "object"}}, "additionalProperties": False,
+        })]
 
 
 class LokiPlugin(TelemetryPlugin):

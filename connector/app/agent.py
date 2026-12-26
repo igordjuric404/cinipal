@@ -143,6 +143,12 @@ def docker_command(
     return cmd
 
 
+def isolate_provider_environment(env: dict[str, str], backend: str | None) -> None:
+    for provider, key in {"claude": "CLAUDE_CODE_OAUTH_TOKEN", "cursor": "CURSOR_API_KEY", "codex": "CODEX_API_KEY"}.items():
+        if provider != backend:
+            env.pop(key, None)
+
+
 def run_turn(incident_id: str, turn: str, input_obj: dict, on_line: Callable[[dict], None],
              name: str, timeout: int | float = TIMEOUT,
              turn_counter: DailyTurnCounter | None = None,
@@ -205,6 +211,7 @@ def run_turn(incident_id: str, turn: str, input_obj: dict, on_line: Callable[[di
             allowed, refusal = counter.check_and_increment(backend)
             if not allowed:
                 return {"type": "cinipal_result", "ok": False, "backend": backend, "error": refusal}
+    isolate_provider_environment(env, backend)
     # A left-over container with this name (from before a connector restart) would block the run.
     subprocess.run(["docker", "rm", "-f", name], capture_output=True)
 

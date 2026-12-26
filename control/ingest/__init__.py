@@ -18,7 +18,7 @@ from .channels import (
     HOOKS_CHANNELS_PREFIX,
     REQUIRED_SLACK_SCOPE,
     VALID_CHANNEL_TYPES,
-    SlackHttpClient,
+    ConnectorChannelClient,
     router as channels_router,
 )
 from .store import (
@@ -56,7 +56,7 @@ __all__ = [
     "REQUIRED_SLACK_SCOPE",
     "RedactingAccessLogFormatter",
     "SENTRY_TEMPLATE",
-    "SlackHttpClient",
+    "ConnectorChannelClient",
     "TOKEN_PREFIX_LENGTH",
     "VALID_ALERT_ACTIONS",
     "VALID_CHANNEL_TYPES",

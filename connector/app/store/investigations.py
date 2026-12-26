@@ -202,6 +202,8 @@ def get_investigation(store, org_id: str, investigation_id: str) -> dict | None:
             out = dict(row)
             out.setdefault("stop_requested", False)
             return out
+    if not _looks_like_uuid(investigation_id):
+        return None
     with store.connection() as conn:
         row = conn.execute(
             f"""
@@ -704,7 +706,8 @@ def set_stop_requested(
             if not row or row["org_id"] != org_id:
                 return None
             row["stop_requested"] = bool(requested)
-            row["stop_requested_at"] = now if requested else None
+            if requested:
+                row["stop_requested_at"] = now
             row["stop_requested_by"] = actor_id if requested else None
             row["updated_at"] = now
             out = dict(row)
@@ -715,7 +718,7 @@ def set_stop_requested(
             f"""
             UPDATE investigations
             SET stop_requested = %s,
-                stop_requested_at = CASE WHEN %s THEN now() ELSE NULL END,
+                stop_requested_at = CASE WHEN %s THEN now() ELSE stop_requested_at END,
                 stop_requested_by = CASE WHEN %s THEN %s ELSE NULL END,
                 updated_at = now()
             WHERE org_id = %s AND id = %s
@@ -729,6 +732,22 @@ def set_stop_requested(
 def is_stop_requested(store, org_id: str, investigation_id: str) -> bool:
     inv = get_investigation(store, org_id, investigation_id)
     return bool(inv and inv.get("stop_requested"))
+
+
+def complete_channel_less(store, org_id: str, investigation_id: str) -> None:
+    """Close a successful standalone investigation without changing resumable sessions."""
+    stamp = now_utc()
+    if store.is_memory:
+        with store.db.lock:
+            row = store.db.investigations.get(investigation_id)
+            if (row and row["org_id"] == org_id and row["status"] == "open"
+                    and not row["slack_channel_id"] and not row.get("stop_requested")):
+                row.update(status="closed", closed_at=stamp, updated_at=stamp)
+        return
+    with store.connection() as conn:
+        conn.execute("""UPDATE investigations SET status = 'closed', closed_at = %s, updated_at = %s
+                        WHERE org_id = %s AND id = %s AND status = 'open' AND NOT stop_requested
+                          AND slack_channel_id IS NULL""", (stamp, stamp, org_id, investigation_id))
 
 
 def _looks_like_uuid(value: str) -> bool:

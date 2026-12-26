@@ -6,6 +6,7 @@ x-required-production-settings:
   - ${CINIPAL_CONNECTOR_SERVICE_KEY:?Set a generated production CINIPAL_CONNECTOR_SERVICE_KEY}
   - ${CINIPAL_RUNTIME_DATABASE_URL:?Set the restricted production application DSN}
   - ${CINIPAL_DBOS_DATABASE_URL:?Set the production DBOS system DSN}
+  - ${CINIPAL_AUDIT_MAINTENANCE_DATABASE_URL:?Set the audit maintenance DSN}
 
 services:
   edge:
@@ -29,7 +30,12 @@ services:
       CINIPAL_TLS_CERT: ${CINIPAL_TLS_CERT:-/run/secrets/tls/cert.pem}
       CINIPAL_TLS_KEY: ${CINIPAL_TLS_KEY:-/run/secrets/tls/key.pem}
     volumes:
-      - ${CINIPAL_EDGE_CADDYFILE:-./Caddyfile}:/etc/caddy/Caddyfile:ro
+      - type: bind
+        source: ${CINIPAL_EDGE_CADDYFILE:-./deploy/edge/Caddyfile}
+        target: /etc/caddy/Caddyfile
+        read_only: true
+        bind:
+          create_host_path: false
       - ${CINIPAL_TLS_CERTS_DIR:-/etc/cinipal/tls}:/run/secrets/tls:ro
       - caddy-data:/data
       - caddy-config:/config

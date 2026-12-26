@@ -1235,7 +1235,11 @@ class Flow:
                 res = None
                 try:
                     with turn_context(self.org_id, resolved_inv_id, turn_id):
-                        if step_run_id is not None:
+                        current = (store_investigations.get_investigation(self.store, self.org_id, resolved_inv_id)
+                                   if resolved_inv_id else None)
+                        if current and (current["status"] == "stopping" or (turn != "ask" and current["stop_requested"])):
+                            res = {"ok": False, "error": "stopped", "stopped": True}
+                        elif step_run_id is not None:
                             with store_workflows.step_run_context(step_run_id):
                                 res = run_turn(cid, turn, input_obj, _on_line, attempt_name, timeout_s, **volume)
                         else:
@@ -4967,6 +4971,12 @@ class Flow:
             self._apply_alert_verdict(cid, inv_id, verdict)
 
     def _ask_retention_swept(self, cid: str) -> bool:
+        if not self.store.is_memory:
+            from .store.retention import session_volume_expired
+
+            return session_volume_expired(self.store, self.org_id, cid) or bool(store_events.list_events(
+                self.store, self.org_id, incident_id=cid, event_type="raw_telemetry_swept",
+            ))
         manager = getattr(self, "retention", None)
         return (manager is not None and manager.is_swept(cid)) or retention.RetentionManager(self.events).is_swept(cid)
 

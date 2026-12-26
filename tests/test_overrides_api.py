@@ -17,6 +17,7 @@ def world():
     actor_id = str(uuid4())
     other_org = str(uuid4())
     store = MemoryStore()
+    investigations.create_investigation(store, org, slack_channel_id="C_TASK", owner_id=actor_id)
     registry = InMemoryToolRegistry()
     tool = registry.register({
         "org_id": org, "name": "inspect", "kind": "read", "connection_id": str(uuid4()),
@@ -57,7 +58,7 @@ def test_member_can_tighten_and_read_gate_follows_channel_scope(world):
     assert response.status_code == 200
     assert response.json()["set_by_role"] == "member"
     assert response.json()["set_by"] == actor_id
-    inv = investigations.create_investigation(store, tool.org_id, slack_channel_id="C_TASK")
+    inv = investigations.find_investigation(store, tool.org_id, "C_TASK")
     token = mint_turn_token(tool.org_id, inv["id"])
     assert server.list_tools(token) == []
     with pytest.raises(ToolBlockedError, match="requires approval"):
@@ -72,13 +73,17 @@ def test_admin_can_set_any_value(world, permission):
     registry.set_permission(tool.id, "blocked")
     assert _put(client, tool, "blocked", "admin").status_code == 200
     assert _put(client, tool, permission.value, "admin").status_code == 200
-    assert overrides_for_store(store).get(tool, "C_TASK").permission is permission
+    inv = investigations.find_investigation(store, tool.org_id, "C_TASK")
+    assert overrides_for_store(store).get(tool, inv["id"]).permission is permission
 
 
 def test_invalid_or_unauthorized_requests(world):
-    client, _, tool, other_tool, _, _, _ = world
+    client, _, tool, other_tool, store, _, _ = world
     assert _put(client, tool, "blocked", "unknown").status_code == 401
     assert _put(client, tool, "blocked", "viewer").status_code == 403
     assert _put(client, other_tool, "blocked", "admin").status_code == 404
     assert _put(client, tool, "invalid").status_code == 422
     assert _put(client, tool, "blocked", task="%20").status_code == 422
+    assert _put(client, tool, "blocked", task=str(uuid4())).status_code == 404
+    another = investigations.create_investigation(store, tool.org_id, owner_id=str(uuid4()))
+    assert _put(client, tool, "blocked", task=another["id"]).status_code == 403

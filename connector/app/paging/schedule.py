@@ -40,10 +40,13 @@ def digest_workflow(scheduled_at: datetime, context: Any) -> None:
     send_digest(store, org_id, adapter, post_fn, now=scheduled_at)
 
 
-def start(store, org_id: str, post_fn: Callable, token_loader: Callable | None = None) -> None:
-    """Call after `workflow.init_dbos`. Existing `inc-` flow is unchanged when no connection exists."""
+def configure(store, org_id: str, post_fn: Callable, token_loader: Callable | None = None) -> None:
     global _TARGET
     _TARGET = (store, org_id, post_fn, token_loader)
+
+
+def start() -> None:
+    """Register the schedule after DBOS launches."""
     DBOS.apply_schedules([{
         "schedule_name": SCHEDULE_NAME,
         "workflow_fn": digest_workflow,

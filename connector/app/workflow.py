@@ -24,6 +24,7 @@ from typing import Any, Callable
 from dbos import DBOS, DBOSConfig, Queue, SetEnqueueOptions, SetWorkflowID
 
 from .store import DEFAULT_ORG_ID, StaleWorkerError
+from .store import investigations as store_investigations
 from .store import workflows as store_workflows
 
 INVESTIGATION_QUEUE_NAME = "cinipal_investigations"
@@ -830,6 +831,7 @@ class WorkflowRuntime:
         self._explicit_use_dbos = use_dbos
         self._lock = threading.Lock()
         self._local_queues: dict[str, ThreadPoolExecutor] = {}
+        self._local_outstanding: dict[str, int] = {}
         self._queued_futures: dict[str, list[Future]] = {}
         self._subagent_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="subagents")
         register_runtime(self)
@@ -845,11 +847,12 @@ class WorkflowRuntime:
         with self._lock:
             queues = list(self._local_queues.values())
             self._local_queues.clear()
+            self._local_outstanding.clear()
         for q in queues:
             q.shutdown(wait=False)
         self._subagent_pool.shutdown(wait=False)
 
-    def _local_queue(self, partition_key: str) -> ThreadPoolExecutor:
+    def _submit_local(self, partition_key: str, fn: Callable[..., Any], *args) -> Future:
         with self._lock:
             q = self._local_queues.get(partition_key)
             if q is None:
@@ -857,11 +860,26 @@ class WorkflowRuntime:
                     max_workers=1,
                     thread_name_prefix=f"wf-{partition_key[:16]}",
                 )
-            return q
+            fut = q.submit(fn, *args)
+            self._local_outstanding[partition_key] = self._local_outstanding.get(partition_key, 0) + 1
+
+        def release(_completed: Future) -> None:
+            with self._lock:
+                if self._local_queues.get(partition_key) is not q:
+                    return
+                self._local_outstanding[partition_key] -= 1
+                if self._local_outstanding[partition_key]:
+                    return
+                self._local_outstanding.pop(partition_key)
+                self._local_queues.pop(partition_key)
+            q.shutdown(wait=False)
+
+        fut.add_done_callback(release)
+        return fut
 
     def run_in_lane(self, investigation_id: str, fn: Callable[..., Any], *args) -> Any:
         """Without DBOS: run `fn` after the earlier turns of this investigation, and wait for it."""
-        return self._local_queue(investigation_id).submit(fn, *args).result()
+        return self._submit_local(investigation_id, fn, *args).result()
 
     def acquire_lease(
         self, org_id: str, investigation_id: str | None, *, workflow_id: str
@@ -1008,7 +1026,8 @@ class WorkflowRuntime:
                 )
             return DBOSHandleAdapter(handle)
 
-        fut = self._local_queue(partition_key).submit(
+        fut = self._submit_local(
+            partition_key,
             self._run_local_agent_turn,
             self.org_id,
             investigation_id or "",
@@ -1017,6 +1036,11 @@ class WorkflowRuntime:
             call_id,
             wf_id,
         )
+        def forget_call(_completed: Future) -> None:
+            with _PENDING_CALLS_LOCK:
+                _PENDING_CALLS.pop(call_id, None)
+
+        fut.add_done_callback(forget_call)
         self._track_future(partition_key, fut)
         return LocalWorkflowHandle(wf_id, fut)
 
@@ -1168,7 +1192,8 @@ class WorkflowRuntime:
                 )
             return DBOSHandleAdapter(handle)
 
-        fut = self._local_queue(investigation_id).submit(
+        fut = self._submit_local(
+            investigation_id,
             self._run_local_investigate,
             self.org_id,
             investigation_id,
@@ -1375,7 +1400,7 @@ class WorkflowRuntime:
     ) -> dict:
         if self.flow is None:
             raise RuntimeError("WorkflowRuntime has no Flow bound")
-        return run_durable_step(
+        result = run_durable_step(
             self.store,
             org_id,
             investigation_id=investigation_id,
@@ -1389,6 +1414,9 @@ class WorkflowRuntime:
             is_safe=True,
             lease_epoch=lease_epoch,
         )
+        if result.get("ok"):
+            store_investigations.complete_channel_less(self.store, org_id, investigation_id)
+        return result
 
     def _step_ask_agent(
         self,

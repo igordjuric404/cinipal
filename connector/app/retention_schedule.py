@@ -21,18 +21,21 @@ def _forget_workflow(workflow_id: str) -> None:
 
 @DBOS.workflow()
 def retention_workflow(scheduled_at: datetime, context: Any) -> None:
-    store, org_id = _TARGET
+    store, org_id, maintenance_store = _TARGET
     counts = retention.run_retention(
         store, org_id, remove_volume=agent.remove_expired_volume, forget_workflow=_forget_workflow
     )
-    purged = audit_retention.run_retention_job(store)
+    purged = audit_retention.run_retention_job(store, maintenance_store=maintenance_store)
     print(f"retention run: {counts} audit_purged={purged.deleted_rows}", flush=True)
 
 
-def start(store, org_id: str) -> None:
-    """Call after `workflow.init_dbos`."""
+def configure(store, org_id: str) -> None:
     global _TARGET
-    _TARGET = (store, org_id)
+    _TARGET = (store, org_id, audit_retention.configured_maintenance_store())
+
+
+def start() -> None:
+    """Register the schedule after DBOS launches."""
     DBOS.apply_schedules([{
         "schedule_name": SCHEDULE_NAME,
         "workflow_fn": retention_workflow,

@@ -92,6 +92,7 @@ export interface EscalationDecision {
 }
 
 export interface FollowUpItem {
+  transcript_expired_at?: string | null;
   id: string;
   question: string;
   answer: string;

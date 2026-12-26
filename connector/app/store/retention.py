@@ -324,6 +324,50 @@ def queue_cleanup(conn, org_id, kind, target, last_activity):
     )
 
 
+def locked_volume_cleanup_activity(conn, org_id, target, *, raw_cutoff, idle_cutoff, active_cutoff):
+    """Lock the affected investigations and sessions while rechecking a queued volume."""
+    key = target.removeprefix("cinipal-agent-state-")
+    if key == target:
+        return None
+    investigations = conn.execute("""SELECT id, status, created_at, closed_at FROM investigations
+                                     WHERE org_id = %s AND (id::text = %s OR COALESCE(slack_channel_id, id::text) = %s)
+                                     ORDER BY id FOR UPDATE""", (org_id, key, key)).fetchall()
+    if not investigations or any(row["status"] == "stopping" for row in investigations):
+        return None
+    sessions = conn.execute("""SELECT status, updated_at FROM sessions WHERE org_id = %s AND investigation_id = ANY(%s)
+                               ORDER BY id FOR UPDATE""", (org_id, [row["id"] for row in investigations])).fetchall()
+    if any(row["status"] in ("running", "follow_up_running") and row["updated_at"] > active_cutoff for row in sessions):
+        return None
+    latest = max([row["closed_at"] or row["created_at"] for row in investigations]
+                 + [row["updated_at"] for row in sessions])
+    all_closed = all(row["closed_at"] is not None and row["closed_at"] <= raw_cutoff for row in investigations)
+    if (all_closed and latest <= raw_cutoff) or (sessions and latest < idle_cutoff):
+        return latest
+    return None
+
+
+def expire_followup_transcripts(conn, org_id, cutoff, now):
+    rows = conn.execute("""UPDATE investigation_followups SET question = '', answer = NULL,
+                           question_ciphertext = NULL, answer_ciphertext = NULL, transcript_expired_at = %s
+                           WHERE id IN (SELECT id FROM investigation_followups WHERE org_id = %s
+                               AND transcript_expired_at IS NULL AND state IS DISTINCT FROM 'queued' AND created_at <= %s
+                               ORDER BY created_at, id LIMIT %s FOR UPDATE SKIP LOCKED) RETURNING id""",
+                        (now, org_id, cutoff, RETENTION_BATCH)).fetchall()
+    for row in rows:
+        queue_cleanup(conn, org_id, "workflow", f"followup-{row['id']}", now)
+    return len(rows)
+
+
+def session_volume_expired(store, org_id, channel):
+    with store.connection() as conn:
+        return conn.execute("""SELECT 1 FROM retention_volume_watermarks w
+                               WHERE w.org_id = %s AND w.target = 'cinipal-agent-state-' || %s
+                               AND NOT EXISTS (SELECT 1 FROM sessions s JOIN investigations i
+                                   ON i.org_id = s.org_id AND i.id = s.investigation_id
+                                   WHERE i.org_id = w.org_id AND COALESCE(i.slack_channel_id, i.id::text) = %s
+                                   AND s.updated_at > w.last_activity)""", (org_id, channel, channel)).fetchone() is not None
+
+
 def redact_alert_batch(conn, org_id, raw_cutoff):
     rows = conn.execute(
         """SELECT id, labels, annotations, raw FROM alerts WHERE org_id = %s AND NOT privacy_applied

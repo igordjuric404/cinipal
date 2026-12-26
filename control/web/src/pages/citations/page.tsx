@@ -172,13 +172,13 @@ function LokiLogsViewer({ lines }: { lines: CitationLogLine[] }) {
 }
 
 function CitationPage() {
-  const { id } = useParams<{ id: string }>();
+  const { id, investigationId } = useParams<{ id: string; investigationId: string }>();
   const formatTime = useFormatTime();
   const [copied, setCopied] = useState(false);
 
   const query = useQuery({
-    queryKey: ["citation", id],
-    queryFn: () => getCitation(id!) as Promise<EnrichedCitation>,
+    queryKey: ["citation", investigationId, id],
+    queryFn: () => getCitation(id!, investigationId) as Promise<EnrichedCitation>,
     enabled: Boolean(id),
   });
 
@@ -322,5 +322,8 @@ export const page: PageModule = {
   path: "citations",
   navOrder: null,
   element: <Outlet />,
-  children: [{ path: ":id", element: <CitationPage /> }],
+  children: [
+    { path: ":investigationId/:id", element: <CitationPage /> },
+    ...(__MOCK_API__ ? [{ path: ":id", element: <CitationPage /> }] : []),
+  ],
 };

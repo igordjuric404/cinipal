@@ -21,6 +21,7 @@ RAW_EVIDENCE_DEADLINE = timedelta(hours=24)
 # A session left "running" by a dead worker must not keep its volume for ever.
 TURN_GRACE = timedelta(hours=1)
 ALERT_PAYLOAD_RETENTION = timedelta(days=30)
+FOLLOWUP_TRANSCRIPT_RETENTION = timedelta(days=30)
 _RUNNING = ("running", "follow_up_running")
 
 
@@ -63,6 +64,13 @@ def run_retention(
     due = {inv["id"] for inv in investigations if raw_evidence_due(inv, now)}
     due_channels = {cid for cid, group in channels.items() if all(inv["id"] in due for inv in group)}
     counts, workflow_ids = store_retention.purge_raw(store, org_id, due, due_channels)
+    counts["followup_transcripts"] = 0
+    with store.db.lock:
+        for row in store.db.investigation_followups:
+            if (row["org_id"] == org_id and row.get("state") != "queued" and not row.get("transcript_expired_at")
+                    and row["created_at"] <= now - FOLLOWUP_TRANSCRIPT_RETENTION):
+                row.update(question="", answer=None, transcript_expired_at=now)
+                counts["followup_transcripts"] += 1
     if forget_workflow:
         for workflow_id in sorted(set(workflow_ids)):
             forget_workflow(workflow_id)
@@ -102,6 +110,9 @@ def _run_postgres(store, org_id, now, days, remove_volume, forget_workflow):
         counts["alerts_redacted"], counts["alert_payloads_expired"] = store_retention.redact_alert_batch(
             conn, org_id, now - ALERT_PAYLOAD_RETENTION,
         )
+        counts["followup_transcripts"] = store_retention.expire_followup_transcripts(
+            conn, org_id, now - FOLLOWUP_TRANSCRIPT_RETENTION, now,
+        )
         work = conn.execute(
             """UPDATE retention_work w SET retry_at = %s WHERE w.org_id = %s AND (w.kind, w.target) IN (
                    SELECT kind, target FROM retention_work WHERE org_id = %s AND retry_at <= %s
@@ -116,11 +127,28 @@ def _run_postgres(store, org_id, now, days, remove_volume, forget_workflow):
         kind, target, activity = job["kind"], job["target"], job["last_activity"]
         try:
             if kind == "volume":
-                removed = remove_volume(target)
-                if removed is False:
-                    counts["cleanup_retries"] += 1
-                    continue
-                counts["volumes"] += int(removed is True)
+                with store.transaction() as conn:
+                    current = store_retention.locked_volume_cleanup_activity(
+                        conn, org_id, target, raw_cutoff=cutoff,
+                        idle_cutoff=now - timedelta(days=days), active_cutoff=now - TURN_GRACE,
+                    )
+                    if current is None:
+                        counts["cleanup_retries"] += 1
+                        continue
+                    removed = remove_volume(target)
+                    if removed is False:
+                        counts["cleanup_retries"] += 1
+                        continue
+                    counts["volumes"] += int(removed is True)
+                    conn.execute(
+                        """INSERT INTO retention_volume_watermarks (org_id, target, last_activity) VALUES (%s, %s, %s)
+                           ON CONFLICT (org_id, target) DO UPDATE SET last_activity = GREATEST(
+                               EXCLUDED.last_activity, retention_volume_watermarks.last_activity)""",
+                        (org_id, target, current),
+                    )
+                    conn.execute("DELETE FROM retention_work WHERE org_id = %s AND kind = %s AND target = %s AND last_activity = %s",
+                                 (org_id, kind, target, activity))
+                continue
             elif forget_workflow:
                 forget_workflow(target)
             else:
@@ -129,13 +157,6 @@ def _run_postgres(store, org_id, now, days, remove_volume, forget_workflow):
             counts["cleanup_retries"] += 1
             continue
         with store.transaction() as conn:
-            if kind == "volume":
-                conn.execute(
-                    """INSERT INTO retention_volume_watermarks (org_id, target, last_activity) VALUES (%s, %s, %s)
-                       ON CONFLICT (org_id, target) DO UPDATE SET last_activity = GREATEST(
-                           EXCLUDED.last_activity, retention_volume_watermarks.last_activity)""",
-                    (org_id, target, activity),
-                )
             conn.execute(
                 "DELETE FROM retention_work WHERE org_id = %s AND kind = %s AND target = %s AND last_activity = %s",
                 (org_id, kind, target, activity),

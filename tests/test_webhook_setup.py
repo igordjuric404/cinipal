@@ -318,6 +318,13 @@ def test_auto_join_channel_webhook_success_401_and_409_missing_scope(tmp_path: P
     token = created["token"]
     assert created["kind"] == "channel"
     assert created["endpoint_url"] == f"http://localhost:3100/hooks/channels/{cid}"
+    assert client.post(f"/hooks/alerts/{cid}", headers={"Authorization": f"Bearer {token}"}, json={}).status_code == 401
+    vendor = client.post("/api/v1/alert-connections", headers={"Authorization": f"Bearer {admin_key}"},
+                         json={"name": "Vendor Alerts", "source": "grafana"}).json()
+    assert client.post(f"/hooks/channels/{vendor['id']}", headers={"Authorization": f"Bearer {vendor['token']}"},
+                       json={"channelId": "C01234567"}).status_code == 401
+    assert client.post(f"/hooks/channels/{cid}", headers={"Authorization": f"Bearer {token}"},
+                       json={"channelId": "C01234567", "padding": "x" * 8192}).status_code == 413
 
     # Bad or missing token -> 401 with empty body.
     bad = client.post(

@@ -13,6 +13,7 @@ Covers:
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
@@ -22,6 +23,7 @@ from typing import Any
 
 from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse
+from starlette.concurrency import run_in_threadpool
 
 from app.alert_privacy import redact_raw_payload
 from app.store import investigation_start
@@ -37,8 +39,23 @@ from .store import (
 
 HOOKS_ALERTS_PREFIX = "/hooks/alerts/"
 ALLOWED_ACTIONS = VALID_ALERT_ACTIONS
+MAX_WEBHOOK_BYTES = 1024 * 1024
+MAX_WEBHOOK_ALERTS = 200
 
 access_log = logging.getLogger("cinipal.control.access")
+
+
+class WebhookLimitExceeded(ValueError):
+    pass
+
+
+async def read_webhook_payload(request: Request, *, limit: int = MAX_WEBHOOK_BYTES) -> Any:
+    body = bytearray()
+    async for part in request.stream():
+        if len(body) + len(part) > limit:
+            raise WebhookLimitExceeded("Webhook payload exceeds the allowed size.")
+        body.extend(part)
+    return json.loads(body)
 
 _QUERY_TOKEN_RE = re.compile(r"([?&])token=([^&\s\"']+)", re.IGNORECASE)
 _BEARER_HEADER_RE = re.compile(r"(Authorization\s*:\s*Bearer\s+)([^\s\"']+)", re.IGNORECASE)
@@ -328,6 +345,7 @@ def render_alert_payload(
     template: dict[str, Any] | None,
     *,
     kind: str = "generic",
+    max_items: int | None = None,
 ) -> list[NormalizedAlert]:
     """Render an incoming webhook payload into normalized alerts using `template`.
 
@@ -351,6 +369,8 @@ def render_alert_payload(
     else:
         raise AlertTemplateError(["id", "time", "action"])
 
+    if max_items is not None and len(items) > max_items:
+        raise WebhookLimitExceeded("Webhook exceeds the allowed alert batch size.")
     normalized: list[NormalizedAlert] = []
     for item in items:
         if not isinstance(item, dict):
@@ -467,14 +487,18 @@ async def ingest_alert_webhook(connection_id: str, request: Request) -> Response
             status_code = 401
             return Response(status_code=401)
 
-        conn = alert_store.get_connection(org_id, connection_id)
-        if conn is None or conn.disabled_at is not None or not verify_ingest_token(token, conn.token_hash):
+        conn = await run_in_threadpool(alert_store.get_connection, org_id, connection_id)
+        if (conn is None or conn.kind == "channel" or conn.disabled_at is not None
+                or not verify_ingest_token(token, conn.token_hash)):
             status_code = 401
             return Response(status_code=401)
 
         try:
-            payload = await request.json()
-        except Exception:
+            payload = await read_webhook_payload(request)
+        except WebhookLimitExceeded as exc:
+            status_code = 413
+            return JSONResponse({"error": str(exc)}, status_code=413)
+        except (ValueError, UnicodeError):
             status_code = 422
             return JSONResponse(
                 status_code=422,
@@ -488,7 +512,11 @@ async def ingest_alert_webhook(connection_id: str, request: Request) -> Response
             )
 
         try:
-            alerts = render_alert_payload(payload, conn.template, kind=conn.kind)
+            alerts = await run_in_threadpool(render_alert_payload, payload, conn.template, kind=conn.kind,
+                                             max_items=MAX_WEBHOOK_ALERTS)
+        except WebhookLimitExceeded as exc:
+            status_code = 413
+            return JSONResponse({"error": str(exc)}, status_code=413)
         except AlertTemplateError as exc:
             status_code = 422
             return JSONResponse(
@@ -502,65 +530,70 @@ async def ingest_alert_webhook(connection_id: str, request: Request) -> Response
                 },
             )
 
-        on_alert = getattr(request.app.state, "on_alert_ingested", None)
-        stored_count = 0
-        duplicate_count = 0
-        results: list[dict[str, Any]] = []
-
-        filters = alert_store.list_filters(org_id, conn.id)
-        inv_store = getattr(request.app.state, "investigation_store", None)
-        if inv_store is None:
-            inv_store = getattr(request.app.state.store, "db", None)
-        for item in alerts:
-            decision = evaluate_alert_filters(
-                filters,
-                conn,
-                labels=item.labels,
-                source_id=item.source_id,
-            )
-            record, created, reused_answer = record_and_schedule(
-                alert_store, inv_store, org_id, conn, item, decision,
-                schedule=conn.id != os.environ.get("STANDIN_ALERT_CONNECTION_ID", "").strip(),
-            )
-            if created and record is not None:
-                stored_count += 1
-                if callable(on_alert) and not reused_answer:
-                    on_alert(record)
-            else:
-                duplicate_count += 1
-
-            results.append(
-                {
-                    "id": record.id if record is not None else None,
-                    "source_id": item.source_id,
-                    "fingerprint": item.fingerprint,
-                    "action": item.action,
-                    "alert_time": item.alert_time.isoformat(),
-                    "investigation_id": record.investigation_id if record is not None else None,
-                    "investigable": record.investigable if record is not None else decision.investigable,
-                    "auto_investigate": decision.auto_investigate,
-                    "filter_matched": decision.matched,
-                    "filter_id": decision.filter.id if decision.filter is not None else None,
-                    "filter_level": decision.level,
-                    "filter_mode": decision.mode,
-                    "dropped": record.dropped if record is not None else False,
-                    "slack_channel_pattern": decision.slack_channel_pattern,
-                    "duplicate": not created or bool(reused_answer),
-                    "duplicate_of": reused_answer,
-                }
-            )
-
-        status_code = 200
-        return JSONResponse(
-            status_code=200,
-            content={
-                "ok": True,
-                "connection_id": conn.id,
-                "received": len(alerts),
-                "stored": stored_count,
-                "duplicates": duplicate_count,
-                "alerts": results,
-            },
-        )
+        response = await run_in_threadpool(_store_webhook_batch, request, alert_store, org_id, conn, alerts)
+        status_code = response.status_code
+        return response
     finally:
         _log_access(request, status_code)
+
+
+def _store_webhook_batch(request, alert_store, org_id, conn, alerts):
+    on_alert = getattr(request.app.state, "on_alert_ingested", None)
+    stored_count = 0
+    duplicate_count = 0
+    results: list[dict[str, Any]] = []
+
+    filters = alert_store.list_filters(org_id, conn.id)
+    inv_store = getattr(request.app.state, "investigation_store", None)
+    if inv_store is None:
+        inv_store = getattr(request.app.state.store, "db", None)
+    for item in alerts:
+        decision = evaluate_alert_filters(
+            filters,
+            conn,
+            labels=item.labels,
+            source_id=item.source_id,
+        )
+        record, created, reused_answer = record_and_schedule(
+            alert_store, inv_store, org_id, conn, item, decision,
+            schedule=conn.id != os.environ.get("STANDIN_ALERT_CONNECTION_ID", "").strip(),
+        )
+        if created and record is not None:
+            stored_count += 1
+            if callable(on_alert) and not reused_answer:
+                on_alert(record)
+        else:
+            duplicate_count += 1
+
+        results.append(
+            {
+                "id": record.id if record is not None else None,
+                "source_id": item.source_id,
+                "fingerprint": item.fingerprint,
+                "action": item.action,
+                "alert_time": item.alert_time.isoformat(),
+                "investigation_id": record.investigation_id if record is not None else None,
+                "investigable": record.investigable if record is not None else decision.investigable,
+                "auto_investigate": decision.auto_investigate,
+                "filter_matched": decision.matched,
+                "filter_id": decision.filter.id if decision.filter is not None else None,
+                "filter_level": decision.level,
+                "filter_mode": decision.mode,
+                "dropped": record.dropped if record is not None else False,
+                "slack_channel_pattern": decision.slack_channel_pattern,
+                "duplicate": not created or bool(reused_answer),
+                "duplicate_of": reused_answer,
+            }
+        )
+
+    return JSONResponse(
+        status_code=200,
+        content={
+            "ok": True,
+            "connection_id": conn.id,
+            "received": len(alerts),
+            "stored": stored_count,
+            "duplicates": duplicate_count,
+            "alerts": results,
+        },
+    )

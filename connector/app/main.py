@@ -24,6 +24,7 @@ from connectors.demo import DEFAULT_ORDERS_SYNC_URL, ensure_builtin_connections_
 from connectors.health import check_connections, health_period_s, request_health_checks, run_health_checks
 from connectors.service import ConnectionService
 from connectors.store import PostgresConnectionStore
+from control.ingest.alerts import WebhookLimitExceeded, read_webhook_payload
 from control.ingest.store import MemoryAlertStore, PostgresAlertStore
 from gateway.http import EgressConfig
 from secrets_store.store import secret_repo_for_store
@@ -208,16 +209,19 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
     # DBOS starts the interrupted workflows as soon as it launches, so everything they use is ready.
     if not store.is_memory and os.environ.get("CINIPAL_DISABLE_DBOS", "") != "1":
         approval_schedule.configure(flow)
+        retention_schedule.configure(store, flow.org_id)
+        paging_schedule.configure(store, flow.org_id, flow.post, token_loader=_paging_token_loader(write_secrets, org_id))
         workflow.init_dbos(os.environ.get("CINIPAL_DBOS_DATABASE_URL") or store.database_url)
-        retention_schedule.start(store, flow.org_id)
+        retention_schedule.start()
         approval_schedule.start()
-        paging_schedule.start(store, flow.org_id, flow.post, token_loader=_paging_token_loader(write_secrets, org_id))
+        paging_schedule.start()
         if shutdown_event is not None:
             flow.start(investigation_dispatch.run, flow, shutdown_event)
     flow.alert_poll_supervisor.start()
     flow.tasks.resume()
     flow.retention = retention.RetentionManager(events)
-    flow.retention.start_background()
+    if store.is_memory:
+        flow.retention.start_background()
 
     @app.event("channel_created")
     def on_channel_created(event):
@@ -465,6 +469,20 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         return prop
 
+    @api.post("/internal/slack/channel-join", dependencies=[Depends(require_service_key)])
+    def join_channel_from_web(body: dict):
+        channel = body.get("channel")
+        if not isinstance(channel, str) or not channel or len(channel) > 80:
+            raise HTTPException(status_code=422, detail="A valid Slack channel ID is required.")
+        try:
+            details = app.client.conversations_info(channel=channel).get("channel") or {}
+            if not flow.channel_name_matches(details.get("name") or ""):
+                return {"ok": False, "error": "channel_outside_incident_policy"}
+            reply = app.client.conversations_join(channel=channel)
+            return {"ok": bool(reply.get("ok")), "error": ""}
+        except SlackApiError as exc:
+            return {"ok": False, "error": exc.response.get("error"), "needed": exc.response.get("needed")}
+
     @api.post("/hooks/channel-join")
     async def channel_join(request: Request):
         parts = request.headers.get("authorization", "").split()
@@ -474,7 +492,9 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
         ):
             raise HTTPException(status_code=401, detail="Invalid bearer token")
         try:
-            body = await request.json()
+            body = await read_webhook_payload(request, limit=8192)
+        except WebhookLimitExceeded as exc:
+            raise HTTPException(status_code=413, detail=str(exc)) from None
         except ValueError:
             raise HTTPException(status_code=400, detail="Invalid JSON") from None
         cid = body.get("channelId") if isinstance(body, dict) else None
@@ -580,6 +600,8 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         if not result.get("ok") and result.get("message") == "nothing to stop":
             return JSONResponse(result, status_code=200)
+        if result.get("status") == "stopping":
+            return JSONResponse(result, status_code=202)
         return result
 
     @api.post("/api/v1/investigations/{investigation_id}/followups", dependencies=service_only)

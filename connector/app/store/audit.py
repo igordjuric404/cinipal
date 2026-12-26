@@ -99,9 +99,9 @@ def insert_in_transaction(conn, rows: Iterable[dict]) -> None:
     prepared = [_prepare_row(r) for r in rows]
     if not prepared:
         return
-    for day in sorted({_utc_date(r["time"]) for r in prepared}):
-        conn.execute("SELECT audit_events_ensure_partition(%s)", (day,))
     conn.execute(f"SET LOCAL ROLE {APP_ROLE}")
+    for day in sorted({_utc_date(r["time"]) for r in prepared}):
+        conn.execute("SELECT public.audit_events_ensure_partition(%s)", (day,))
     with conn.cursor() as cur:
         cur.executemany(_INSERT_SQL, (_params(r) for r in prepared))
     conn.execute("RESET ROLE")
@@ -244,11 +244,15 @@ def list_audit_partitions(store) -> list[str]:
     return [r["relname"] for r in rows]
 
 
-def prune_audit_events(store, cutoff: datetime) -> dict:
+def prune_audit_events(store, cutoff: datetime, *, maintenance_store=None) -> dict:
     """Drop expired audit day partitions (as `audit_retention` on Postgres) or expired rows (MemoryStore)."""
     if cutoff.tzinfo is None:
         raise ValueError("cutoff must have a time zone")
     cutoff_utc = cutoff.astimezone(timezone.utc)
+    if maintenance_store is not None:
+        with maintenance_store.connection() as conn:
+            rows = conn.execute("SELECT * FROM public.audit_events_prune(%s)", (cutoff_utc,)).fetchall()
+        return {"dropped_partitions": [r["audit_events_prune"] for r in rows], "deleted_rows": None}
 
     if store.is_memory:
         with store.db.lock:

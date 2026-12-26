@@ -125,7 +125,7 @@ export function AnalyticsSessionsPage() {
             <div>
               <h2 id="sessions-list-heading">
                 {formatMetricLabel(query.data.metric, value)} · {query.data.total.toLocaleString("en-US")}{" "}
-                {query.data.total === 1 ? "session" : "sessions"}
+                {query.data.total === 1 ? "session" : "sessions"} on this page
               </h2>
               <p className="muted analytics-panel-sub">
                 Window: {formatUtcTimestamp(query.data.window.start)} to {formatUtcTimestamp(query.data.window.end)} (

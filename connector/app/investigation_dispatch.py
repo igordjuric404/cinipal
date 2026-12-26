@@ -76,6 +76,11 @@ def dispatch_followup(flow, row):
 def run(flow, stop):
     while not stop.is_set():
         try:
+            for row in investigations.list_investigations(flow.store, flow.org_id, status="stopping"):
+                try:
+                    flow.stop_investigation(row["id"], actor_id=row["stop_requested_by"], actor_role="admin")
+                except Exception as exc:
+                    print(f"investigation stop reconciliation failed: {redact(exc)}", flush=True)
             for row in revisions.pending_followups(flow.store, flow.org_id):
                 if stop.is_set():
                     return

@@ -112,6 +112,23 @@ def test_stop_propagates_to_three_subagent_containers():
     assert events.get("C-INC-2")[-1]["killed_containers"] == 4
 
 
+def test_stop_keeps_the_active_container_until_the_runner_confirms_removal(monkeypatch):
+    parent = container_name("C-RETRY", "investigate", 1)
+    docker = FakeDocker(running=[parent])
+    manager = SandboxManager(docker=docker, events=FakeEventLog())
+    state = manager.register_turn("C-RETRY", parent, owner_id="U-OWNER")
+
+    def unavailable(_container):
+        raise RuntimeError("Runner unavailable")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(docker, "remove_container", unavailable)
+        with pytest.raises(RuntimeError, match="Runner unavailable"):
+            manager.stop_investigation("C-RETRY", actor_id="U-OWNER")
+    assert state.active_container == parent
+    assert manager.stop_investigation("C-RETRY", actor_id="U-OWNER")["ok"]
+
+
 def test_stop_releases_container_and_network_while_preserving_volume_and_closing_transcript():
     parent = container_name("C-INC-3", "investigate", 1)
     docker = FakeDocker(running=[parent])

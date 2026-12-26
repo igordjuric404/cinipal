@@ -24,6 +24,7 @@ from .roles import (
     normalize_data_sources,
 )
 from .store import hypotheses as store_hypotheses
+from .store import investigations as store_investigations
 from .store import ledger as store_ledger
 from .store import test_runs as store_test_runs
 from .store.hypotheses import HYPOTHESIS_STATUSES, HypothesisValidationError
@@ -310,7 +311,13 @@ def run_parallel_hypothesis_tests(
                     requester=requester,
                 )
                 try:
-                    raw_out = exec_runner(input_obj, cname, child_run_id)
+                    raw_out = None
+                    if not store_investigations.is_stop_requested(store, org_id, parent_investigation_id):
+                        raw_out = exec_runner(input_obj, cname, child_run_id)
+                    if store_investigations.is_stop_requested(store, org_id, parent_investigation_id):
+                        store_test_runs.finish_test_run(store, org_id, child_run_id, status="cancelled", error="stopped")
+                        return {"ok": False, "child_run_id": child_run_id, "hypothesis_id": hyp_id,
+                                "status": "cancelled", "reason": "stopped"}
                     norm = normalize_test_result(
                         raw_out,
                         hypothesis_id=hyp_id,

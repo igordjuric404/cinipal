@@ -11,6 +11,7 @@ from fastapi import APIRouter, FastAPI, Request
 from fastapi.responses import FileResponse
 from fastapi.routing import APIRoute
 from fastapi.staticfiles import StaticFiles
+from psycopg import Error as DatabaseError
 from starlette.concurrency import run_in_threadpool
 from starlette.routing import Match
 
@@ -89,7 +90,7 @@ def create_app(settings: Settings, store: AuthStore, org_id: str, *, oidc: OidcC
                events_rate_limiter: RateLimiter | None = None,
                routers: Sequence[APIRouter] = (), limit_store=None, audit_store=None,
                secret_store=None, connection_store=None, connection_service=None,
-               connection_test_query=None,
+               connection_test_query=None, connection_job_operation=None,
                alert_store: AlertStore | None = None, on_alert_ingested=None,
                tool_registry=None, policy_store=None,
                slack_client=None, github_oauth=None) -> FastAPI:
@@ -139,19 +140,40 @@ def create_app(settings: Settings, store: AuthStore, org_id: str, *, oidc: OidcC
     app.state.github_oauth = github_oauth
     app.state.github_oauth_states = {}
     app.state.connection_test_query = connection_test_query
+    app.state.connection_job_operation = connection_job_operation
     app.state.alert_store = alert_store if alert_store is not None else _default_alert_store(store)
     app.state.on_alert_ingested = on_alert_ingested
     app.state.slack_client = slack_client
     register_error_handlers(app)
+    webhook_inflight: dict[str, int] = {}
+    webhook_total = 0
 
     @app.middleware("http")
     async def protect(request: Request, call_next):
+        nonlocal webhook_total
         if (
+            request.url.path.startswith((alerts_ingest.HOOKS_ALERTS_PREFIX, channels_ingest.HOOKS_CHANNELS_PREFIX))
+        ):
+            key = request.url.path.rsplit("/", 1)[-1]
+            active = webhook_inflight.get(key, 0)
+            if webhook_total >= 32 or active >= 4:
+                response = error_response(429, ErrorCode.resource_exhausted, "Webhook intake is busy.", retry_after=3)
+            else:
+                webhook_total += 1
+                webhook_inflight[key] = active + 1
+                try:
+                    response = await call_next(request)
+                finally:
+                    webhook_total -= 1
+                    remaining = webhook_inflight[key] - 1
+                    if remaining:
+                        webhook_inflight[key] = remaining
+                    else:
+                        webhook_inflight.pop(key)
+        elif (
             request.url.path.startswith(slack_actor.INTERNAL_SLACK_PREFIX)
             or request.url.path.startswith(approval_authz.INTERNAL_APPROVALS_PREFIX)
             or request.url.path == connections.INTERNAL_HEALTH_PATH
-            or request.url.path.startswith(alerts_ingest.HOOKS_ALERTS_PREFIX)
-            or request.url.path.startswith(channels_ingest.HOOKS_CHANNELS_PREFIX)
         ):
             response = await call_next(request)
         else:
@@ -190,7 +212,11 @@ def create_app(settings: Settings, store: AuthStore, org_id: str, *, oidc: OidcC
         started = time.monotonic()
         response = await call_next(request)
         duration_ms = max(0, int((time.monotonic() - started) * 1000))
-        record_api_request(request.app.state, request, response, duration_ms=duration_ms)
+        try:
+            await run_in_threadpool(record_api_request, request.app.state, request, response, duration_ms=duration_ms)
+        except DatabaseError as exc:
+            # The handler may already have committed. Return its response and alert on the audit failure.
+            log.error("Request audit write failed (SQLSTATE %s)", exc.sqlstate)
         return response
 
     @app.get("/healthz")

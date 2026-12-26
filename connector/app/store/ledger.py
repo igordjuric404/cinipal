@@ -112,17 +112,36 @@ def read_citation(store, org_id: str, investigation_id: str, citation_id: str) -
                 "SELECT * FROM evidence WHERE org_id = %s AND investigation_id = %s AND id = %s",
                 (org_id, investigation_id, citation_id),
             ).fetchone()
-    if not row or str(row["org_id"]) != org_id or str(row["investigation_id"]) != investigation_id:
+    if (not row or str(row["org_id"]) != org_id or str(row["investigation_id"]) != investigation_id
+            or row.get("refused")):
         return None
-    result = row["result"] or {}
-    if result.get("kind") not in CITATION_KINDS:
-        return None
+    evidence = _norm_evidence(row, crypto=_resolve_crypto(store, None))
+    result = evidence["result"]
     return {
         **copy.deepcopy(result), "citation_id": str(row["id"]), "source": row["source"],
-        "query": row["query_text"], "result_hash": row["result_hash"],
+        "id": str(row["id"]), "investigation_id": investigation_id,
+        "summary": result.get("summary") or row["source"],
+        "query": evidence["query_text"], "result_hash": row["result_hash"],
         "source_url": result.get("source_url"),
+        "range_start": row["range_start"], "range_end": row["range_end"],
         "range": {"start": row["range_start"], "end": row["range_end"]},
     }
+
+
+def list_evidence_summaries(store, org_id: str, investigation_id: str, *, limit: int = 100) -> list[dict]:
+    """Read only the small display projection for an investigation detail refresh."""
+    if store.is_memory:
+        with store.db.lock:
+            rows = sorted((r for r in store.db.evidence.values()
+                           if r["org_id"] == org_id and r["investigation_id"] == investigation_id and not r["refused"]),
+                          key=lambda r: (r["created_at"], r["id"]))[:limit]
+            return [{"id": r["id"], "source": r["source"], "summary": r["result"].get("summary"),
+                     "query": r["query_text"], "observed_at": r["range_end"] or r["created_at"]} for r in rows]
+    with store.connection() as conn:
+        return conn.execute("""SELECT id::text, source, result->>'summary' AS summary, query_text AS query,
+                                      COALESCE(range_end, created_at) AS observed_at
+                               FROM evidence WHERE org_id = %s AND investigation_id = %s AND NOT refused
+                               ORDER BY created_at, id LIMIT %s""", (org_id, investigation_id, limit)).fetchall()
 
 
 def _resolve_crypto(store, crypto):

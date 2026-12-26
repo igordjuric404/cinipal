@@ -10,7 +10,8 @@ import sys
 import threading
 from pathlib import Path
 
-from .agent import docker_command
+from .agent import docker_command, isolate_provider_environment
+from .backends import normalize_backend
 
 RUNTIME_SOCKET = "/run/cinipal-runner/agent.sock"
 ENGINE = "/usr/local/libexec/cinipal-docker"
@@ -80,8 +81,12 @@ class RequestHandler(socketserver.StreamRequestHandler):
             request = json.loads(raw)
             args, managed_names = allowed_command(request["args"])
             env_keys = {value for flag, value in zip(args, args[1:]) if flag == "-e"}
-            env = {**os.environ, **{k: v for k, v in request.get("env", {}).items()
-                                   if k in env_keys and isinstance(v, str)}}
+            env = dict(os.environ)
+            isolate_provider_environment(env, None)
+            env.update({k: v for k, v in request.get("env", {}).items() if k in env_keys and isinstance(v, str)})
+            if args[0] == "run" and "AGENT_BACKEND" in env_keys:
+                backend = None if env.get("AGENT_MODE") == "replay" else normalize_backend(env.get("AGENT_BACKEND"))
+                isolate_provider_environment(env, backend)
             if managed_names:
                 selected = subprocess.run(
                     [ENGINE, "inspect", "--format", '{{index .Config.Labels "cinipal.agent.runner"}}', *managed_names],

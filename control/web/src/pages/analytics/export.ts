@@ -1,4 +1,4 @@
-import type { AnalyticsOverview } from "./api";
+import type { AnalyticsOverview, AnalyticsSummary } from "./api";
 
 function csvEscape(value: string | number): string {
   const str = String(value);
@@ -86,6 +86,22 @@ export function exportAnalyticsCsv(data: AnalyticsOverview): string {
   const filename = `cinipal-analytics-${data.range}-${data.from}_to_${data.to}.csv`;
   const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
   triggerBlobDownload(blob, filename);
+  return filename;
+}
+
+export function exportAnalyticsSummaryCsv({ metrics, window }: AnalyticsSummary): string {
+  const lines = [["Metric", "Current", "Previous"]];
+  for (const [label, pair] of Object.entries(metrics)) {
+    if (typeof pair.current === "number" && typeof pair.previous === "number") {
+      lines.push([label, String(pair.current), String(pair.previous)]);
+    }
+  }
+  for (const origin of Object.keys(metrics.by_origin.current) as (keyof typeof metrics.by_origin.current)[]) {
+    lines.push([`origin:${origin}`, String(metrics.by_origin.current[origin]), String(metrics.by_origin.previous[origin])]);
+  }
+  const filename = `cinipal-analytics-${window.start.slice(0, 10)}_to_${window.end.slice(0, 10)}.csv`;
+  triggerBlobDownload(new Blob([lines.map((row) => row.map(csvEscape).join(",")).join("\n") + "\n"],
+    { type: "text/csv;charset=utf-8" }), filename);
   return filename;
 }
 

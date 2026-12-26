@@ -7,6 +7,7 @@ import uuid
 
 from psycopg.types.json import Jsonb
 
+from ..audit_redact import redact_text
 from .db import now_utc, to_iso
 
 REVISION_REASONS: tuple[str, ...] = (
@@ -42,15 +43,29 @@ def _norm_revision(row: dict) -> dict:
     }
 
 
-def _norm_followup(row: dict) -> dict:
+def _followup_text(store, org_id: str, followup_id: str, field: str, value: str | None):
+    clear = redact_text(value) if value is not None else None
+    crypto = getattr(store, "crypto", None)
+    if crypto is None or clear is None:
+        return clear, None
+    return "", crypto.encrypt_text(org_id, f"investigation_followups.{field}", followup_id, clear)
+
+
+def _norm_followup(row: dict, *, crypto=None) -> dict:
+    values = {}
+    for field in ("question", "answer"):
+        ciphertext = row.get(f"{field}_ciphertext")
+        values[field] = (crypto.decrypt_text(str(row["org_id"]), f"investigation_followups.{field}", str(row["id"]),
+                                             bytes(ciphertext)) if ciphertext is not None else row.get(field))
     return {
         "id": str(row["id"]),
         "org_id": str(row["org_id"]),
         "investigation_id": str(row["investigation_id"]),
-        "question": row["question"],
+        "question": values["question"],
         "asked_by": row["asked_by"],
-        "answer": row.get("answer"),
-        "state": row.get("state") or ("answered" if row.get("answer") else None),
+        "answer": values["answer"],
+        "state": row.get("state") or ("answered" if values["answer"] else None),
+        "transcript_expired_at": row.get("transcript_expired_at"),
         "created_at": row["created_at"],
     }
 
@@ -179,17 +194,19 @@ def add_followup(
         with store.db.lock:
             store.db.investigation_followups.append(row)
         return _norm_followup(row)
+    question, question_ct = _followup_text(store, org_id, fu_id, "question", question)
+    answer, answer_ct = _followup_text(store, org_id, fu_id, "answer", answer)
     with store.connection() as conn:
         row = conn.execute(
             """
             INSERT INTO investigation_followups
-                (id, org_id, investigation_id, question, asked_by, answer)
-            VALUES (%s, %s, %s, %s, %s, %s)
-            RETURNING id, org_id, investigation_id, question, asked_by, answer, created_at
+                (id, org_id, investigation_id, question, asked_by, answer, question_ciphertext, answer_ciphertext)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+            RETURNING *
             """,
-            (fu_id, org_id, investigation_id, question, asked_by, answer),
+            (fu_id, org_id, investigation_id, question, asked_by, answer, question_ct, answer_ct),
         ).fetchone()
-    return _norm_followup(row)
+    return _norm_followup(row, crypto=store.crypto)
 
 
 def list_followups(store, org_id: str, investigation_id: str) -> list[dict]:
@@ -205,24 +222,27 @@ def list_followups(store, org_id: str, investigation_id: str) -> list[dict]:
     with store.connection() as conn:
         rows = conn.execute(
             """
-            SELECT id, org_id, investigation_id, question, asked_by, answer, created_at, state
+            SELECT id, org_id, investigation_id, question, asked_by, answer, created_at, state,
+                   question_ciphertext, answer_ciphertext, transcript_expired_at
             FROM investigation_followups
             WHERE org_id = %s AND investigation_id = %s
             ORDER BY created_at ASC, id ASC
             """,
             (org_id, investigation_id),
         ).fetchall()
-    return [_norm_followup(r) for r in rows]
+    return [_norm_followup(r, crypto=store.crypto) for r in rows]
 
 
 def enqueue_followup(store, org_id, investigation_id, *, question, asked_by, request_key):
+    fu_id = str(uuid.uuid4())
+    clear, ciphertext = _followup_text(store, org_id, fu_id, "question", question)
     with store.connection() as conn:
         row = conn.execute(
             """INSERT INTO investigation_followups
-                   (id, org_id, investigation_id, question, asked_by, request_key, state)
-               VALUES (%s, %s, %s, %s, %s, %s, 'queued')
+                   (id, org_id, investigation_id, question, asked_by, request_key, state, question_ciphertext)
+               VALUES (%s, %s, %s, %s, %s, %s, 'queued', %s)
                ON CONFLICT (org_id, investigation_id, asked_by, request_key) DO NOTHING RETURNING *""",
-            (uuid.uuid4(), org_id, investigation_id, question, asked_by, request_key),
+            (fu_id, org_id, investigation_id, clear, asked_by, request_key, ciphertext),
         ).fetchone()
         if row is None:
             row = conn.execute(
@@ -230,9 +250,10 @@ def enqueue_followup(store, org_id, investigation_id, *, question, asked_by, req
                    WHERE org_id = %s AND investigation_id = %s AND asked_by = %s AND request_key = %s""",
                 (org_id, investigation_id, asked_by, request_key),
             ).fetchone()
-        if row["question"] != question:
+        saved = _norm_followup(row, crypto=store.crypto)
+        if not saved["transcript_expired_at"] and saved["question"] not in (question, redact_text(question)):
             raise ValueError("This request key already has a different follow-up question.")
-        return _norm_followup(row)
+        return saved
 
 
 def pending_followups(store, org_id):
@@ -242,7 +263,7 @@ def pending_followups(store, org_id):
                WHERE org_id = %s AND state = 'queued' AND dispatched_at IS NULL
                ORDER BY created_at, id LIMIT 25""", (org_id,),
         ).fetchall()
-    return [_norm_followup(row) for row in rows]
+    return [_norm_followup(row, crypto=store.crypto) for row in rows]
 
 
 def has_queued_followups(store, org_id, investigation_id):
@@ -304,17 +325,18 @@ def set_followup_answer(store, org_id: str, followup_id: str, answer: str) -> di
                     row.update(answer=answer, state="answered")
                     return _norm_followup(row)
         return None
+    clear, ciphertext = _followup_text(store, org_id, followup_id, "answer", answer)
     with store.connection() as conn:
         row = conn.execute(
             """
             UPDATE investigation_followups
-            SET answer = %s, state = 'answered'
-            WHERE org_id = %s AND id = %s AND state IS DISTINCT FROM 'failed'
-            RETURNING id, org_id, investigation_id, question, asked_by, answer, created_at
+            SET answer = %s, answer_ciphertext = %s, state = 'answered'
+            WHERE org_id = %s AND id = %s AND state IS DISTINCT FROM 'failed' AND transcript_expired_at IS NULL
+            RETURNING *
             """,
-            (answer, org_id, followup_id),
+            (clear, ciphertext, org_id, followup_id),
         ).fetchone()
-    return _norm_followup(row) if row else None
+    return _norm_followup(row, crypto=store.crypto) if row else None
 
 
 def _norm_milestone(row: dict) -> dict:

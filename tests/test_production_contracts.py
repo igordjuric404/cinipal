@@ -1,16 +1,22 @@
 """Production ASGI and persistence contracts, exercised against an isolated Postgres database."""
 
 import os
+from pathlib import Path
+import shutil
 import subprocess
 import sys
 from datetime import timedelta
 from uuid import uuid4
 
 import pytest
+import psycopg
+from psycopg import sql
+from psycopg.conninfo import make_conninfo
 from fastapi.testclient import TestClient
 
-from app import spend
-from app.store import PostgresStore, create_org, investigation_start, investigations, migrate, revisions
+from app import audit, audit_retention, spend
+from app.store import PostgresStore, create_org, investigation_start, investigations, ledger, migrate, revisions, sessions
+from app.store import audit as audit_store
 from app.store.db import now_utc
 from control.app import create_app
 from control.ingest.store import PostgresAlertStore, hash_ingest_token
@@ -28,6 +34,57 @@ def production_store():
     store = PostgresStore(dsn)
     org_id = create_org(store, f"production-contract-{uuid4()}")["id"]
     return store, org_id
+
+
+def test_documented_runtime_and_maintenance_roles(production_store, monkeypatch):
+    owner, org_id = production_store
+    psql = shutil.which("psql")
+    if not psql:
+        pytest.skip("Applying the production grants requires psql")
+    runtime, maintenance = (f"contract_{uuid4().hex}" for _ in range(2))
+    password = uuid4().hex
+    with psycopg.connect(owner.database_url) as conn:
+        for role in (runtime, maintenance):
+            conn.execute(sql.SQL("CREATE ROLE {} LOGIN PASSWORD {}").format(sql.Identifier(role), sql.Literal(password)))
+    try:
+        provisioning = Path(__file__).resolve().parents[1] / "db/provision-runtime.sql"
+        subprocess.run([psql, "-X", "-d", owner.database_url, "-v", f"runtime_role={runtime}",
+                        "-v", f"maintenance_role={maintenance}", "-f", str(provisioning)],
+                       capture_output=True, check=True, timeout=20)
+        runtime_dsn = make_conninfo(owner.database_url, user=runtime, password=password)
+        prune_dsn = make_conninfo(owner.database_url, user=maintenance, password=password)
+        monkeypatch.setenv("CINIPAL_RUNTIME_DATABASE_URL", runtime_dsn)
+        monkeypatch.setenv("CINIPAL_AUDIT_MAINTENANCE_DATABASE_URL", prune_dsn)
+        assert migrate.check_startup_schema(runtime_dsn) == []
+        store = PostgresStore(runtime_dsn)
+        accounts = PostgresAuthStore(store)
+        user = accounts.create_local_user(org_id, "restricted@example.test", "unused", role="admin")
+        accounts.set_org_sign_in(org_id, oidc_enabled=True)
+        settings = Settings(dev_insecure_cookies=True)
+        app = create_app(settings, accounts, org_id)
+        with TestClient(app, base_url=settings.public_url) as client:
+            client.cookies.set("cinipal_session", app.state.sessions.start(user, auth_method="local"))
+            client.cookies.set("cinipal_csrf", "contract-csrf")
+            started = client.post("/api/v1/investigations", json={"question": "What changed?"}, headers={
+                "Origin": settings.public_url, "X-CSRF-Token": "contract-csrf",
+            })
+            assert started.status_code == 202, started.text
+            assert client.get(f"/api/v1/investigations/{started.json()['id']}").status_code == 200
+        with store.connection() as conn:
+            assert conn.execute("SELECT count(*) AS n FROM audit_events WHERE org_id = %s AND activity_type = 'api.request'",
+                                (org_id,)).fetchone()["n"] == 2
+            assert not conn.execute("SELECT has_table_privilege(current_user, 'public.audit_events', 'UPDATE') AS allowed").fetchone()["allowed"]
+        now = now_utc()
+        old_time = now - timedelta(days=365)
+        audit_store.insert_audit_events(store, [audit.from_legacy(org_id, "", "retention_run", {}, time=old_time).to_row()])
+        result = audit_store.prune_audit_events(store, now - timedelta(days=31),
+                                                maintenance_store=audit_retention.configured_maintenance_store())
+        assert old_time.strftime("audit_events_%Y_%m_%d") in result["dropped_partitions"]
+    finally:
+        with psycopg.connect(owner.database_url) as conn:
+            for role in (runtime, maintenance):
+                conn.execute(sql.SQL("DROP OWNED BY {}").format(sql.Identifier(role)))
+                conn.execute(sql.SQL("DROP ROLE {}").format(sql.Identifier(role)))
 
 
 def test_web_alert_and_browser_share_the_durable_queue(production_store):
@@ -100,6 +157,46 @@ def test_durable_followup_and_retention_are_retry_safe(production_store):
     assert len(seen) == 1
     assert run_retention(store, org_id, remove_volume=lambda name: seen.append(name) or True,
                          now=now + timedelta(hours=1))["volumes"] == 0
+
+
+def test_completed_standalone_run_serves_scoped_evidence_and_expires_transcript(production_store):
+    store, org_id = production_store
+    accounts = PostgresAuthStore(store)
+    owner = accounts.create_local_user(org_id, "evidence@example.test", "unused", role="admin")
+    accounts.set_org_sign_in(org_id, oidc_enabled=True)
+    inv = investigations.create_investigation(store, org_id, owner_id=owner.id, origin="web", name="Synthetic case")
+    inv_id = inv["id"]
+    evidence = ledger.add_evidence(store, org_id, inv_id, source="logs", query_text="synthetic query",
+                                  result={"kind": "log", "summary": "Synthetic evidence"})
+    revisions.insert_revision(store, org_id, inv_id, content={"root_cause": {"summary": "Demo"}}, reason="initial")
+    requests = {"question": "What changed?", "asked_by": owner.id, "request_key": uuid4()}
+    row = revisions.enqueue_followup(store, org_id, inv_id, **requests)
+    revisions.set_followup_answer(store, org_id, row["id"], "A test deployment changed.")
+    investigations.complete_channel_less(store, org_id, inv_id)
+    closed_at = investigations.get_investigation(store, org_id, inv_id)["closed_at"]
+    assert closed_at is not None
+
+    settings = Settings(dev_insecure_cookies=True)
+    app = create_app(settings, accounts, org_id)
+    with TestClient(app, base_url=settings.public_url) as client:
+        client.cookies.set("cinipal_session", app.state.sessions.start(owner, auth_method="local"))
+        detail = client.get(f"/api/v1/investigations/{inv_id}")
+        assert detail.json()["status"] == "completed"
+        citation, = detail.json()["report"]["citations"]
+        assert citation["investigation_id"] == inv_id
+        assert client.get(f"/api/v1/investigations/{inv_id}/evidence/{evidence['id']}").json()["query"] == "synthetic query"
+
+    now = closed_at + timedelta(days=32)
+    active = sessions.create_session(store, org_id, inv_id, status="running", started_by="api")
+    with store.transaction() as conn:
+        conn.execute("UPDATE sessions SET updated_at = %s WHERE id = %s", (now, active["id"]))
+    removed, forgotten = [], []
+    result = run_retention(store, org_id, remove_volume=lambda name: removed.append(name),
+                           forget_workflow=forgotten.append, now=now + timedelta(minutes=1))
+    assert result["followup_transcripts"] == 1 and removed == []
+    assert f"followup-{row['id']}" in forgotten
+    retry = revisions.enqueue_followup(store, org_id, inv_id, **requests)
+    assert retry["id"] == row["id"] and retry["question"] == "" and retry["answer"] is None
 
 
 def test_stopped_review_cannot_be_approved(production_store):

@@ -6,7 +6,9 @@ export type ReportCitation = Report["citations"][number];
 
 export function citationLinkProps(citation: ReportCitation) {
   return {
-    href: `/citations/${encodeURIComponent(citation.id)}`,
+    href: citation.investigation_id
+      ? `/citations/${encodeURIComponent(citation.investigation_id)}/${encodeURIComponent(citation.id)}`
+      : `/citations/${encodeURIComponent(citation.id)}`,
     target: "_blank" as const,
     rel: "noopener noreferrer" as const,
     title: citation.title,

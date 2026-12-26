@@ -50,7 +50,7 @@ class McpSync:
         self._clients: dict[str, McpClient] = {}
         self._configs: dict[str, str] = {}
 
-    def client(self, row: ConnectionRecord) -> McpClient:
+    def client(self, row: ConnectionRecord, *, max_call_timeout_s: float | None = None) -> McpClient:
         url, transport = row.config["url"], row.config["transport"]
         config = json.dumps(row.config, sort_keys=True)
         client = self._clients.get(row.id)
@@ -75,6 +75,10 @@ class McpSync:
             check_url=check_auth_url, timeout_s=self._timeout_s,
         )
         call_timeout_ms, tool_timeouts_ms = call_timeouts(row.config)
+        if max_call_timeout_s is not None:
+            limit_ms = int(max_call_timeout_s * 1000)
+            call_timeout_ms = min(call_timeout_ms, limit_ms)
+            tool_timeouts_ms = {name: min(timeout, limit_ms) for name, timeout in tool_timeouts_ms.items()}
         client = McpClient(url, transport, check_url=check_url, timeout_s=self._timeout_s,
                            refresh_s=self._refresh_s, clock=self._clock, auth=auth,
                            call_timeout_ms=call_timeout_ms, tool_timeouts_ms=tool_timeouts_ms)

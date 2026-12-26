@@ -27,6 +27,8 @@ from secrets_store import redact_text
 from ..authz import require
 from ..ingest.alerts import AlertTemplateError, render_alert_payload
 from ..ingest.cloudwatch import CLOUDWATCH_DISABLED_MESSAGE, aws_connector_connected
+from ..ingest.poller import DEFAULT_POLL_TOOLS
+from tools.server import ToolServerError
 from ..ingest.store import (
     VALID_CONNECTION_KINDS,
     VALID_MIN_SEVERITIES,
@@ -170,6 +172,23 @@ def _resolve_kind_and_source(body: CreateAlertConnectionRequest) -> tuple[str, s
     return kind, source
 
 
+def _validate_poll_source(request: Request, org_id: str, config: dict) -> None:
+    try:
+        source = str(uuid.UUID(str(config.get("connection_id") or config.get("source_connection_id") or "")))
+    except ValueError:
+        raise ApiError(ErrorCode.invalid_argument, "A source connection ID is required for an alert poller.") from None
+    lookup = request.app.state.connection_job_operation
+    if lookup is None:
+        raise ApiError(ErrorCode.unavailable, "The alert polling adapter is unavailable.")
+    tool = str(config.get("tool") or DEFAULT_POLL_TOOLS["poller"]).strip()
+    if not isinstance(config.get("arguments", {}), dict):
+        raise ApiError(ErrorCode.invalid_argument, "Poll arguments must be an object.")
+    try:
+        lookup(org_id, source, tool)
+    except ToolServerError as exc:
+        raise ApiError(ErrorCode.invalid_argument, str(exc)) from None
+
+
 @router.get("")
 def list_alert_connections(request: Request, user: User = Depends(require("connections.manage"))):
     """List alert and incident-channel webhook connections (never returns plaintext tokens)."""
@@ -202,6 +221,8 @@ def create_alert_connection(
     if min_severity not in VALID_MIN_SEVERITIES:
         raise ApiError(ErrorCode.invalid_argument, f"Invalid min_severity: {min_severity!r}.")
     kind, source = _resolve_kind_and_source(body)
+    if kind == "poller":
+        _validate_poll_source(request, user.org_id, body.poll_config)
     if body.poll_every_s is not None and int(body.poll_every_s) <= 0:
         raise ApiError(ErrorCode.invalid_argument, "poll_every_s must be positive.")
     poll_every_s = body.poll_every_s
@@ -270,6 +291,11 @@ def update_alert_connection(
     clean_name = body.name.strip() if body.name is not None else None
     if clean_name is not None and not clean_name:
         raise ApiError(ErrorCode.invalid_argument, "Enter a connection name.")
+    current = store.get_connection(user.org_id, connection_id)
+    if current is None:
+        raise ApiError(ErrorCode.not_found, "Alert connection not found.")
+    if current.kind == "poller" and (body.poll_config is not None or body.enabled is True):
+        _validate_poll_source(request, user.org_id, body.poll_config if body.poll_config is not None else current.poll_config)
     try:
         updated = store.update_connection(
             user.org_id,

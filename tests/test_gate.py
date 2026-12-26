@@ -272,6 +272,7 @@ def test_read_tool_runs_on_a_read_only_connection():
     connections.create_connection(ORG, "loki", "loki", (), {"base_url": "http://lgtm:3100"},
                                   write_enabled=False, connection_id=tool.connection_id)
     connections.add_destination(ORG, tool.connection_id, host="lgtm", port=3100, scheme="http", approved_by="admin")
+    connections.record_health(ORG, tool.connection_id, ok=True, detail_redacted="ready", latency_ms=1, status="healthy")
     _flow, _slack, store, *_ = _make_world()
     inv_id = str(uuid.uuid4())
     server = ToolServer(

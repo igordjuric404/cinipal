@@ -69,6 +69,7 @@ def main() -> None:
                      secret_store=secret_store, connection_store=connection_store,
                      connection_service=connection_service,
                      connection_test_query=tool_server.test_query,
+                     connection_job_operation=tool_server.job_operation,
                      alert_store=PostgresAlertStore(pg_store))
     # The access log would hold the OIDC code and state from the callback URL.
     try:

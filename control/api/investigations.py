@@ -145,13 +145,17 @@ def post_followup(
 def post_stop(
     investigation_id: str,
     request: Request,
+    response: Response,
     user: User = Depends(require("investigations.run")),
 ):
-    return _connector_post(
+    result = _connector_post(
         request,
         f"/api/v1/investigations/{quote(investigation_id, safe='')}/stop",
         {"actor_id": user.id},
     )
+    if result.get("status") == "stopping":
+        response.status_code = 202
+    return result
 
 def _utc_date(value):
     return value.replace(tzinfo=timezone.utc) if value and value.tzinfo is None else value
@@ -283,17 +287,10 @@ def get_investigation(investigation_id: UUID, request: Request, user: User = Dep
     alert = alerts.find_alert(store, org_id, row["alert_record_id"]) if row["alert_record_id"] else None
     content = (report or {}).get("content") or {}
     root = content.get("root_cause") or {}
-    items = [
-        {
-            "id": entry["id"],
-            "source": entry["source"],
-            "summary": redact(str(entry["result"].get("summary") or entry["source"])),
-            "query": redact(entry["query_text"]),
-            "observed_at": entry["range_end"] or row["created_at"],
-        }
-        for entry in ledger.list_evidence_by_investigation(store, org_id, inv_id)
-        if not entry["refused"]
-    ]
+    items = [{**entry, "summary": redact(str(entry["summary"] or entry["source"])),
+              "query": redact(entry["query"])} for entry in ledger.list_evidence_summaries(store, org_id, inv_id)]
+    evidence_ids = {entry["id"] for entry in items}
+    links = hypotheses.investigation_evidence_links(store, org_id, inv_id)
     vote = feedback.get_user_feedback(store, org_id, inv_id, user.id) or {}
     followups = revisions.list_followups(store, org_id, inv_id)
     return {
@@ -302,18 +299,20 @@ def get_investigation(investigation_id: UUID, request: Request, user: User = Dep
             {
                 "id": h["id"], "statement": h["statement"],
                 "status": h["status"] if h["status"] in ("confirmed", "ruled_out") else "testing",
-                "evidence_ids": [],
+                "evidence_ids": [eid for eid in links.get(h["id"], []) if eid in evidence_ids],
             }
             for h in hypotheses.list_hypotheses(store, org_id, inv_id)
         ],
         "evidence": items,
         "report": {
             "markdown": "\n\n".join(str(root[key]) for key in ("summary", "details") if root.get(key)),
-            "citations": [],
+            "citations": [{"id": entry["id"], "label": str(index), "title": entry["summary"],
+                           "investigation_id": inv_id} for index, entry in enumerate(items, 1)],
         } if root else None,
         "followups": [{**item, "answer": item["answer"] or ""} for item in followups],
         "followups_available": bool(
-            session and session["agent_session_id"] and session["status"] in ("idle", "failed", "cancelled")
+            row["status"] != "stopping" and session and session["agent_session_id"]
+            and session["status"] in ("idle", "failed", "cancelled")
         ),
         "my_feedback": vote.get("direction"),
         "my_feedback_note": vote.get("description"),

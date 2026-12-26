@@ -34,6 +34,7 @@ class TurnTokenClaims:
     exp: int
     turn_id: str | None = None
     action_id: str | None = None
+    issued_at_ms: int | None = None
 
 
 def token_secret_from_env() -> str:
@@ -75,7 +76,8 @@ def mint_turn_token(
         raise ValueError("mint_turn_token requires a non-empty investigation_id")
     if ttl_s <= 0:
         raise ValueError("ttl_s must be positive")
-    issued = int(time.time() if now is None else now)
+    issued_at_ms = int((time.time() if now is None else now) * 1000)
+    issued = issued_at_ms // 1000
     payload = {
         "org_id": clean_org,
         "investigation_id": clean_inv,
@@ -84,6 +86,7 @@ def mint_turn_token(
         "action_id": action_id,
         "jti": str(uuid.uuid4()),
         "iat": issued,
+        "iat_ms": issued_at_ms,
         "exp": issued + int(ttl_s),
     }
     raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
@@ -130,6 +133,9 @@ def verify_turn_token(
     try:
         iat = int(data["iat"])
         exp = int(data["exp"])
+        issued_at_ms = int(data.get("iat_ms", iat * 1000))
+        if issued_at_ms // 1000 != iat:
+            raise ValueError("inconsistent issue time")
     except (KeyError, TypeError, ValueError) as exc:
         raise TokenError("per-turn token missing valid timestamps") from exc
 
@@ -154,6 +160,7 @@ def verify_turn_token(
         exp=exp,
         turn_id=str(data.get("turn_id") or jti),
         action_id=str(data["action_id"]) if data.get("action_id") else None,
+        issued_at_ms=issued_at_ms,
     )
 
 

@@ -1,6 +1,6 @@
 import { api, type Page } from "./client";
 
-export type InvestigationStatus = "queued" | "running" | "completed" | "failed" | "cancelled";
+export type InvestigationStatus = "queued" | "running" | "stopping" | "completed" | "failed" | "cancelled";
 export type InvestigationSource = "alert" | "manual" | "worker" | "api" | "slack";
 
 export type InvestigationDecision = "closed" | "escalated" | "would_close" | "would_escalate" | "none";
@@ -36,7 +36,7 @@ export interface Evidence {
 export interface Report {
   /** Markdown. `[1]` refers to the citation with that label. */
   markdown: string;
-  citations: { id: string; label: string; title: string }[];
+  citations: { id: string; label: string; title: string; investigation_id?: string }[];
 }
 
 export interface InvestigationDetail extends Investigation {
@@ -104,5 +104,7 @@ export const askFollowUp = (id: string, question: string) =>
 export const reinvestigate = (id: string) => api.post<Investigation>(`${BASE}/${id}/reinvestigate`);
 export const sendFeedback = (id: string, value: "up" | "down", comment?: string) =>
   api.post<{ value: "up" | "down" }>(`${BASE}/${id}/feedback`, { value, comment });
-export const getCitation = (id: string) => api.get<Citation>(`/api/v1/citations/${id}`);
+export const getCitation = (id: string, investigationId?: string) => api.get<Citation>(investigationId
+  ? `${BASE}/${encodeURIComponent(investigationId)}/evidence/${encodeURIComponent(id)}`
+  : `/api/v1/citations/${encodeURIComponent(id)}`);
 export const listAlerts = () => api.get<Page<Alert>>("/api/v1/alerts");

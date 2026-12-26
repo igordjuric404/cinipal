@@ -579,6 +579,26 @@ def list_hypotheses(
     return [_norm_hypothesis(r) for r in rows]
 
 
+def investigation_evidence_links(store, org_id: str, investigation_id: str) -> dict[str, list[str]]:
+    links: dict[str, list[str]] = {}
+    if store.is_memory:
+        with store.db.lock:
+            ids = {h["id"] for h in store.db.hypotheses.values()
+                   if h["org_id"] == org_id and h["investigation_id"] == investigation_id}
+            rows = [r for r in store.db.hypothesis_evidence.values() if r["hypothesis_id"] in ids]
+    else:
+        with store.connection() as conn:
+            rows = conn.execute("""SELECT e.hypothesis_id, e.evidence_id FROM hypothesis_evidence e
+                                    JOIN hypotheses h ON h.org_id = e.org_id AND h.id = e.hypothesis_id
+                                    WHERE h.org_id = %s AND h.investigation_id = %s
+                                    ORDER BY e.created_at, e.evidence_id""", (org_id, investigation_id)).fetchall()
+    for row in rows:
+        linked = links.setdefault(str(row["hypothesis_id"]), [])
+        if str(row["evidence_id"]) not in linked:
+            linked.append(str(row["evidence_id"]))
+    return links
+
+
 def list_hypothesis_evidence(
     store,
     org_id: str,

@@ -71,6 +71,15 @@ def check_startup_schema(database_url: str) -> list[str]:
         ).fetchone()[0]:
             raise RuntimeError("CINIPAL_RUNTIME_DATABASE_URL must use a non-owner application role.")
         rows = conn.execute("SELECT version FROM schema_migrations").fetchall()
+        if restricted:
+            can_write, can_administer = conn.execute(
+                "SELECT pg_has_role(current_user, 'cinipal_app', 'SET'), "
+                "pg_has_role(current_user, 'audit_retention', 'SET') OR "
+                "COALESCE(has_function_privilege(current_user, "
+                "to_regprocedure('public.audit_events_prune(timestamptz)'), 'EXECUTE'), false)"
+            ).fetchone()
+            if not can_write or can_administer:
+                raise RuntimeError("Provision the runtime login with the audit writer role only.")
     installed = {row[0] for row in rows}
     missing = [version for version, _, _ in list_migration_files() if version not in installed]
     if missing:

@@ -12,7 +12,7 @@ import {
   getAnalyticsSummary,
 } from "./api";
 import { ActivityHeatmap, BurndownChart, TrendChart } from "./charts";
-import { exportAnalyticsCsv, exportAnalyticsPng } from "./export";
+import { exportAnalyticsCsv, exportAnalyticsPng, exportAnalyticsSummaryCsv } from "./export";
 import "./analytics.css";
 
 const RANGE_PRESETS: { value: AnalyticsRangePreset; label: string }[] = [
@@ -188,6 +188,7 @@ export default function AnalyticsDashboard() {
         from: range === "custom" ? customFrom : undefined,
         to: range === "custom" ? customTo : undefined,
       }),
+    enabled: __MOCK_API__,
     retry: false,
   });
 
@@ -230,9 +231,11 @@ export default function AnalyticsDashboard() {
   }, [overviewQuery.data?.drilldown_items, drilldown]);
 
   const handleExportCsv = () => {
-    if (!overviewQuery.data) return;
-    const filename = exportAnalyticsCsv(overviewQuery.data);
-    setExportStatus(`Exported ${filename}`);
+    if (overviewQuery.data) {
+      setExportStatus(`Exported ${exportAnalyticsCsv(overviewQuery.data)}`);
+    } else if (summaryQuery.data) {
+      setExportStatus(`Exported ${exportAnalyticsSummaryCsv(summaryQuery.data)}`);
+    }
   };
 
   const handleExportPng = async () => {
@@ -316,18 +319,18 @@ export default function AnalyticsDashboard() {
               type="button"
               className="button"
               onClick={handleExportCsv}
-              disabled={!overview}
+              disabled={!overview && !summary}
             >
               Export CSV
             </button>
-            <button
+            {__MOCK_API__ && <button
               type="button"
               className="button"
               onClick={() => void handleExportPng()}
               disabled={!overview}
             >
               Export PNG
-            </button>
+            </button>}
           </div>
         }
       />

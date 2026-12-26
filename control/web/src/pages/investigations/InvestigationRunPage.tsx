@@ -45,6 +45,7 @@ import type {
 const STATUS_LABEL: Record<InvestigationStatus, string> = {
   queued: "Queued",
   running: "Running",
+  stopping: "Stopping",
   completed: "Completed",
   failed: "Failed",
   cancelled: "Cancelled",
@@ -156,6 +157,7 @@ export function InvestigationRunPage() {
     enabled: Boolean(id),
     refetchInterval: (query) => !__MOCK_API__ && (
       query.state.data?.status === "queued" || query.state.data?.status === "running"
+      || query.state.data?.status === "stopping"
       || query.state.data?.followups?.some((item) => item.state === "queued")
     ) ? 3000 : false,
   });
@@ -940,7 +942,7 @@ export function InvestigationRunPage() {
                           {item.selection_quote && (
                             <p className="inv-sub">Re: “{item.selection_quote}”</p>
                           )}
-                          <strong>{item.question}</strong>
+                          <strong>{item.transcript_expired_at ? "Transcript expired" : item.question}</strong>
                           <div className="inv-followup-meta muted">
                             <span>Asked by {item.asked_by}</span>
                             {item.mentions?.map((m) => (

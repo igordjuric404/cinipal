@@ -32,13 +32,13 @@ from app.audit import AuditEvent
 from app.audit_redact import AuditRedactionError, load_redaction_patterns, redact_text, redact_tool_args
 from app.policy import org_policy_for_tool, policy_store_for_store
 from app.store.audit import insert_audit_events
-from app.store.investigations import get_investigation
+from app.store.investigations import get_investigation, list_investigations
 from app.store.ledger import EMPTY_RESULT_HASH, add_evidence, list_evidence_by_investigation, record_tool_call
 from connectors.base import ConnectorPlugin
 from connectors.orders_sync import ORDERS_HEALTH_TOOL
 from connectors.plugins import built_in_plugins, register_plugins, test_query_definition
 from connectors.store import ConnectionStoreBase
-from connectors.telemetry import LOKI_INSTANT_TOOL, PROM_INSTANT_TOOL
+from connectors.telemetry import LOKI_INSTANT_TOOL, PROM_ALERTS_TOOL, PROM_INSTANT_TOOL
 from gateway.http import EgressConfig, EgressHTTPClient
 from secrets_store import SecretStoreError
 from secrets_store.store import SecretStore, secret_repo_for_store
@@ -62,8 +62,9 @@ from tools.registry import (
     ToolRecord,
     ToolRegistryBase,
     ToolSpec,
+    schema_sha256,
 )
-from tools.tokens import TokenRevocationList, TurnTokenClaims, verify_turn_token
+from tools.tokens import TokenError, TokenRevocationList, TurnTokenClaims, verify_turn_token
 
 
 class ToolServerError(RuntimeError):
@@ -192,6 +193,15 @@ PROM_QUERY_SCHEMA: dict[str, Any] = {
 
 BUILTIN_LOKI_CONNECTION_ID = "00000000-0000-0000-0000-000000000201"
 BUILTIN_PROM_CONNECTION_ID = "00000000-0000-0000-0000-000000000202"
+_BUILTIN_ALIASES = {"loki": BUILTIN_LOKI_CONNECTION_ID, "prometheus": BUILTIN_PROM_CONNECTION_ID}
+_OPERATION_PATHS = {
+    ("loki", "loki_query_range"): "/loki/api/v1/query_range",
+    ("prometheus", "prom_query_range"): "/api/v1/query_range",
+    ("loki", LOKI_INSTANT_TOOL): "/loki/api/v1/query",
+    ("prometheus", PROM_INSTANT_TOOL): "/api/v1/query",
+    ("prometheus", PROM_ALERTS_TOOL): "/api/v1/alerts",
+    ("orders-sync", ORDERS_HEALTH_TOOL): "/healthz",
+}
 
 BUILTIN_SCHEMAS: dict[str, dict[str, Any]] = {
     "loki_query_range": LOKI_QUERY_SCHEMA,
@@ -319,6 +329,24 @@ def _orders_health_handler(ctx: ConnectorCallContext) -> ConnectorReadOutput:
     return ConnectorReadOutput(text=json.dumps(payload), row_count=1)
 
 
+def _prometheus_alerts_handler(ctx: ConnectorCallContext) -> ConnectorReadOutput:
+    payload = _http_get_json(ctx.target_url, {}, ctx.headers, ctx.timeout_s)
+    data = payload.get("data")
+    if payload.get("status") != "success" or not isinstance(data, dict) or not isinstance(data.get("alerts"), list):
+        raise ConnectorCallError("Prometheus returned an invalid alerts response")
+    alerts = []
+    for row in data["alerts"]:
+        if not isinstance(row, dict) or row.get("state") != "firing":
+            continue
+        labels, started = row.get("labels"), row.get("activeAt")
+        if not isinstance(labels, dict) or not isinstance(started, str):
+            raise ConnectorCallError("Prometheus returned an invalid firing alert")
+        identity = json.dumps([labels, started], sort_keys=True).encode()
+        alerts.append({"id": hashlib.sha256(identity).hexdigest(), "action": "fire", "time": started,
+                       "labels": labels, "annotations": row.get("annotations") or {}})
+    return ConnectorReadOutput(text=json.dumps({"alerts": alerts}), row_count=len(alerts))
+
+
 def _instant_handler(ctx: ConnectorCallContext) -> ConnectorReadOutput:
     payload = _http_get_json(ctx.target_url, {"query": ctx.arguments["query"]}, ctx.headers, ctx.timeout_s)
     data = payload.get("data")
@@ -371,6 +399,7 @@ class ToolServer:
             ORDERS_HEALTH_TOOL: _orders_health_handler,
             LOKI_INSTANT_TOOL: _instant_handler,
             PROM_INSTANT_TOOL: _instant_handler,
+            PROM_ALERTS_TOOL: _prometheus_alerts_handler,
         }
         if connectors:
             self._connectors.update(connectors)
@@ -399,7 +428,7 @@ class ToolServer:
         expected_investigation_id: str | None = None,
     ) -> TurnTokenClaims:
         revoked_invs, revoked_jtis = self._revocations.snapshot()
-        return verify_turn_token(
+        claims = verify_turn_token(
             token,
             secret=self._token_secret,
             expected_org_id=expected_org_id,
@@ -407,6 +436,15 @@ class ToolServer:
             revoked_investigations=revoked_invs,
             revoked_jtis=revoked_jtis,
         )
+        investigation = get_investigation(self._store, claims.org_id, claims.investigation_id)
+        stopped_at = (investigation or {}).get("stop_requested_at")
+        if (investigation or {}).get("status") == "stopping" or (
+            (investigation or {}).get("stop_requested") and claims.turn != "ask"
+        ) or (
+            stopped_at and (claims.issued_at_ms or claims.iat * 1000) <= int(stopped_at.timestamp() * 1000)
+        ):
+            raise TokenError("investigation turn has been stopped")
+        return claims
 
     def list_tools(
         self,
@@ -419,9 +457,9 @@ class ToolServer:
         records = self._registry.list_tools(claims.org_id)
         out: list[dict[str, Any]] = []
         for rec in records:
-            if rec.kind != ToolKind.READ or rec.name in SETUP_PATHS:
+            if rec.kind != ToolKind.READ or rec.name in SETUP_PATHS or rec.metadata.get("available") is False:
                 continue
-            permission, _ = effective_permission(rec, task_id, lookup=self._overrides.get)
+            permission, _ = effective_permission(rec, task_id, lookup=self._override_for_task)
             if permission != ToolPermission.ALWAYS_ALLOW:
                 continue
             schema = _schema_for_record(rec)
@@ -436,21 +474,42 @@ class ToolServer:
         return out
 
     def _task_id(self, claims: TurnTokenClaims) -> str:
-        row = get_investigation(self._store, claims.org_id, claims.investigation_id)
-        return (row or {}).get("slack_channel_id") or claims.investigation_id
+        return claims.investigation_id
+
+    def _override_for_task(self, tool: ToolRecord, task_id: str):
+        override = self._overrides.get(tool, task_id)
+        if override is not None:
+            return override
+        row = get_investigation(self._store, tool.org_id, task_id)
+        channel = (row or {}).get("slack_channel_id")
+        return self._overrides.get(tool, channel) if channel else None
 
     def set_task_override(
         self, org_id: str, tool_id: str, task_id: str, override: TaskOverride,
-    ) -> None:
+    ) -> str:
         tool = self._registry.get(tool_id, org_id=org_id)
         if tool is None:
             raise KeyError(tool_id)
+        resource = get_investigation(self._store, org_id, task_id)
+        if resource is None:
+            matches = list_investigations(self._store, org_id, slack_channel_id=task_id)
+            resource = matches[0] if len(matches) == 1 else None
+        if resource is None:
+            raise KeyError(task_id)
+        if override.set_by_role != "admin" and override.set_by != (resource["owner_id"] or resource["starter_id"]):
+            raise PermissionError("Only the investigation owner or an admin can change its tool policy.")
         inherited, _ = effective_permission(tool, None)
         org_policy = org_policy_for_tool(tool, self._policy_store) if tool.kind is ToolKind.WRITE else None
         for permission in (inherited, org_policy):
             if permission is not None and not can_set_override(permission, override.permission, override.set_by_role):
                 raise PermissionError(f"Only an admin can loosen the inherited permission ({permission.value}).")
-        self._overrides.put(tool, task_id, override)
+        self._overrides.put(tool, resource["id"], override)
+        insert_audit_events(self._store, [AuditEvent(
+            org_id=org_id, category="tool_permissions", activity_type="task_override_updated",
+            actor_type="user", actor_id=override.set_by, task_id=resource["id"], tool=tool.name,
+            permission=override.permission.value, outcome="applied",
+        ).to_row()])
+        return resource["id"]
 
     def _resolve_connection(
         self,
@@ -465,26 +524,34 @@ class ToolServer:
         plugin = None
 
         if self._connection_store is not None:
-            record = None
-            if conn_id:
-                record = self._connection_store.get_connection(conn_id, org_id=org_id)
+            record = self._connection_store.get_connection(conn_id, org_id=org_id) if conn_id else None
+            if record is None and conn_id == _BUILTIN_ALIASES.get(connection) and connection in _BUILTIN_ALIASES:
+                candidate = self._connection_store.get_by_name(org_id, connection)
+                if candidate and candidate.plugin == connection:
+                    record = candidate
             if record is None:
-                record = self._connection_store.get_by_name(org_id, connection)
-            if record is None:
-                for candidate in self._connection_store.list_connections(org_id):
-                    if candidate.id == connection or candidate.name == connection or candidate.plugin == connection:
-                        record = candidate
-                        break
+                raise ToolBlockedError("Connection is unavailable.")
             if record is not None:
                 plugin = record.plugin
                 conn_id = record.id
                 cfg_url = str(record.config.get("base_url") or record.config.get("url") or "").strip()
-                if cfg_url and not target_url:
-                    target_url = cfg_url
+                if record.status in {"unhealthy", "credentials_revoked"} or (cfg_url and record.status != "healthy"):
+                    raise ToolBlockedError("Connection is unavailable.")
+                if cfg_url:
+                    target_url = cfg_url.rstrip("/")
+                    operation_path = _OPERATION_PATHS.get((plugin, tool_record.name))
+                    if operation_path and urlsplit(target_url).path != operation_path:
+                        target_url += operation_path
+                    headers = {}
                 cfg_headers = record.config.get("headers")
                 if isinstance(cfg_headers, Mapping):
                     for k, v in cfg_headers.items():
                         headers.setdefault(str(k), str(v))
+                if cfg_url and plugin in {"loki", "prometheus"} and any(
+                    secret.status == "active" and secret.name == "TOKEN"
+                    for secret in self._secret_repo.list_for_connection(conn_id, org_id=org_id, purpose="read")
+                ):
+                    headers.setdefault("Authorization", "Bearer $.load.TOKEN")
 
         return conn_id, target_url, headers, plugin
 
@@ -496,21 +563,68 @@ class ToolServer:
         if self._egress_client is not None:
             url = urlsplit(target_url)
             self._egress_client._check_host(url.hostname or "")
-            if not self._allow_insecure_internal:
+            internal = set(os.environ.get("TOOLS_INTERNAL_HTTP_HOSTS", "lgtm,orders-sync").lower().split(","))
+            internal_host = url.hostname and not any(part in url.hostname for part in ".:") and url.hostname in internal
+            if not self._allow_insecure_internal or not internal_host or url.scheme != "http":
                 self._egress_client._check_scheme(url.scheme, url.hostname or "")
+
+    def _external_mcp_read(self, ctx: ConnectorCallContext, tool_record: ToolRecord) -> ConnectorReadOutput:
+        from tools.classify import classify_mcp
+        from tools.mcp_sync import McpSync
+
+        row = self._connection_store.get_connection(ctx.connection_id, org_id=ctx.org_id)
+        if (row is None or row.plugin != "mcp" or row.status != "healthy" or row.config.get("url") != ctx.target_url
+                or tool_record.metadata.get("source") != f"mcp:{row.id}"):
+            raise ToolBlockedError("External MCP connection or operation is unavailable.")
+        sync = McpSync(self._connection_store, self._registry, check_outbound=self.check_outbound_policy,
+                       timeout_s=ctx.timeout_s, secret_store=self._secret_store)
+        try:
+            with sync.client(row, max_call_timeout_s=ctx.timeout_s) as client:
+                operation = next((item for item in client.list_tools() if item["name"] == ctx.tool), None)
+                if (not operation or classify_mcp(operation)[0] != ToolKind.READ
+                        or schema_sha256(operation.get("inputSchema")) != tool_record.input_schema_sha256):
+                    raise ToolBlockedError("External MCP tool changed since it was approved.")
+                result = client.call(ctx.tool, ctx.arguments)
+        except ToolServerError:
+            raise
+        except Exception as exc:
+            raise ConnectorCallError("External MCP read failed") from exc
+        if result.get("isError"):
+            raise ConnectorCallError("External MCP read failed")
+        content = result.get("structuredContent") or result.get("content") or []
+        return ConnectorReadOutput(text=json.dumps(content), row_count=len(content) if isinstance(content, list) else 1)
 
     def _lookup_tool(self, org_id: str, connection: str, tool: str) -> ToolRecord | None:
         try:
             connection_id = str(UUID(connection))
         except ValueError:
-            pass
+            record = self._connection_store.get_by_name(org_id, connection) if self._connection_store else None
         else:
-            rec = self._registry.find_by_name(org_id, connection_id, tool)
-            if rec is not None:
-                return rec
-        named = [candidate for candidate in self._registry.list_tools(org_id) if candidate.name == tool]
-        # An external MCP server picks its tool names: they must not hide a read tool.
-        return next((rec for rec in named if rec.kind is ToolKind.READ), named[0] if named else None)
+            registered = self._registry.find_by_name(org_id, connection_id, tool)
+            if registered is not None or self._connection_store is None:
+                return registered
+            record = self._connection_store.get_connection(connection_id, org_id=org_id)
+        if record is not None:
+            registered = self._registry.find_by_name(org_id, record.id, tool)
+            if registered is not None:
+                return registered
+            schema = {("loki", "loki_query_range"): LOKI_QUERY_SCHEMA,
+                      ("prometheus", "prom_query_range"): PROM_QUERY_SCHEMA}.get((record.plugin, tool))
+            if schema is not None:
+                return self._registry.register(ToolSpec(
+                    org_id=org_id, connection_id=record.id, name=tool, kind=ToolKind.READ,
+                    classified_by=ClassifiedBy.PLUGIN, input_schema=schema,
+                    metadata={"input_schema": schema},
+                ), if_absent=True)
+            return None
+        default_id = _BUILTIN_ALIASES.get(connection)
+        if default_id is not None:
+            registered = self._registry.find_by_name(org_id, default_id, tool)
+            if registered is not None:
+                return registered
+        if self._connection_store is None:
+            return next((rec for rec in self._registry.list_tools(org_id) if rec.name == tool and rec.kind is ToolKind.READ), None)
+        return None
 
     def read(
         self,
@@ -582,6 +696,18 @@ class ToolServer:
         assert isinstance(result, (ReadResult, RefusedRead))
         return result
 
+    def job_operation(self, org_id: str, connection_id: str, tool: str):
+        row = self._connection_store.get_connection(connection_id, org_id=org_id) if self._connection_store else None
+        if row is None:
+            raise ToolBlockedError("Alert source connection does not exist.")
+        plugin = self._plugins.get(row.plugin)
+        declaration = next((item for item in plugin.tools() if item.name == tool and item.kind == "read"), None) if plugin else None
+        if declaration is None:
+            raise ToolBlockedError(f"Operation {tool!r} is not a declared read tool for this source.")
+        if tool not in self._connectors:
+            raise ToolBlockedError(f"No executable read operation {tool!r} on this source.")
+        return row, declaration
+
     def read_for_job(
         self,
         org_id: str,
@@ -596,20 +722,9 @@ class ToolServer:
         checks, egress policy, guards and redaction as interactive reads. It records no
         investigation evidence because the caller is not part of an investigation turn.
         """
-        if self._connection_store is None:
-            raise ToolBlockedError("connection store is not configured")
-        row = self._connection_store.get_connection(connection_id, org_id=org_id)
-        if row is None:
-            raise KeyError(connection_id)
+        row, declaration = self.job_operation(org_id, connection_id, tool)
         if row.status != "healthy":
             raise PermissionError("Connection must be healthy before a background read.")
-        plugin = self._plugins.get(row.plugin)
-        if plugin is None:
-            raise ToolBlockedError(f"unknown connection plugin {row.plugin!r}")
-        declarations = {item.name: item for item in plugin.tools() if item.kind == "read"}
-        declaration = declarations.get(tool)
-        if declaration is None:
-            raise ToolBlockedError(f"tool {tool!r} is not a declared read tool for plugin {row.plugin!r}")
         rec = self._registry.find_by_name(org_id, row.id, declaration.name)
         if rec is None:
             rec = self._registry.register(ToolSpec(
@@ -681,7 +796,7 @@ class ToolServer:
         tool = tool_record.name
         if tool_record.kind != ToolKind.READ:
             raise ToolBlockedError(f"tool {tool!r} is not a read tool")
-        permission, _ = effective_permission(tool_record, task_id, lookup=self._overrides.get)
+        permission, _ = effective_permission(tool_record, task_id, lookup=self._override_for_task)
         if permission == ToolPermission.BLOCKED:
             raise ToolBlockedError(f"tool {tool!r} is blocked")
         if permission == ToolPermission.NEEDS_APPROVAL:
@@ -705,7 +820,7 @@ class ToolServer:
             target_url = target_url.rstrip("/") + SETUP_PATHS.get(tool, "")
         if original and connection_id != original["connection_id"]:
             raise ToolValidationError("retained query connection has changed")
-        telemetry_kind = (
+        telemetry_kind = None if tool == PROM_ALERTS_TOOL else (
             TELEMETRY_TOOLS.get(tool) or INSTANT_TOOLS.get(tool)
             or TELEMETRY_KINDS.get(plugin) or TELEMETRY_KINDS.get(connection)
         )
@@ -769,7 +884,7 @@ class ToolServer:
         self.check_outbound_policy(org_id, connection_id, target_url)
 
         handler = self._connectors.get(tool) or self._connectors.get(connection)
-        if handler is None:
+        if plugin != "mcp" and handler is None:
             raise ToolBlockedError(f"no read connector registered for tool {tool!r} on connection {connection!r}")
 
         ctx = ConnectorCallContext(
@@ -791,7 +906,7 @@ class ToolServer:
             return redact_text(injection.scrub(text), patterns=patterns)
 
         try:
-            output = handler(ctx)
+            output = self._external_mcp_read(ctx, tool_record) if plugin == "mcp" else handler(ctx)
             redacted = redact_for_forwarding(output.text, redact)
             query_text = output.query_text or str(args_dict.get("query") or json.dumps(args_dict, sort_keys=True))
             if investigation_id is not None:

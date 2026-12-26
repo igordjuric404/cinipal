@@ -373,7 +373,8 @@ def test_read_secret_injected_and_scrubbed_from_output_and_evidence(tmp_path):
         name="loki",
         plugin="loki",
         environments=["prod"],
-        config={"base_url": "http://lgtm:3100/loki/api/v1/query_range"},
+        config={"base_url": "http://lgtm:3100/loki/api/v1/query_range",
+                "headers": {"Authorization": "Bearer $.load.LOKI_READ_KEY"}},
     )
     conn_store.add_destination(
         ORG_ID,
@@ -383,6 +384,7 @@ def test_read_secret_injected_and_scrubbed_from_output_and_evidence(tmp_path):
         scheme="http",
         approved_by="admin-1",
     )
+    conn_store.record_health(ORG_ID, conn.id, ok=True, detail_redacted="ready", latency_ms=1, status="healthy")
     secret_store.put(
         ORG_ID,
         conn.id,
@@ -426,6 +428,60 @@ def test_read_secret_injected_and_scrubbed_from_output_and_evidence(tmp_path):
     assert marker_secret not in rows[0]["result_redacted"]
     assert marker_secret not in str(rows[0]["result"])
     assert res.result_sha256 == hashlib.sha256(res.text.encode("utf-8")).hexdigest()
+
+
+def test_named_and_uuid_reads_use_the_current_approved_telemetry_host():
+    connections = InMemoryConnectionStore()
+    conn = connections.create_connection(ORG_ID, "telemetry", "loki", (), {"base_url": "https://logs.example.test"})
+    connections.add_destination(ORG_ID, conn.id, host="logs.example.test", port=443, scheme="https", approved_by="admin")
+    connections.record_health(ORG_ID, conn.id, ok=True, detail_redacted="ready", latency_ms=1, status="healthy")
+    destinations = []
+
+    def read(ctx):
+        destinations.append(ctx.target_url)
+        return ConnectorReadOutput(text="synthetic log", row_count=1)
+
+    server, _, _ = _make_server(connection_store=connections, connectors={"loki_query_range": read})
+    token = mint_turn_token(ORG_ID, INV_A, secret=TOKEN_SECRET)
+    for name in ("telemetry", conn.id):
+        server.read(token=token, connection=name, tool="loki_query_range", arguments={"query": '{job="test"}'})
+    assert destinations == ["https://logs.example.test/loki/api/v1/query_range"] * 2
+
+
+def test_external_read_executes_the_registered_mcp_operation(monkeypatch):
+    from tools.classify import mcp_tool_spec
+
+    connections = InMemoryConnectionStore()
+    conn = connections.create_connection(ORG_ID, "catalog", "mcp", (), {
+        "url": "https://catalog.example.test/mcp", "transport": "streamable_http",
+    })
+    connections.add_destination(ORG_ID, conn.id, host="catalog.example.test", port=443, scheme="https", approved_by="admin")
+    connections.record_health(ORG_ID, conn.id, ok=True, detail_redacted="ready", latency_ms=1, status="healthy")
+    server, registry, _ = _make_server(connection_store=connections)
+    operation = {"name": "list_components", "inputSchema": {"type": "object"}, "annotations": {"readOnlyHint": True}}
+    registry.register(mcp_tool_spec(ORG_ID, conn.id, operation))
+
+    class Catalog:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            pass
+
+        def list_tools(self):
+            return [operation]
+
+        def call(self, name, arguments):
+            assert name == "list_components" and arguments == {}
+            return {"structuredContent": {"components": ["demo"]}}
+
+    monkeypatch.setattr("tools.mcp_sync.McpSync.client", lambda *_args, **_kwargs: Catalog())
+    token = mint_turn_token(ORG_ID, INV_A, secret=TOKEN_SECRET)
+    result = server.read(token=token, connection="catalog", tool="list_components", arguments={})
+    assert json.loads(result.text) == {"components": ["demo"]}
+    operation["inputSchema"] = {"type": "object", "required": ["project"]}
+    with pytest.raises(ToolBlockedError, match="changed"):
+        server.read(token=token, connection="catalog", tool="list_components", arguments={})
 
 
 def test_unallowlisted_destination_and_egress_host_refused():
