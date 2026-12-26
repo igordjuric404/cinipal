@@ -5,8 +5,10 @@ Keys use the format ``nk_<kind>_<32 random bytes base64url>`` where ``kind`` is
 logged or cached.
 """
 
+import hmac
 import re
 import secrets
+import uuid
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -14,15 +16,18 @@ from fastapi import FastAPI, Request
 from starlette.responses import Response
 from starlette.routing import Match
 
-from api.errors import ErrorCode, error_response
+from api.errors import ApiError, ErrorCode, error_response
 
 from .security import CSRF_COOKIE, CSRF_HEADER, SESSION_COOKIE, csrf_ok, hash_token
+from .service_account_store import ServiceAccountKey, ServiceAccountStore
 from .sessions import SessionService
 from .settings import Settings
 from .store import VALID_KEY_KINDS, AuthStore, User
 
 KEY_PREFIX_LENGTH = 8
 KEY_PATTERN = re.compile(r"^nk_(personal|mcp)_([A-Za-z0-9_-]{43})$")
+SERVICE_ACCOUNT_PATH = "/service-accounts"
+SERVICE_ACCOUNT_KEY_PATTERN = re.compile(r"nk_service_account_[A-Za-z0-9_-]{43}")
 
 
 @dataclass(frozen=True)
@@ -42,6 +47,53 @@ class Principal:
         if self.session_id:
             return f"session:{self.session_id}"
         return None
+
+
+@dataclass(frozen=True)
+class ServiceAccountPrincipal:
+    id: str
+    org_id: str
+    key_id: str
+    kind: str = "service_account"
+
+
+class ServiceAccountAuth:
+    def __init__(self, store: ServiceAccountStore, org_id: str, pepper: str) -> None:
+        self.store = store
+        self.org_id = org_id
+        self._pepper = pepper.encode()
+
+    def _hash(self, raw: str) -> str:
+        return hmac.digest(self._pepper, raw.encode(), "sha256").hex()
+
+    def issue_key(self, account_id: str, now: datetime) -> tuple[ServiceAccountKey, str] | None:
+        if not self._pepper:
+            raise ApiError(ErrorCode.unavailable, "Service-account key issuance is not configured.")
+        if self.store.get_account(self.org_id, account_id) is None:
+            return None
+        raw = f"nk_service_account_{secrets.token_urlsafe(32)}"
+        row = ServiceAccountKey(
+            id=str(uuid.uuid4()),
+            org_id=self.org_id,
+            service_account_id=account_id,
+            prefix=key_prefix(raw),
+            key_hash=self._hash(raw),
+            created_at=now,
+        )
+        return self.store.add_key(row), raw
+
+    def check_key(self, raw: str) -> ServiceAccountPrincipal | None:
+        if not self._pepper or not SERVICE_ACCOUNT_KEY_PATTERN.fullmatch(raw):
+            return None
+        digest = self._hash(raw)
+        row = self.store.find_active_key(self.org_id, digest)
+        if row is None or not hmac.compare_digest(digest, row.key_hash):
+            return None
+        return ServiceAccountPrincipal(id=row.service_account_id, org_id=row.org_id, key_id=row.id)
+
+
+def is_service_account_path(path: str) -> bool:
+    return path == SERVICE_ACCOUNT_PATH or path.startswith(SERVICE_ACCOUNT_PATH + "/")
 
 
 def generate_api_key(kind: str) -> str:
@@ -118,6 +170,7 @@ def is_public_api_path(path: str) -> bool:
         or path.startswith("/admin/")
         or path == "/connections"
         or path.startswith("/connections/")
+        or is_service_account_path(path)
         or path == "/settings/usage"
         or path == "/mcp"
         or path.startswith("/mcp/")
@@ -132,6 +185,7 @@ def is_rest_api_path(path: str) -> bool:
         or path.startswith("/admin/")
         or path == "/connections"
         or path.startswith("/connections/")
+        or is_service_account_path(path)
         or path == "/settings/usage"
     )
 
