@@ -37,6 +37,7 @@ class McpSync:
         timeout_s: float = 30.0,
         clock: Callable[[], float] = time.monotonic,
         secret_store: SecretStore | None = None,
+        mcp_servers=None,
     ):
         self._connections = connections
         self._registry = registry
@@ -45,6 +46,7 @@ class McpSync:
         self._timeout_s = timeout_s
         self._clock = clock
         self._secret_store = secret_store
+        self._mcp_servers = mcp_servers
         self._clients: dict[str, McpClient] = {}
         self._configs: dict[str, str] = {}
 
@@ -109,6 +111,20 @@ class McpSync:
             row.org_id, row.id, ok=ok, detail_redacted=redact_text(detail), latency_ms=latency_ms,
             status="healthy" if ok else "unhealthy", expected_updated_at=row.updated_at,
         )
+        if self._mcp_servers is not None:
+            from .mcp_servers import record_from_connection
+            current = self._connections.get_connection(row.id, org_id=row.org_id) or row
+            existing = self._mcp_servers.get(row.org_id, row.id)
+            if existing is None:
+                self._mcp_servers.upsert(record_from_connection(
+                    current, health="healthy" if ok else "unhealthy",
+                    last_error=None if ok else redact_text(detail),
+                ))
+            else:
+                self._mcp_servers.record_health(
+                    row.org_id, row.id, health="healthy" if ok else "unhealthy",
+                    last_error=None if ok else redact_text(detail),
+                )
 
     def _register(self, row: ConnectionRecord, tool: dict[str, Any]) -> None:
         spec = mcp_tool_spec(row.org_id, row.id, tool)

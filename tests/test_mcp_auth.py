@@ -244,13 +244,13 @@ def oidc_auth(stub):
 def test_client_credentials_token_is_reused_until_expiry_then_fetched_again():
     clock = Clock()
     with stub_server() as stub:
-        stub.expires_in = 100
+        stub.expires_in = 300
         auth = ClientCredentialsAuth(
             oidc_auth(stub), lambda _templates: {"secret": SECRET}, scope_key=(ORG, "c"), check_url=allow,
             timeout_s=5, clock=clock, cache=TokenCache(),
         )
         with McpClient(stub.url, STREAMABLE_HTTP, check_url=allow, timeout_s=5, auth=auth) as client:
-            for now, fetched in ((0, 1), (50, 1), (89, 1), (90, 2), (150, 2), (500, 3)):
+            for now, fetched in ((0, 1), (239, 1), (240, 2), (479, 2), (480, 3), (800, 4)):
                 clock.now = now
                 client.list_tools()
                 assert len(stub.bodies("/token")) == fetched, now

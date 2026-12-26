@@ -106,12 +106,14 @@ class ConnectionService:
         *,
         secret_repo=None,
         audit_store=None,
+        mcp_servers=None,
     ):
         self.connections = connections
         self.secret_store = secret_store
         self.secret_repo = secret_store.repo if secret_store is not None else secret_repo
         self.plugins = built_in_plugins() if plugins is None else register_plugins(plugins)
         self.audit_store = audit_store
+        self.mcp_servers = mcp_servers
 
     def _record_integration(self, org_id: str, connection: ConnectionRecord, operation: str, actor_id: str | None) -> None:
         if self.audit_store is None:
@@ -169,8 +171,14 @@ class ConnectionService:
         level = resolve_access_level(access_level, write_enabled)
         if level == "read_write" and actor_role != "admin":
             raise PermissionError("Only admins can enable connection write access.")
-        raw_config = config if config is not None else {}
+        raw_config = dict(config) if config is not None else {}
         plugin_key = str(plugin_id or "").strip()
+        plugin = self.plugin_for(plugin_id)
+        if hasattr(plugin, "normalize_config"):
+            try:
+                raw_config = plugin.normalize_config(raw_config)
+            except ConfigValidationError as exc:
+                raise ConnectionValidationError(str(exc)) from exc
         clean_name, envs, plugin, secret_values = self.validate(
             name=name,
             plugin_id=plugin_id,
@@ -252,6 +260,7 @@ class ConnectionService:
                     status="healthy",
                 )
             connection = self.connections.get_connection(connection.id, org_id=org_id) or connection
+            self._sync_mcp_server(connection, health_ok=health.ok and not health.pending, last_error=None)
             return ConnectionSaveResult(connection, True, health, created=created)
 
         rolled_back: dict[str, int | None] = {}
@@ -270,6 +279,7 @@ class ConnectionService:
             status=plugin.failed_health_status,
         )
         connection = self.connections.get_connection(connection.id, org_id=org_id) or connection
+        self._sync_mcp_server(connection, health_ok=False, last_error=detail)
         return ConnectionSaveResult(connection, False, health, error=detail, rolled_back=rolled_back, created=created)
 
     def set_access_level(
@@ -344,4 +354,20 @@ class ConnectionService:
             expected_updated_at=connection.updated_at,
         )
         updated = self.connections.get_connection(connection.id, org_id=org_id) or connection
+        self._sync_mcp_server(updated, health_ok=health.ok, last_error=None if health.ok else detail)
         return ConnectionSaveResult(updated, health.ok, health, error="" if health.ok else detail)
+
+    def _sync_mcp_server(self, connection: ConnectionRecord, *, health_ok: bool, last_error: str | None) -> None:
+        if self.mcp_servers is None or connection.plugin != "mcp":
+            return
+        from tools.mcp_servers import record_from_connection
+
+        credential_ref = None
+        if self.secret_store is not None:
+            active = self.secret_store.active_secret(connection.id, "mcp_auth", org=connection.org_id)
+            if active is not None:
+                credential_ref = active.id
+        self.mcp_servers.upsert(record_from_connection(
+            connection, credential_ref=credential_ref,
+            health="healthy" if health_ok else "unhealthy", last_error=last_error,
+        ))

@@ -18,7 +18,10 @@ from connectors.plugins import built_in_plugins
 from connectors.service import ConnectionService, ConnectionValidationError
 from connectors.store import InMemoryConnectionStore
 from secrets_store.store import MemorySecretRepo, SecretStore
+from tools.mcp_auth import EXPIRY_MARGIN_S, OAUTH_TOKEN_SECRET_NAME, OAuthAuth, OAuthSecrets
 from tools.mcp_client import SSE, STREAMABLE_HTTP, McpClient, McpError, refresh_period_s
+from tools.mcp_config import normalize_mcp_config, require_https_endpoint
+from tools.mcp_servers import MemoryMcpServerStore
 from tools.mcp_sync import McpSync
 from tools.registry import InMemoryToolRegistry, ToolKind, ToolPermission
 
@@ -136,7 +139,7 @@ def service_for(connections):
 
 def save(service, url, **kwargs):
     return service.save(ORG, name="ext", plugin_id="mcp",
-                        config={"url": url, "transport": STREAMABLE_HTTP}, **kwargs)
+                        config={"url": url, "transport": STREAMABLE_HTTP, "auth": {"type": "none"}}, **kwargs)
 
 
 @pytest.mark.parametrize("transport,json_response", [(STREAMABLE_HTTP, False), (STREAMABLE_HTTP, True), (SSE, False)])
@@ -184,10 +187,11 @@ def test_refresh_keeps_a_stored_classification():
 
 def test_refresh_period_comes_from_the_environment(monkeypatch):
     monkeypatch.delenv("MCP_REFRESH_S", raising=False)
-    assert refresh_period_s() == 600
-    monkeypatch.setenv("MCP_REFRESH_S", "30")
+    monkeypatch.delenv("MCP_TOOLS_REFRESH_S", raising=False)
+    assert refresh_period_s() == 900
+    monkeypatch.setenv("MCP_TOOLS_REFRESH_S", "30")
     assert refresh_period_s() == 30
-    monkeypatch.setenv("MCP_REFRESH_S", "0")
+    monkeypatch.setenv("MCP_TOOLS_REFRESH_S", "0")
     with pytest.raises(ValueError):
         refresh_period_s()
 
@@ -306,3 +310,190 @@ def test_server_that_never_answers_is_an_error():
         with McpClient(url, STREAMABLE_HTTP, check_url=allow, timeout_s=5) as client:
             with pytest.raises(McpError, match="redirected too many times"):
                 client.list_tools()
+
+
+# --- M11-11: connect defaults, health recovery, timeout result, auth headers, refresh, HTTPS ---
+
+def _mcp_service(connections=None):
+    connections = connections or InMemoryConnectionStore()
+    connections.add_mcp_host(ORG, HOST, added_by=ADMIN)
+    servers = MemoryMcpServerStore()
+    kek = Path(tempfile.mkdtemp(prefix="cinipal-mcp-m11-")) / "test.kek"
+    secrets = SecretStore(EnvelopeCrypto(LocalFileKekProvider(kek)), MemorySecretRepo())
+    service = ConnectionService(connections, secrets, built_in_plugins(), mcp_servers=servers)
+    return service, connections, servers, secrets
+
+
+def test_config_without_auth_type_is_stored_as_token():
+    with stub_server() as (url, _state):
+        service, connections, servers, _secrets = _mcp_service()
+        result = service.save(
+            ORG, name="ext", plugin_id="mcp",
+            config={"url": url, "transport": STREAMABLE_HTTP},
+            credentials={"mcp_auth": "tok-MARKER"},
+        )
+        row = connections.get_connection(result.connection.id)
+        stored = servers.get(ORG, row.id)
+    assert row.config["auth_type"] == "token"
+    assert stored is not None and stored.auth_type == "token"
+    assert stored.tool_call_timeout_ms == 30000
+
+
+def test_unknown_auth_type_is_rejected():
+    connections = InMemoryConnectionStore()
+    connections.add_mcp_host(ORG, HOST, added_by=ADMIN)
+    service, *_ = _mcp_service(connections)
+    with pytest.raises(ConnectionValidationError, match="auth_type"):
+        service.save(
+            ORG, name="ext", plugin_id="mcp",
+            config={"url": f"http://{HOST}:1/mcp", "transport": STREAMABLE_HTTP, "auth_type": "basic"},
+        )
+    assert connections.list_connections(ORG) == []
+
+
+def test_tool_call_timeout_defaults_and_rejects_300001():
+    assert normalize_mcp_config({"url": "https://mcp.example/mcp", "transport": STREAMABLE_HTTP,
+                                 "auth": {"type": "none"}})["tool_call_timeout_ms"] == 30000
+    with pytest.raises(ValueError, match="tool_call_timeout_ms"):
+        normalize_mcp_config({"url": "https://mcp.example/mcp", "transport": STREAMABLE_HTTP,
+                              "auth": {"type": "none"}, "tool_call_timeout_ms": 300001})
+    connections = InMemoryConnectionStore()
+    connections.add_mcp_host(ORG, HOST, added_by=ADMIN)
+    service, *_rest = _mcp_service(connections)
+    with pytest.raises(ConnectionValidationError, match="tool_call_timeout_ms"):
+        service.save(
+            ORG, name="ext", plugin_id="mcp",
+            config={"url": f"http://{HOST}:1/mcp", "transport": STREAMABLE_HTTP,
+                    "auth": {"type": "none"}, "tool_call_timeout_ms": 300001},
+        )
+
+
+def test_a_slow_tools_call_returns_a_timeout_result():
+    from tests.test_mcp_timeout import slow_server
+    with slow_server(delay=2.0) as (url, calls):
+        with McpClient(url, STREAMABLE_HTTP, check_url=allow, timeout_s=5, call_timeout_ms=200) as client:
+            result = client.call("slow")
+    assert result["timeout"] is True and result["isError"] is True
+    assert "timed out after 200 ms" in result["error"]
+    assert calls == ["slow"]
+
+
+def test_empty_list_is_unhealthy_and_the_next_success_is_healthy():
+    with stub_server(tools=()) as (url, state):
+        connections, _registry, sync, clock, connection_id = setup(url)
+        servers = MemoryMcpServerStore()
+        sync._mcp_servers = servers
+        sync.run_due()
+        status, detail = state_of(connections, connection_id)
+        assert status == "unhealthy" and "returned 0 tools" in detail
+        state["tools"] = ["echo"]
+        clock.now = 600
+        sync.run_due()
+        status, detail = state_of(connections, connection_id)
+        assert status == "healthy" and "returned 1 tools" in detail
+        stored = servers.get(ORG, connection_id)
+        assert stored is not None and stored.health == "healthy"
+
+
+def test_transport_error_is_unhealthy_until_a_later_refresh_succeeds():
+    with stub_server(list_status=500) as (url, state):
+        connections, _registry, sync, clock, connection_id = setup(url)
+        sync.run_due()
+        assert state_of(connections, connection_id)[0] == "unhealthy"
+        state["list_status"] = 200
+        clock.now = 600
+        sync.run_due()
+        assert state_of(connections, connection_id)[0] == "healthy"
+
+
+@pytest.mark.parametrize("auth,header,expected,secret", [
+    ({"type": "token", "token": "$.load.TOKEN"}, "Authorization", "Bearer mcp-secret-MARKER-5b1e", True),
+    ({"type": "custom_header", "header": "X-Api-Key", "value": "$.load.TOKEN"}, "X-Api-Key",
+     "mcp-secret-MARKER-5b1e", True),
+    ({"type": "none"}, None, None, False),
+])
+def test_each_header_auth_method_sends_the_right_header(auth, header, expected, secret):
+    from tests.test_mcp_auth import stub_server as auth_stub
+    with auth_stub() as stub:
+        service, connections, _servers, _secrets = _mcp_service()
+        result = service.save(
+            ORG, name="ext", plugin_id="mcp",
+            config={"url": stub.url, "transport": STREAMABLE_HTTP, "auth": auth},
+            credentials={"mcp_auth": "mcp-secret-MARKER-5b1e"} if secret else None,
+        )
+        connections.add_destination(ORG, result.connection.id, host=HOST,
+                                    port=int(stub.url.split(":")[2].split("/")[0]),
+                                    scheme="http", approved_by=ADMIN)
+        sync = McpSync(connections, InMemoryToolRegistry(), secret_store=service.secret_store, refresh_s=600)
+        sync.run_due()
+        headers = stub.headers()
+    assert result.health.ok
+    if header is None:
+        assert all("Authorization" not in item for item in headers)
+    else:
+        assert headers and all(item[header] == expected for item in headers)
+
+
+def test_oauth_token_within_60s_of_expiry_is_refreshed():
+    from tests.test_mcp_auth import stub_server as auth_stub
+
+    class WallClock:
+        now = 1_000.0
+
+        def __call__(self):
+            return self.now
+
+    clock = WallClock()
+    with auth_stub() as stub:
+        service, connections, _servers, secrets = _mcp_service()
+        saved = service.save(
+            ORG, name="ext", plugin_id="mcp",
+            config={"url": stub.url, "transport": STREAMABLE_HTTP, "auth": {"type": "oauth"}},
+        )
+        connections.add_destination(ORG, saved.connection.id, host=HOST,
+                                    port=int(stub.url.split(":")[2].split("/")[0]),
+                                    scheme="http", approved_by=ADMIN)
+        store = OAuthSecrets(secrets, ORG, saved.connection.id)
+        store.save(OAUTH_TOKEN_SECRET_NAME, {
+            "server_url": stub.url, "token_endpoint": f"{stub.base}/token", "client_id": "client-1",
+            "client_secret": None, "auth_method": "none", "access_token": "old-access",
+            "refresh_token": "old-refresh", "expires_at": clock.now + 90,
+        })
+        auth = OAuthAuth(stub.url, store, check_url=allow, timeout_s=5, clock=clock)
+        with McpClient(stub.url, STREAMABLE_HTTP, check_url=allow, timeout_s=5, auth=auth) as client:
+            clock.now = 1_000.0 + 29  # 61 s left: keep the old token
+            client.list_tools()
+            assert stub.bodies("/token") == []
+            clock.now = 1_000.0 + 31  # 59 s left: refresh
+            client.list_tools()
+        assert EXPIRY_MARGIN_S == 60.0
+        assert len(stub.bodies("/token")) == 1
+        assert stub.bodies("/token")[0]["grant_type"] == "refresh_token"
+
+
+def test_http_authorization_or_token_endpoint_is_rejected_at_save():
+    with pytest.raises(ValueError, match="https"):
+        require_https_endpoint("http://idp.example.test/token", "token_url")
+    connections = InMemoryConnectionStore()
+    connections.add_mcp_host(ORG, HOST, added_by=ADMIN)
+    service, *_ = _mcp_service(connections)
+    with pytest.raises(ConnectionValidationError, match="https"):
+        service.save(
+            ORG, name="ext", plugin_id="mcp",
+            config={
+                "url": f"http://{HOST}:1/mcp", "transport": STREAMABLE_HTTP, "auth_type": "oidc",
+                "auth": {"type": "oidc", "token_url": "http://idp.example.test/token",
+                         "client_id": "cinipal", "client_secret": "$.load.TOKEN"},
+            },
+            credentials={"mcp_auth": "secret"},
+        )
+    with pytest.raises(ConnectionValidationError, match="https"):
+        service.save(
+            ORG, name="oauth", plugin_id="mcp",
+            config={
+                "url": f"http://{HOST}:1/mcp", "transport": STREAMABLE_HTTP, "auth_type": "oauth",
+                "authorization_url": "http://idp.example.test/authorize",
+                "token_url": "https://idp.example.test/token",
+            },
+        )
+    assert connections.list_connections(ORG) == []

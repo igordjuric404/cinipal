@@ -3,7 +3,7 @@ id: M11-11
 title: MCP client: connect, tools/list health, timeouts and auth methods
 epic: M11
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M02-14]
 reqs: [REQ-INT-163, REQ-INT-164, REQ-INT-165, REQ-INT-171, REQ-INT-172]
@@ -27,12 +27,12 @@ Connect Cinipal to external MCP servers as a tool source: list tools on connect 
 - OAuth tokens (access and refresh) are stored encrypted with the M02 credential key. Only ciphertext is in the row.
 
 ## Acceptance criteria
-- [ ] A config without `auth_type` is stored as `token`. An unknown `auth_type` is rejected with `invalid_argument`.
-- [ ] `tool_call_timeout_ms` defaults to 30000. 300001 is rejected. A fake server that sleeps past the limit gets a timeout result.
-- [ ] `tools/list` runs on connect. An empty list or a transport error sets `unhealthy`. The next successful refresh sets `healthy` (fake clock and fake server).
-- [ ] An OAuth token within 60 s of expiry is refreshed before the next call (fake clock counts token requests).
-- [ ] The `mcp_servers` row and the token store hold ciphertext only (test reads the raw row).
-- [ ] An `http://` authorization or token endpoint is rejected at save time.
+- [x] A config without `auth_type` is stored as `token`. An unknown `auth_type` is rejected with `invalid_argument`.
+- [x] `tool_call_timeout_ms` defaults to 30000. 300001 is rejected. A fake server that sleeps past the limit gets a timeout result.
+- [x] `tools/list` runs on connect. An empty list or a transport error sets `unhealthy`. The next successful refresh sets `healthy` (fake clock and fake server).
+- [x] An OAuth token within 60 s of expiry is refreshed before the next call (fake clock counts token requests).
+- [x] The `mcp_servers` row and the token store hold ciphertext only (test reads the raw row).
+- [x] An `http://` authorization or token endpoint is rejected at save time.
 
 ## Tests
 - Unit (`tests/test_mcp_client.py`): fake MCP server in process (no network). Covers list health, timeout, each auth method header, refresh timing, https validator.

@@ -455,7 +455,8 @@ def start_mcp_oauth(connection_id: str, request: Request, response: Response,
     store, service = _connection_parts(request)
     row = _get_connection(store, user.org_id, connection_id)
     auth = row.config.get("auth") or {}
-    if row.plugin != "mcp" or auth.get("type") != OAUTH:
+    auth_type = auth.get("type") or row.config.get("auth_type")
+    if row.plugin != "mcp" or auth_type != OAUTH:
         raise ApiError(ErrorCode.precondition_failed, "This connection does not use OAuth.")
     settings = request.app.state.settings
     browser_token = new_token()

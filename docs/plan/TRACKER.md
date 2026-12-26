@@ -47,7 +47,7 @@ then run `make plan`. Tickets that wait on an open decision are not listed as re
 
 ## Board
 
-**167 live tickets in 18 epics** (10 dropped). Requirements done: 558 of 632. todo: 18 · in-progress: 0 · review: 0 · blocked: 0 · needs-attention: 0 · done: 149 · dropped: 10
+**167 live tickets in 18 epics** (10 dropped). Requirements done: 563 of 632. todo: 17 · in-progress: 0 · review: 0 · blocked: 0 · needs-attention: 0 · done: 150 · dropped: 10
 
 | Epic | Title | Phase | Status | Tickets | todo | in progress | review | blocked | attention | done |
 |---|---|---|---|---|---|---|---|---|---|---|
@@ -61,7 +61,7 @@ then run `make plan`. Tickets that wait on an open decision are not listed as re
 | [M08](tickets/M08-triage-on-call/EPIC.md) | Triage and primary on-call | 2 | todo | 12 | 8 | 0 | 0 | 0 | 0 | 4 |
 | [M09](tickets/M09-core-integrations/EPIC.md) | Core integrations | 2 | todo | 15 | 0 | 0 | 0 | 0 | 0 | 14 |
 | [M10](tickets/M10-knowledge/EPIC.md) | Knowledge v2 | 2 | todo | 17 | 2 | 0 | 0 | 0 | 0 | 15 |
-| [M11](tickets/M11-surfaces/EPIC.md) | Surfaces: REST, SSE, MCP, Slack v2 | 2 | todo | 14 | 2 | 0 | 0 | 0 | 0 | 12 |
+| [M11](tickets/M11-surfaces/EPIC.md) | Surfaces: REST, SSE, MCP, Slack v2 | 2 | todo | 14 | 1 | 0 | 0 | 0 | 0 | 13 |
 | [M12](tickets/M12-metering-analytics/EPIC.md) | Metering, limits and analytics v1 | 2 | todo | 14 | 1 | 0 | 0 | 0 | 0 | 13 |
 | [M13](tickets/M13-evals-models/EPIC.md) | Evals and models | 2 | todo | 8 | 0 | 0 | 0 | 0 | 0 | 7 |
 | [M14](tickets/M14-world-model/EPIC.md) | World model | 3 | todo | 2 | 0 | 0 | 0 | 0 | 0 | 2 |
@@ -89,7 +89,7 @@ See "Needs your attention" above and [DECISIONS.md](DECISIONS.md).
 - [M08-04](tickets/M08-triage-on-call/M08-04-depth-modes.md) P1 Depth modes per filter level
 - [M10-16](tickets/M10-knowledge/M10-16-knowledge-bank-web-memories-feedback.md) P1 Knowledge Bank web views for memories and feedback
 - [M10-17](tickets/M10-knowledge/M10-17-skills-page-new-skill-editor.md) P1 Skills page with new-skill editor
-- [M11-11](tickets/M11-surfaces/M11-11-mcp-client-connection.md) P1 MCP client: connect, tools/list health, timeouts and auth methods
+- [M11-12](tickets/M11-surfaces/M11-12-mcp-client-tool-exposure.md) P1 MCP client: tool exposure limits, description rules and Blocked list
 
 ### M01 State store and durable runs
 
@@ -274,7 +274,7 @@ See "Needs your attention" above and [DECISIONS.md](DECISIONS.md).
 | [M11-08](tickets/M11-surfaces/M11-08-slack-alert-incident-channels.md) | Incident and alert channels: follow-ups without mention, proactive findings, alert progress | P1 | M | done | M05-03, M07-09, M11-03, M11-05 | 3 |
 | [M11-09](tickets/M11-surfaces/M11-09-mcp-server-transport.md) | MCP server: stateless Streamable HTTP at /mcp/v2 with the tool registry | P1 | M | done | M11-02, M11-03 | 5 |
 | [M11-10](tickets/M11-surfaces/M11-10-mcp-investigation-tools.md) | MCP investigation tools: investigate, wait, follow-up, read and ui_url | P1 | M | done | M11-03, M11-04, M11-09 | 8 |
-| [M11-11](tickets/M11-surfaces/M11-11-mcp-client-connection.md) | MCP client: connect, tools/list health, timeouts and auth methods | P1 | M | todo | M02-14 | 5 |
+| [M11-11](tickets/M11-surfaces/M11-11-mcp-client-connection.md) | MCP client: connect, tools/list health, timeouts and auth methods | P1 | M | done | M02-14 | 5 |
 | [M11-12](tickets/M11-surfaces/M11-12-mcp-client-tool-exposure.md) | MCP client: tool exposure limits, description rules and Blocked list | P1 | S | todo | M11-11, M02-01 | 3 |
 | [M11-13](tickets/M11-surfaces/M11-13-knowledge-files-paths.md) | Knowledge files REST: roots, path rules, formats, sizes and list | P1 | M | done | M11-01, M11-02, M10-01 | 11 |
 | [M11-14](tickets/M11-surfaces/M11-14-knowledge-files-writes.md) | Knowledge files REST: create, replace, delete and download with HTTP semantics | P1 | M | done | M11-13, M10-01 | 7 |
@@ -394,3 +394,4 @@ Newest last. One line per change: date, who, what. Never delete lines.
 | 2026-12-26 | Cursor | M03-14 done (Action history query API and actions view) |
 | 2026-12-26 | Cursor | M10-11 done (Postmortem triggers, requests and edit loop) |
 | 2026-12-26 | Cursor | M08-08 done (Paging adapters, on-call roster and daily digest) |
+| 2026-12-26 | Cursor | M11-11 done (MCP client: connect, tools/list health, timeouts and auth methods) |

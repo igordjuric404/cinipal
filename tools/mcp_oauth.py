@@ -37,6 +37,7 @@ from .mcp_auth import (
     request_token,
     token_fields,
 )
+from .mcp_config import require_https_endpoint
 
 FLOW_TTL_S = 600
 TIMEOUT_S = 30.0
@@ -169,6 +170,8 @@ def start_flow(
     try:
         with httpx.Client(timeout=TIMEOUT_S, follow_redirects=False, event_hooks=hooks) as http:
             metadata, offered = _discover(http, server_url)
+            require_https_endpoint(str(metadata.authorization_endpoint), "authorization_endpoint")
+            require_https_endpoint(str(metadata.token_endpoint), "token_endpoint")
             scope = scope or offered
             client = _register(http, metadata, secrets, redirect_uri, scope)
     except httpx.HTTPError as exc:
@@ -189,6 +192,7 @@ def finish_flow(flow: PendingFlow, code: str, secrets: OAuthSecrets, *, check_ur
     client = flow.client
     with oauth_client(check_url, TIMEOUT_S, client_id=client["client_id"], client_secret=client["client_secret"],
                       redirect_uri=flow.redirect_uri, token_endpoint_auth_method=client["auth_method"]) as authlib:
+        require_https_endpoint(flow.token_endpoint, "token_endpoint")
         token = request_token(lambda: authlib.fetch_token(
             flow.token_endpoint, grant_type="authorization_code", code=code, code_verifier=flow.code_verifier,
             resource=flow.server_url,

@@ -248,8 +248,9 @@ def create_default_app() -> Starlette:
         egress_config=_egress_config_from_env(),
     )
     if dsn:
+        from tools.mcp_servers import PostgresMcpServerStore
         sync = McpSync(connections, registry, check_outbound=server.check_outbound_policy,
-                       secret_store=_secret_store(store))
+                       secret_store=_secret_store(store), mcp_servers=PostgresMcpServerStore(dsn))
         Thread(target=sync.run, args=(Event(),), daemon=True).start()
     return create_asgi_app(server, override_actor=(lambda header: _personal_key_actor(store, header)) if dsn else None)
 

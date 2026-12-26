@@ -41,7 +41,7 @@ class McpTimeoutError(McpError):
 
 def check_timeout_ms(value: Any) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= MAX_CALL_TIMEOUT_MS:
-        raise ValueError(f"timeout_ms must be an integer from 1 to {MAX_CALL_TIMEOUT_MS}")
+        raise ValueError(f"tool_call_timeout_ms must be an integer from 1 to {MAX_CALL_TIMEOUT_MS}")
     return value
 
 
@@ -51,7 +51,11 @@ def call_timeouts(config: Mapping[str, Any]) -> tuple[int, dict[str, int]]:
         name: check_timeout_ms(entry["timeout_ms"])
         for name, entry in (config.get("tools") or {}).items() if "timeout_ms" in entry
     }
-    return check_timeout_ms(config.get("timeout_ms", DEFAULT_CALL_TIMEOUT_MS)), per_tool
+    if "tool_call_timeout_ms" in config:
+        timeout = check_timeout_ms(config["tool_call_timeout_ms"])
+    else:
+        timeout = check_timeout_ms(config.get("timeout_ms", DEFAULT_CALL_TIMEOUT_MS))
+    return timeout, per_tool
 
 
 @contextmanager
@@ -78,9 +82,10 @@ def _abort_after(response: httpx.Response, seconds: float) -> Iterator[None]:
 
 
 def refresh_period_s() -> int:
-    period = int(os.environ.get("MCP_REFRESH_S", "600"))
+    raw = os.environ.get("MCP_TOOLS_REFRESH_S") or os.environ.get("MCP_REFRESH_S") or "900"
+    period = int(raw)
     if period < 1:
-        raise ValueError("MCP_REFRESH_S must be positive")
+        raise ValueError("MCP_TOOLS_REFRESH_S must be positive")
     return period
 
 
@@ -174,9 +179,17 @@ class McpClient:
                 pass
         if self._http is None:
             self._connect()
-        return self._request(
-            "tools/call", {"name": name, "arguments": dict(arguments or {})}, self.timeout_ms_for(name) / 1000,
-        )
+        try:
+            return self._request(
+                "tools/call", {"name": name, "arguments": dict(arguments or {})}, self.timeout_ms_for(name) / 1000,
+            )
+        except McpTimeoutError as exc:
+            return {
+                "isError": True,
+                "timeout": True,
+                "error": str(exc),
+                "content": [{"type": "text", "text": str(exc)}],
+            }
 
     def close(self) -> None:
         if self._stream is not None:

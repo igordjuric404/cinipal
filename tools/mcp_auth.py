@@ -34,24 +34,35 @@ _FIELDS = {
     TOKEN: (("token",), ()),
     CUSTOM_HEADER: (("header", "value"), ()),
     OIDC: (("token_url", "client_id", "client_secret"), ("scope",)),
-    OAUTH: ((), ("scope",)),
+    OAUTH: ((), ("scope", "token_url", "client_id", "client_secret", "authorization_url")),
+}
+_TYPE_ALIASES = {
+    "oidc": OIDC,
+    "custom": CUSTOM_HEADER,
 }
 _SECRET_FIELDS = ("token", "value", "client_secret")
 _HEADER_NAME_RE = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
 OAUTH_CLIENT_SECRET_NAME = "OAUTH_CLIENT"
 OAUTH_TOKEN_SECRET_NAME = "OAUTH_TOKEN"
-EXPIRY_MARGIN_S = 30.0
+EXPIRY_MARGIN_S = 60.0
 
 
 class McpAuthError(RuntimeError):
     """No credential could be obtained. The text never holds a secret value."""
 
 
+def canonical_auth_type(kind: Any) -> str:
+    """Map ticket names (oidc, custom) onto the internal auth.type values."""
+    if kind in _FIELDS:
+        return str(kind)
+    if kind in _TYPE_ALIASES:
+        return _TYPE_ALIASES[kind]
+    raise ValueError(f"auth.type must be one of {', '.join((*_FIELDS, *_TYPE_ALIASES))}")
+
+
 def validate_auth(auth: Mapping[str, Any]) -> None:
     """Refuse a malformed ``auth`` object, and any secret written into it in plain text."""
-    kind = auth.get("type")
-    if kind not in _FIELDS:
-        raise ValueError(f"auth.type must be one of {', '.join(_FIELDS)}")
+    kind = canonical_auth_type(auth.get("type"))
     required, optional = _FIELDS[kind]
     missing = [name for name in required if name not in auth]
     if missing:
@@ -60,6 +71,8 @@ def validate_auth(auth: Mapping[str, Any]) -> None:
     if extra:
         raise ValueError(f"auth type {kind} does not take {', '.join(extra)}")
     for name, value in auth.items():
+        if name == "type":
+            continue
         if not isinstance(value, str) or not value.strip():
             raise ValueError(f"auth.{name} must be non-empty text")
         if name in _SECRET_FIELDS:
@@ -67,8 +80,12 @@ def validate_auth(auth: Mapping[str, Any]) -> None:
                 raise ValueError(f"auth.{name} must be a secret placeholder, $.load.<NAME>")
     if kind == CUSTOM_HEADER and not _HEADER_NAME_RE.fullmatch(auth["header"]):
         raise ValueError("auth.header is not a valid header name")
-    if kind == OIDC and httpx.URL(auth["token_url"]).scheme not in ("http", "https"):
-        raise ValueError("auth.token_url must be an http or https URL")
+    if kind == OIDC or (kind == OAUTH and "token_url" in auth):
+        from .mcp_config import require_https_endpoint
+        require_https_endpoint(auth["token_url"], "auth.token_url")
+    if kind == OAUTH and "authorization_url" in auth:
+        from .mcp_config import require_https_endpoint
+        require_https_endpoint(auth["authorization_url"], "auth.authorization_url")
 
 
 class McpAuth(httpx.Auth):
@@ -111,7 +128,7 @@ class TokenCache:
     def get(self, key: tuple, now: float) -> str | None:
         with self._lock:
             token, expires = self._tokens.get(key, (None, 0.0))
-        return token if now < expires else None
+        return token if now < expires - EXPIRY_MARGIN_S else None
 
     def put(self, key: tuple, token: str, expires: float) -> None:
         with self._lock:
@@ -176,8 +193,7 @@ class ClientCredentialsAuth(McpAuth):
             token = request_token(lambda: client.fetch_token(auth["token_url"], grant_type="client_credentials"))
         lifetime = float(token.get("expires_in") or 0)
         if lifetime > 0:
-            margin = min(EXPIRY_MARGIN_S, lifetime / 10)
-            self._cache.put(key, token["access_token"], now + lifetime - margin)
+            self._cache.put(key, token["access_token"], now + lifetime)
         return token["access_token"]
 
 
@@ -231,6 +247,8 @@ class OAuthAuth(McpAuth):
     def _refresh(self, record: dict[str, Any]) -> dict[str, Any]:
         if not record["refresh_token"]:
             raise McpAuthError("the OAuth token expired; authorize again from the web app")
+        from .mcp_config import require_https_endpoint
+        require_https_endpoint(record["token_endpoint"], "token_endpoint")
         with oauth_client(self._check_url, self._timeout_s, client_id=record["client_id"],
                           client_secret=record["client_secret"],
                           token_endpoint_auth_method=record["auth_method"]) as client:
@@ -261,9 +279,17 @@ def build_auth(
     timeout_s: float = 30.0,
 ) -> McpAuth | None:
     """The auth hook for one connection config, or None for ``none``."""
-    auth = config.get("auth") or {"type": NONE}
+    if config.get("auth"):
+        auth = dict(config["auth"])
+    elif config.get("auth_type"):
+        auth = {"type": config["auth_type"]}
+        if canonical_auth_type(auth["type"]) == TOKEN:
+            auth["token"] = "$.load.TOKEN"
+    else:
+        auth = {"type": NONE}
     validate_auth(auth)
-    kind = auth["type"]
+    kind = canonical_auth_type(auth["type"])
+    auth["type"] = kind
     if kind == NONE:
         return None
 
@@ -274,7 +300,7 @@ def build_auth(
         return HeaderAuth("Authorization", "Bearer ", auth["token"], load)
     if kind == CUSTOM_HEADER:
         return HeaderAuth(auth["header"], "", auth["value"], load)
-    if kind == OIDC:
+    if kind == OIDC or (kind == OAUTH and auth.get("token_url") and auth.get("client_id") and auth.get("client_secret")):
         return ClientCredentialsAuth(auth, load, scope_key=(org_id, connection_id), check_url=check_url,
                                      timeout_s=timeout_s)
     if secret_store is None or not connection_id:

@@ -16,7 +16,6 @@ from tools.mcp_client import (
     SSE,
     STREAMABLE_HTTP,
     McpClient,
-    McpTimeoutError,
     call_timeouts,
 )
 
@@ -99,9 +98,10 @@ def slow_server(*, transport=STREAMABLE_HTTP, trickle=False, delay=60.0):
 
 def timed_call(client, name="slow"):
     started = time.monotonic()
-    with pytest.raises(McpTimeoutError) as error:
-        client.call(name)
-    return time.monotonic() - started, str(error.value)
+    result = client.call(name)
+    elapsed = time.monotonic() - started
+    assert result.get("timeout") is True and result.get("isError") is True
+    return elapsed, result["error"]
 
 
 def test_a_call_without_timeout_ms_times_out_at_30000_ms():
@@ -153,7 +153,8 @@ def _save(config):
     connections.add_mcp_host(ORG, HOST, added_by=ADMIN)
     with stub_server() as (url, _state):
         result = service_for(connections).save(
-            ORG, name="ext", plugin_id="mcp", config={"url": url, "transport": STREAMABLE_HTTP, **config},
+            ORG, name="ext", plugin_id="mcp",
+            config={"url": url, "transport": STREAMABLE_HTTP, "auth": {"type": "none"}, **config},
         )
     return connections, result
 
@@ -176,7 +177,7 @@ def test_timeouts_outside_the_range_are_refused_on_save_not_clamped(value, per_t
     with pytest.raises(ConnectionValidationError, match="timeout_ms"):
         service_for(connections).save(
             ORG, name="ext", plugin_id="mcp",
-            config={"url": f"http://{HOST}:1/mcp", "transport": STREAMABLE_HTTP, **config},
+            config={"url": f"http://{HOST}:1/mcp", "transport": STREAMABLE_HTTP, "auth": {"type": "none"}, **config},
         )
     assert connections.list_connections(ORG) == []
     with pytest.raises(ValueError):

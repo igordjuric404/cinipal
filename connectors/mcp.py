@@ -11,6 +11,7 @@ from typing import Any
 
 from tools.mcp_auth import OAUTH, OAuthSecrets, build_auth, validate_auth
 from tools.mcp_client import MAX_CALL_TIMEOUT_MS, TRANSPORTS, McpClient
+from tools.mcp_config import AUTH_TYPES, normalize_mcp_config
 
 from .base import ConfigValidationError, ConnectorPlugin, HealthResult, SecretValues, ToolDef
 from .store import ConnectionStoreBase, parse_destination_url
@@ -39,6 +40,10 @@ class McpPlugin(ConnectorPlugin):
             "url": {"type": "string", "minLength": 1},
             "transport": {"type": "string", "enum": list(TRANSPORTS)},
             "timeout_ms": _TIMEOUT_SCHEMA,
+            "tool_call_timeout_ms": _TIMEOUT_SCHEMA,
+            "auth_type": {"type": "string", "enum": list(AUTH_TYPES) + ["oidc_client_credentials", "custom_header"]},
+            "authorization_url": {"type": "string", "minLength": 1},
+            "token_url": {"type": "string", "minLength": 1},
             "tools": {
                 "type": "object",
                 "additionalProperties": {
@@ -81,11 +86,18 @@ class McpPlugin(ConnectorPlugin):
         if self._connection_id is not None:
             self._connections.require_destination(self._org_id, self._connection_id, url)
 
+    def normalize_config(self, config: Mapping[str, Any]) -> dict[str, Any]:
+        try:
+            return normalize_mcp_config(config)
+        except ValueError as exc:
+            raise ConfigValidationError(str(exc)) from exc
+
     def check_config(self, config: Mapping[str, Any]) -> None:
         try:
-            if "auth" in config:
-                validate_auth(config["auth"])
-            self.check_url(config["url"])
+            normalized = normalize_mcp_config(config)
+            if "auth" in normalized:
+                validate_auth(normalized["auth"])
+            self.check_url(normalized["url"])
         except (ValueError, PermissionError) as exc:
             raise ConfigValidationError(str(exc)) from exc
 
@@ -96,11 +108,12 @@ class McpPlugin(ConnectorPlugin):
             if self._connection_id is None and self._awaits_authorization(config):
                 self.check_url(config["url"])
                 return HealthResult(True, "waiting for OAuth authorization", 0, pending=True)
+            normalized = normalize_mcp_config(config)
             auth = build_auth(
-                config, org_id=self._org_id, connection_id=self._secret_connection_id,
+                normalized, org_id=self._org_id, connection_id=self._secret_connection_id,
                 secret_store=self._secret_store, check_url=self.check_auth_url,
             )
-            with McpClient(config["url"], config["transport"], check_url=self.check_url, auth=auth) as client:
+            with McpClient(normalized["url"], normalized["transport"], check_url=self.check_url, auth=auth) as client:
                 count = len(client.list_tools())
             ok, detail = count > 0, f"tools/list returned {count} tools"
         except Exception as exc:
@@ -108,7 +121,8 @@ class McpPlugin(ConnectorPlugin):
         return HealthResult(ok, detail, int((time.monotonic() - started) * 1000))
 
     def _awaits_authorization(self, config: Mapping[str, Any]) -> bool:
-        if (config.get("auth") or {}).get("type") != OAUTH or self._secret_store is None:
+        auth_type = (config.get("auth") or {}).get("type") or config.get("auth_type")
+        if auth_type != OAUTH or self._secret_store is None:
             return False
         secrets = OAuthSecrets(self._secret_store, self._org_id, self._secret_connection_id)
         return secrets.token_for(config["url"]) is None
