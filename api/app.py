@@ -11,7 +11,7 @@ from datetime import datetime
 from typing import Callable
 
 from fastapi import Depends, FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel
 
 from .auth import (
@@ -21,8 +21,9 @@ from .auth import (
     require_key,
     revoke_api_key,
 )
-from .errors import register_error_handlers
+from .errors import ApiError, ErrorCode, register_error_handlers
 from .investigations import InMemoryInvestigationRepository
+from .mcp import build_mcp_tool_registry, handle_mcp_jsonrpc
 
 # The event log under /api/v0 is the legacy surface and is marked beta with this header.
 BETA_HEADER = "X-Cinipal-Beta"
@@ -150,5 +151,42 @@ def create_app(
         @app.get("/mcp/v2/ping")
         def mcp_ping(principal=Depends(mcp_dep)):
             return {"ok": True, "key_kind": principal.key_kind}
+
+        mcp_registry = build_mcp_tool_registry(inv_repo)
+
+        def _require_mcp_transport_key(request: Request):
+            try:
+                principal = mcp_dep(request)
+            except ApiError as exc:
+                if exc.code == ErrorCode.permission_denied:
+                    raise ApiError(
+                        ErrorCode.unauthenticated,
+                        "MCP endpoint requires a Bearer kind=mcp key.",
+                    ) from None
+                raise
+            return principal
+
+        @app.post("/mcp/v2")
+        async def mcp_v2_post(request: Request, principal=Depends(_require_mcp_transport_key)):
+            payload = await request.json()
+            result = handle_mcp_jsonrpc(payload, registry=mcp_registry, org_id=org_id)
+            return JSONResponse(result)
+
+        @app.get("/mcp/v2")
+        def mcp_v2_get():
+            return JSONResponse(
+                {
+                    "error": {
+                        "code": ErrorCode.invalid_argument.value,
+                        "message": "GET /mcp/v2 is not supported; use stateless POST /mcp/v2.",
+                    }
+                },
+                status_code=405,
+                headers={"Allow": "POST"},
+            )
+
+        @app.api_route("/mcp/v2/", methods=["GET", "POST"])
+        def mcp_v2_trailing_slash():
+            return RedirectResponse(url="/mcp/v2", status_code=307)
 
     return app
