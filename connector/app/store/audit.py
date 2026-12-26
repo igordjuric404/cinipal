@@ -7,6 +7,7 @@ import copy
 import re
 from collections.abc import Iterable
 from datetime import date, datetime, timedelta, timezone
+from uuid import UUID
 
 from psycopg import sql
 from psycopg.types.json import Jsonb
@@ -52,12 +53,12 @@ def _params(row: dict) -> list:
     return [Jsonb(row[c]) if c == "payload" else row[c] for c in COLUMNS]
 
 
-def _norm_audit(row: dict) -> dict:
+def _norm_audit(row: dict, *, timespec: str = "milliseconds") -> dict:
     out = {c: copy.deepcopy(row[c]) for c in COLUMNS}
     out["event_id"] = str_uuid(row["event_id"])
     out["org_id"] = str_uuid(row["org_id"])
     out["investigation_id"] = str_uuid(row["investigation_id"])
-    out["time"] = to_iso(row["time"], timespec="milliseconds")
+    out["time"] = to_iso(row["time"], timespec=timespec)
     out["proposal_id"] = row["proposal_id"]
     out["dedupe_key"] = str_uuid(row["dedupe_key"])
     out["actor"] = row["actor"]
@@ -157,8 +158,11 @@ def list_audit_events(
     start_time: datetime | None = None,
     end_time: datetime | None = None,
     newest_first: bool = False,
+    end_exclusive: bool = False,
+    before: tuple[datetime, UUID] | None = None,
+    limit: int | None = None,
 ) -> list[dict]:
-    """Audit rows of one org, oldest first by default (or newest first when `newest_first=True`)."""
+    """Audit rows of one org; limited reads retain full timestamp precision for keyset paging."""
     wanted = {
         k: v
         for k, v in (("action_id", action_id), ("category", category), ("activity_type", activity_type))
@@ -166,40 +170,52 @@ def list_audit_events(
     }
     start_utc = _utc_datetime(start_time) if start_time is not None else None
     end_utc = _utc_datetime(end_time) if end_time is not None else None
+    timespec = "microseconds" if limit is not None else "milliseconds"
     if store.is_memory:
         with store.db.lock:
-            rows = [
-                r for r in store.db.audit_events.values()
-                if r["org_id"] == org_id
-                and all(r[k] == v for k, v in wanted.items())
-                and (start_utc is None or _utc_datetime(r["time"]) >= start_utc)
-                and (end_utc is None or _utc_datetime(r["time"]) <= end_utc)
-            ]
+            rows = []
+            for r in store.db.audit_events.values():
+                if r["org_id"] != org_id or any(r[k] != v for k, v in wanted.items()):
+                    continue
+                ts = _utc_datetime(r["time"])
+                if start_utc is not None and ts < start_utc:
+                    continue
+                if end_utc is not None and (ts > end_utc or (end_exclusive and ts == end_utc)):
+                    continue
+                if before is not None and (ts, UUID(str(r["event_id"]))) >= before:
+                    continue
+                rows.append(r)
             if newest_first:
                 ordered = sorted(
                     rows,
-                    key=lambda r: (_utc_datetime(r["time"]), str(r["event_id"])),
+                    key=lambda r: (_utc_datetime(r["time"]), UUID(str(r["event_id"]))),
                     reverse=True,
                 )
             else:
                 ordered = sorted(rows, key=lambda r: _utc_datetime(r["time"]))
-            return [_norm_audit(r) for r in ordered]
+            return [_norm_audit(r, timespec=timespec) for r in ordered[:limit]]
     clauses = ["org_id = %s", *(f"{k} = %s" for k in wanted)]
     params: list = [org_id, *wanted.values()]
     if start_utc is not None:
         clauses.append("time >= %s")
         params.append(start_utc)
     if end_utc is not None:
-        clauses.append("time <= %s")
+        clauses.append("time < %s" if end_exclusive else "time <= %s")
         params.append(end_utc)
+    if before is not None:
+        clauses.append("(time, event_id) < (%s, %s)")
+        params.extend(before)
     where = " AND ".join(clauses)
     order = "time DESC, event_id DESC" if newest_first else "time, event_id"
+    limit_sql = " LIMIT %s" if limit is not None else ""
+    if limit is not None:
+        params.append(limit)
     with store.connection() as conn:
         rows = conn.execute(
-            f"SELECT {_SELECT_SQL} FROM audit_events WHERE {where} ORDER BY {order}",
+            f"SELECT {_SELECT_SQL} FROM audit_events WHERE {where} ORDER BY {order}{limit_sql}",
             params,
         ).fetchall()
-    return [_norm_audit(r) for r in rows]
+    return [_norm_audit(r, timespec=timespec) for r in rows]
 
 
 def _partition_day(name: str) -> date | None:

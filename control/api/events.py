@@ -4,7 +4,11 @@ Serves audit_events newest first with optional `type`, `start_time`, and `end_ti
 a default 24-hour window capped at 7 days, and a 100 requests/minute per-token rate limit.
 """
 
+import base64
+import binascii
 from datetime import datetime, timedelta, timezone
+from typing import Annotated
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request
 
@@ -133,3 +137,75 @@ def list_events(
         "start_time": start_utc.isoformat(),
         "end_time": end_utc.isoformat(),
     }
+
+
+def _parse_audit_timestamp(raw: str) -> datetime:
+    parsed = datetime.fromisoformat(raw)
+    if parsed.tzinfo is None:
+        raise ValueError("timestamp must have a UTC offset")
+    return parsed.astimezone(timezone.utc)
+
+
+def _decode_audit_cursor(token: str) -> tuple[datetime, UUID]:
+    try:
+        text = base64.b64decode(token, altchars=b"-_", validate=True).decode("ascii")
+        timestamp, event_id = text.split("|", 1)
+        return _parse_audit_timestamp(timestamp), UUID(event_id)
+    except (ValueError, OverflowError, binascii.Error) as exc:
+        raise ApiError(ErrorCode.invalid_argument, "Invalid end_before cursor.") from exc
+
+
+@router.get("/api/v1/audit")
+def list_audit(
+    request: Request,
+    start: str | None = None,
+    end: str | None = None,
+    limit: Annotated[int, Query(ge=1, le=1000)] = 1000,
+    category: str | None = None,
+    activity_type: str | None = None,
+    action_id: str | None = None,
+    end_before: str | None = None,
+    user: User = Depends(require("events.read")),
+) -> dict:
+    try:
+        end_utc = _parse_audit_timestamp(end) if end is not None else None
+        start_utc = _parse_audit_timestamp(start) if start is not None else None
+        if start_utc is None:
+            if end_utc is None:
+                end_utc = request.app.state.sessions.clock()
+            start_utc = end_utc - DEFAULT_EVENT_WINDOW
+        elif end_utc is None:
+            end_utc = start_utc + DEFAULT_EVENT_WINDOW
+    except (ValueError, OverflowError) as exc:
+        raise ApiError(ErrorCode.invalid_argument, "Invalid start or end timestamp.") from exc
+
+    if start_utc >= end_utc:
+        raise ApiError(ErrorCode.invalid_argument, "start must be before end.")
+    if end_utc - start_utc > MAX_EVENT_WINDOW:
+        raise ApiError(ErrorCode.invalid_argument, "Requested time range exceeds the 7-day maximum.")
+    before = _decode_audit_cursor(end_before) if end_before is not None else None
+
+    org_id = request.app.state.org_id
+    audit_store = request.app.state.audit_store
+    if user.org_id != org_id or audit_store is None:
+        return {"events": []}
+
+    rows = store_audit.list_audit_events(
+        audit_store,
+        org_id,
+        action_id=action_id,
+        category=category,
+        activity_type=activity_type,
+        start_time=start_utc,
+        end_time=end_utc,
+        newest_first=True,
+        end_exclusive=True,
+        before=before,
+        limit=limit + 1,
+    )
+    result = {"events": rows[:limit]}
+    if len(rows) > limit:
+        last = rows[limit - 1]
+        key = f"{last['time']}|{last['event_id']}"
+        result["end_before"] = base64.urlsafe_b64encode(key.encode("ascii")).decode("ascii")
+    return result
