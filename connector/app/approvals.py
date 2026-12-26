@@ -8,6 +8,7 @@ from . import audit
 from . import messages as M
 from .actor import ActorResult
 from .store import proposals
+from .store.db import now_utc
 
 if TYPE_CHECKING:
     from .flow import Flow
@@ -74,6 +75,13 @@ def _decide(request_id, actor, source, approve, flow, reply, on_ended, backgroun
         return ended_decision(ended)
     if p["state"] != "pending":
         return respond("decided", "This approval request has already been decided.")
+    now = now_utc()
+    if row.get("expires_at") is not None and row["expires_at"] <= now:
+        expired = proposals.claim_proposal(flow.store, flow.org_id, request_id, "ended", decided_at=now)
+        if expired:
+            flow._record_ended_action(expired)
+            flow.tasks.closed(request_id, "ended")
+        return respond("decided", "This approval request has expired.")
 
     actor = actor() if callable(actor) else actor
     if actor is None or actor.identity.is_bot:
@@ -133,13 +141,19 @@ def _decide(request_id, actor, source, approve, flow, reply, on_ended, backgroun
         flow.update_quiet(cid, p["ts"], M.fix_proposal_message(p["fix"], request_id, decision))
     event_data = {
         **flow._action_audit_context(cid, inv_id, approver_id=user_id, origin=origin),
+        "approver": identity.user_id or user_id,
         "user_id": user_id, "proposal_id": request_id, "click_source": source, "actor_surface": origin,
     }
     if not approve:
-        flow.events.add(cid, "approval_rejected", event_data, investigation_id=inv_id)
+        permission = claimed["permission_at_request"] or event_data["permission"]
+        event_data.update(permission=permission, identity="shared" if permission == "always_allow" else "user")
+        flow.events.add(cid, "approval_rejected", event_data, investigation_id=inv_id,
+                        action_request=claimed, action_outcome="not_applied")
         flow.tasks.closed(request_id, "denied")
         return Decision(state)
-    flow.events.add(cid, "fix_approved", {**event_data, "user_name": actor.name}, investigation_id=inv_id)
+    flow.events.add(cid, "fix_approved", {
+        **event_data, "user_name": actor.name, "permission": check.permission.value, "identity": check.identity,
+    }, investigation_id=inv_id, action_request=claimed, action_outcome="pending")
     task = flow.tasks.fix_task(request_id)
     run, args = (flow.tasks.approved, (task,)) if task else (flow.execute, (cid, p, request_id, user_id))
     if background:

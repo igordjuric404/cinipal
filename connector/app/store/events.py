@@ -53,6 +53,7 @@ def append_event(
     event_id: str | None = None,
     audit_row: dict | None = None,
     history_row: dict | None = None,
+    legacy_type: str | None = None,
     crypto=None,
 ) -> dict:
     """Append one event. `audit_row` and `history_row`, if given, are stored in the same transaction."""
@@ -60,12 +61,15 @@ def append_event(
     data_val = copy.deepcopy(data) if data is not None else {}
     ts_val = ts or now_utc()
     enc = _resolve_crypto(store, crypto)
-    if enc is not None:
-        data_ct = enc.encrypt_json(org_id, PURPOSE_EVENT_DATA, ev_id, data_val)
-        stored_data: dict = {}
-    else:
-        data_ct = None
-        stored_data = data_val
+
+    def payload(id_: str) -> tuple[dict, bytes | None]:
+        if enc is None:
+            return data_val, None
+        return {}, enc.encrypt_json(org_id, PURPOSE_EVENT_DATA, id_, data_val)
+
+    stored_data, data_ct = payload(ev_id)
+    legacy_id = str(uuid.uuid4()) if legacy_type is not None else None
+    legacy_data, legacy_ct = payload(legacy_id) if legacy_id is not None else ({}, None)
 
     if store.is_memory:
         with store.db.lock:
@@ -86,23 +90,34 @@ def append_event(
                 store_audit.insert_in_memory(store.db, [audit_row])
             if history_row is not None:
                 store_action_history.insert_in_memory(store.db, history_row)
+            if legacy_id is not None:
+                store.db.events.append({
+                    **row, "id": legacy_id, "type": legacy_type, "data": legacy_data,
+                    "data_ciphertext": legacy_ct, "seq": store.db.next_event_seq(),
+                })
             return _norm_event(row, crypto=enc)
 
+    insert_sql = """
+        INSERT INTO events (
+            id, org_id, investigation_id, incident_id, step_run_id, ts, type, data, data_ciphertext
+        )
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+        RETURNING id, org_id, investigation_id, incident_id, step_run_id, ts, type, data, data_ciphertext
+    """
     with store.connection() as conn:
         row = conn.execute(
-            """
-            INSERT INTO events (
-                id, org_id, investigation_id, incident_id, step_run_id, ts, type, data, data_ciphertext
-            )
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
-            RETURNING id, org_id, investigation_id, incident_id, step_run_id, ts, type, data, data_ciphertext
-            """,
+            insert_sql,
             (ev_id, org_id, investigation_id, incident_id, step_run_id, ts_val, type_, Jsonb(stored_data), data_ct),
         ).fetchone()
         if audit_row is not None:
             store_audit.insert_in_transaction(conn, [audit_row])
         if history_row is not None:
             store_action_history.insert_in_transaction(conn, history_row)
+        if legacy_id is not None:
+            conn.execute(insert_sql, (
+                legacy_id, org_id, investigation_id, incident_id, step_run_id, ts_val, legacy_type,
+                Jsonb(legacy_data), legacy_ct,
+            ))
     return _norm_event(row, crypto=enc)
 
 

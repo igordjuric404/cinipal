@@ -259,6 +259,7 @@ def claim_proposal(
 
 
 def end_pending_for_channel(store, org_id: str, slack_channel_id: str) -> list[dict]:
+    decided_at = now_utc()
     if store.is_memory:
         with store.db.lock:
             ended: list[dict] = []
@@ -269,6 +270,7 @@ def end_pending_for_channel(store, org_id: str, slack_channel_id: str) -> list[d
                     and row["state"] == "pending"
                 ):
                     row["state"] = "ended"
+                    row["decided_at"] = decided_at
                     ended.append(_norm_proposal(row))
             return ended
 
@@ -276,10 +278,10 @@ def end_pending_for_channel(store, org_id: str, slack_channel_id: str) -> list[d
         rows = conn.execute(
             """
             UPDATE approval_requests
-            SET state = 'ended'
+            SET state = 'ended', decided_at = %s
             WHERE org_id = %s AND channel_id = %s AND state = 'pending'
             RETURNING *
             """,
-            (org_id, slack_channel_id),
+            (decided_at, org_id, slack_channel_id),
         ).fetchall()
     return [_norm_proposal(r) for r in rows]

@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 
 from app import agent, messages, policy
 from app import flow as flow_mod
-from app.store import PostgresStore, investigations, migrate, proposals
+from app.store import PostgresStore, action_history, investigations, migrate, proposals
 from app.store import audit as store_audit
 from common.crypto import EnvelopeCrypto, LocalFileKekProvider
 from connectors import OrdersSyncPlugin, validate_json_schema, validate_schema_document
@@ -195,6 +195,9 @@ def test_run_checks_current_connection_before_decrypting_or_sending(read_only, m
     with patch.object(secrets, "get_for_use", side_effect=get_secret) as decrypt_spy:
         flow._send_fix(channel, {}, proposal_id, "U_MEMBER")
     events = flow.events.get(channel)
+    [history] = action_history.list_action_history(state, ORG, proposal_id=proposal_id)
+    assert history["identity"] == "shared"
+    assert history["outcome"] == ("blocked" if read_only else "executed")
     if read_only:
         decrypt_spy.assert_not_called()
         assert transport.requests == []

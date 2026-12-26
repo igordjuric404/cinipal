@@ -8,9 +8,27 @@ import uuid
 
 from psycopg.types.json import Jsonb
 
+from ..audit_redact import redact_text
 from .db import now_utc, str_uuid, to_iso
 
-_COLS = "id, org_id, proposal_id, investigation_id, content, reason, result, created_at"
+_DEFAULTS = {
+    "requested_by_person": None,
+    "requested_by_agent": {},
+    "proposing_agent": None,
+    "approver": None,
+    "decision": None,
+    "permission_applied": "needs_approval",
+    "identity": "shared",
+    "outcome": None,
+    "reasoning": "",
+    "evidence_refs": [],
+    "source": {},
+    "decided_at": None,
+    "executed_at": None,
+}
+_WRITE_COLS = ("id", "org_id", "proposal_id", "investigation_id", "content", "reason", "result", "created_at", *_DEFAULTS)
+_COLS = "action_id, " + ", ".join(_WRITE_COLS)
+_JSON_COLS = {"content", "result", "requested_by_agent", "evidence_refs", "source"}
 
 
 def _without_nul(value):
@@ -34,6 +52,10 @@ def _norm(row: dict) -> dict:
         "reason": row["reason"],
         "result": copy.deepcopy(row["result"]),
         "created_at": to_iso(row["created_at"]),
+        "action_id": row.get("action_id", row["proposal_id"]),
+        **{key: copy.deepcopy(row.get(key, default)) for key, default in _DEFAULTS.items()},
+        "decided_at": to_iso(row.get("decided_at")),
+        "executed_at": to_iso(row.get("executed_at")),
     }
 
 
@@ -60,18 +82,93 @@ def new_row(
     }
 
 
+def proposing_agent(request: dict) -> str:
+    return (request.get("requested_by") or {}).get("agent_name") or "Cinipal"
+
+
+def lifecycle_row(
+    request: dict, audit_row: dict, *, identity: str | None = None, approver: str | None = None,
+    decision: str | None = None,
+    outcome: str, reasoning: str = "", result: dict | None = None, executed: bool = False,
+) -> dict:
+    requester = audit_row["requester_id"]
+    agent = request.get("requested_by") or {}
+    name = proposing_agent(request)
+    row = new_row(
+        audit_row["org_id"], proposal_id=request["id"], investigation_id=audit_row["investigation_id"],
+        content=request["args"], reason=request["reason"], result=result,
+    )
+    row.update(
+        created_at=request.get("created_at") or audit_row["time"],
+        requested_by_person=requester if requester != "agent" else None,
+        requested_by_agent={"turn_id": agent.get("turn_id"), "session_id": agent.get("session_id"),
+                            "agent_name": name},
+        proposing_agent=name,
+        approver=approver or audit_row["approver_id"],
+        decision=decision,
+        permission_applied=audit_row["permission"],
+        identity=identity if identity in ("shared", "user") else "shared",
+        outcome=outcome,
+        reasoning=redact_text(reasoning),
+        evidence_refs=[str(ref["id"]) for ref in request["evidence"] if ref.get("id")],
+        source={"incident_id": audit_row["investigation_id"], "channel_id": audit_row["incident_id"],
+                "alert_id": audit_row["alert_id"]},
+        decided_at=(request.get("decided_at") or audit_row["time"]) if decision is not None else None,
+        executed_at=audit_row["time"] if executed else None,
+    )
+    return _without_nul(row)
+
+
 def insert_in_transaction(conn, row: dict) -> None:
+    values = []
+    for key in _WRITE_COLS:
+        value = row[key] if key in row else _DEFAULTS[key]
+        values.append(Jsonb(value) if key in _JSON_COLS else value)
+    placeholders = ", ".join(["%s"] * len(values))
+    stale = """(EXCLUDED.outcome = 'requested' AND history.outcome <> 'requested')
+        OR (EXCLUDED.outcome = 'pending' AND history.outcome NOT IN ('requested', 'pending'))"""
     conn.execute(
-        f"INSERT INTO action_history ({_COLS}) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
-        (
-            row["id"], row["org_id"], row["proposal_id"], row["investigation_id"],
-            Jsonb(row["content"]), row["reason"], Jsonb(row["result"]), row["created_at"],
-        ),
+        f"""
+        INSERT INTO action_history AS history ({', '.join(_WRITE_COLS)}) VALUES ({placeholders})
+        ON CONFLICT (org_id, action_id) WHERE outcome IS NOT NULL DO UPDATE SET
+            approver = COALESCE(history.approver, EXCLUDED.approver),
+            decision = COALESCE(EXCLUDED.decision, history.decision),
+            decided_at = COALESCE(history.decided_at, EXCLUDED.decided_at),
+            executed_at = COALESCE(history.executed_at, EXCLUDED.executed_at),
+            permission_applied = CASE WHEN {stale} THEN history.permission_applied ELSE EXCLUDED.permission_applied END,
+            identity = CASE WHEN {stale} THEN history.identity ELSE EXCLUDED.identity END,
+            outcome = CASE WHEN {stale} THEN history.outcome ELSE EXCLUDED.outcome END,
+            reasoning = COALESCE(NULLIF(history.reasoning, ''), EXCLUDED.reasoning),
+            result = CASE WHEN EXCLUDED.result = '{{}}'::jsonb THEN history.result ELSE EXCLUDED.result END
+        """,
+        values,
     )
 
 
 def insert_in_memory(db, row: dict) -> None:
     """Call with db.lock held."""
+    if row.get("outcome") is not None:
+        for history in db.action_history:
+            if (history["org_id"], history["proposal_id"]) != (row["org_id"], row["proposal_id"]):
+                continue
+            if history.get("outcome") is None:
+                continue
+            if not history["reasoning"]:
+                history["reasoning"] = row["reasoning"]
+            if ((row["outcome"] == "requested" and history["outcome"] != "requested")
+                    or (row["outcome"] == "pending" and history["outcome"] not in ("requested", "pending"))):
+                return
+            if history["approver"] is None:
+                history["approver"] = row["approver"]
+            for key in ("decision", "result"):
+                if row.get(key):
+                    history[key] = copy.deepcopy(row[key])
+            for key in ("decided_at", "executed_at"):
+                if history.get(key) is None:
+                    history[key] = row.get(key)
+            for key in ("permission_applied", "identity", "outcome"):
+                history[key] = row[key]
+            return
     db.action_history.append(copy.deepcopy(row))
 
 
@@ -107,6 +204,10 @@ _ACTIVITY_STATUS: dict[str, str] = {
     "action_proposed": "requested",
     "action_approved": "approved",
     "action_rejected": "rejected",
+    "action_expired": "expired",
+    "action_dismissed": "dismissed",
+    "action_blocked": "blocked",
+    "policy_blocked": "blocked",
     "action_executed": "executed",
     "action_failed": "failed",
     "action_unknown": "unknown",

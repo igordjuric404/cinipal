@@ -61,7 +61,6 @@ from .runbook import Runbooks
 from .skill_activation import skill_names_in_stream_line
 from .skills import SkillStore
 from .store import DEFAULT_ORG_ID, InvalidSessionTransitionError, StaleWorkerError
-from .store import action_history as store_action_history
 from .store import alerts as store_alerts
 from .store import channel_settings as store_channel_settings
 from .store import events as store_events
@@ -1548,6 +1547,8 @@ class Flow:
                 ended = self.ended_channels.get(cid)  # the judge incident ended: no active buttons
             target_warning = rc_info.get("fix_target_mismatch")
             plan = M.fix_plan(fix)
+            reasoning = str((body.get("root_cause") or {}).get("summary") or "")
+            row = None
             req_check: CheckResult | None = None
             frozen_perm = None
             if plan["runnable"]:
@@ -1565,8 +1566,17 @@ class Flow:
                     self.events.add(
                         cid,
                         "policy_blocked",
-                        req_check.to_event_data(),
+                        {**self._action_audit_context(cid, inv_id), **req_check.to_event_data()},
                         investigation_id=inv_id,
+                        action_request={
+                            "id": proposal_id,
+                            "args": {"action": plan["action"], "target": plan["service"], "params": plan["params"]},
+                            "reason": str(fix.get("reason") or ""),
+                            "evidence": self._proposal_evidence(cid, inv_id, rc_info.get("rc_ts")),
+                            "requested_by": {"turn_id": rc_info.get("turn_id"), "session_id": rc_info.get("session_id")},
+                        },
+                        action_outcome="blocked",
+                        action_reasoning=reasoning,
                     )
                     if req_check.reason.startswith("connection_"):
                         self.events.add(cid, "write_refused", req_check.to_event_data(), investigation_id=inv_id)
@@ -1623,17 +1633,30 @@ class Flow:
                     if not ended:
                         self.tasks.park_fix(cid, inv_id, proposal_id)
                 fix = self._proposal_entry(row)["fix"]
-            ts = self.post_for_investigation(
-                cid,
-                inv_id,
-                M.fix_proposal_message(
-                    fix,
-                    proposal_id,
-                    f"*{ended}*" if ended else None,
-                    target_warning=target_warning,
-                ),
-                proactive=True,
-            )
+            ts = None
+            try:
+                ts = self.post_for_investigation(
+                    cid,
+                    inv_id,
+                    M.fix_proposal_message(
+                        fix,
+                        proposal_id,
+                        f"*{ended}*" if ended else None,
+                        target_warning=target_warning,
+                    ),
+                    proactive=True,
+                )
+            finally:
+                self.events.add(cid, "fix_proposed", {
+                    **self._action_audit_context(cid, inv_id),
+                    **({"permission": frozen_perm.value, "identity": req_check.identity} if frozen_perm else {}),
+                    "proposal_id": proposal_id, "action": fix.get("action"),
+                    "target": plan["service"] or fix.get("target"), "params": plan["params"],
+                    "allowed": plan["runnable"], "message_ts": ts,
+                }, investigation_id=inv_id, action_request=row, action_outcome="requested",
+                    action_reasoning=reasoning)
+                if row is not None and ended:
+                    self._record_ended_action(row, ended == M.RESET_TEXT)
             late = None
             if plan["runnable"] and ts:
                 with self.lock:
@@ -1652,12 +1675,6 @@ class Flow:
                     )
             if ended or (plan["runnable"] and late):
                 self.events.add(cid, "proposal_after_end", {"proposal_id": proposal_id}, investigation_id=inv_id)
-            self.events.add(cid, "fix_proposed", {
-                **self._action_audit_context(cid, inv_id),
-                "proposal_id": proposal_id, "action": fix.get("action"),
-                "target": plan["service"] or fix.get("target"), "params": plan["params"],
-                "allowed": plan["runnable"], "message_ts": ts,
-            }, investigation_id=inv_id)
             if body.get("verification", {}).get("verified") is False:
                 done_line = "Investigation done: no verified root cause."
             elif self.is_proactive_posting(cid):
@@ -1790,11 +1807,22 @@ class Flow:
             self.ended_channels[cid] = text
             stale = store_proposals.end_pending_for_channel(self.store, self.org_id, cid)
         for row in stale:
+            self._record_ended_action(row, reset)
             self.tasks.closed(row["id"], "ended")
             p = self._proposal_entry(row)
             if p["ts"]:
                 self.update_quiet(cid, p["ts"], M.fix_proposal_message(p["fix"], row["id"], f"*{text}*"))
         self.events.add(cid, "proposals_ended", {"reset": reset, "pending_proposals": len(stale)})
+
+    def _record_ended_action(self, row: dict, dismissed: bool = False) -> None:
+        cid, inv_id = row["channel_id"], row["investigation_id"]
+        permission = row["permission_at_request"] or ToolPermission.NEEDS_APPROVAL.value
+        self.events.add(
+            cid, "fix_dismissed" if dismissed else "fix_expired",
+            {**self._action_audit_context(cid, inv_id), "permission": permission,
+             "identity": "shared" if permission == ToolPermission.ALWAYS_ALLOW.value else "user"},
+            investigation_id=inv_id, action_request=row, action_outcome="not_applied",
+        )
 
     def _resolve_tool_for_plan(self, plan: dict):
         """Resolve a fix plan to its registered ToolRecord (or action name fallback)."""
@@ -1999,20 +2027,22 @@ class Flow:
             cid, inv_id, approver_id=user_id,
             credential_used=", ".join(placeholders) or "orders_sync_internal",  # names, never values
         )
+        actor = self._run_actor(user_id)
         run_check = self._check_policy(
             "run",
             plan,
             cid=cid,
             inv_id=inv_id,
             task_id=inv_id,
-            actor=self._run_actor(user_id),
+            actor=actor,
             stored_permission=stored_row["permission_at_request"],
             approved=stored_row["state"] == "approved",
             approval_record=stored_row,
             log_event=False,
             connection=connection,
         )
-        exec_ctx.update(identity=run_check.identity, permission=run_check.permission.value)
+        exec_ctx.update(identity=run_check.identity, permission=run_check.permission.value,
+                        approver=actor.user_id or user_id)
         reason = run_check.reason if run_check.denied else None
         if reason is None and not plan["runnable"]:
             reason = "invalid_approval_request"
@@ -2046,6 +2076,8 @@ class Flow:
                     "user_id": user_id,
                 },
                 investigation_id=inv_id,
+                action_request=stored_row if stored_row["state"] == "approved" else None,
+                action_outcome="blocked",
             )
             if stored_row["state"] == "approved":
                 store_proposals.update_proposal_state(self.store, self.org_id, proposal_id, "blocked")
@@ -2071,15 +2103,6 @@ class Flow:
             investigation_id=inv_id,
         )
 
-        def history_row(result: dict) -> dict:
-            return store_action_history.new_row(
-                self.org_id,
-                proposal_id=proposal_id,
-                investigation_id=inv_id,
-                content={"action": plan["action"], "target": plan["service"], "params": plan["params"]},
-                reason=str(fix.get("reason") or ""),
-                result=result,
-            )
         response = None
         transport_exc: Exception | None = None
 
@@ -2128,7 +2151,6 @@ class Flow:
             )
             if not dispatch_res.get("dispatched_now"):
                 if dispatch_res.get("outcome") == "unknown":
-                    hist = history_row({"http_status": None, "outcome": "unknown", "error": "prior dispatch without outcome"})
                     self.events.add(
                         cid,
                         "fix_unknown",
@@ -2138,7 +2160,9 @@ class Flow:
                             "proposal_id": proposal_id, "outcome": "unknown", "reconcile_required": True,
                         },
                         investigation_id=inv_id,
-                        history_row=hist,
+                        action_request=stored_row,
+                        action_outcome="unknown",
+                        action_result={"http_status": None, "outcome": "unknown", "error": "prior dispatch without outcome"},
                     )
                     store_proposals.update_proposal_state(self.store, self.org_id, proposal_id, "unknown")
                     self.update_quiet(
@@ -2153,8 +2177,18 @@ class Flow:
                     )
                     return {"proceed_verify": False, "outcome": "unknown", "error": "reconcile_required"}
                 if dispatch_res.get("outcome") == "already_failed":
-                    self.fail(cid, "The fix call failed.", dispatch_res["dispatch"].get("outcome_detail") or
-                              f"HTTP status {dispatch_res['dispatch'].get('http_status')}")
+                    previous = dispatch_res["dispatch"]
+                    status = previous.get("http_status")
+                    detail = previous.get("outcome_detail") or f"HTTP status {status}"
+                    if not self._fix_logged(cid, proposal_id, "fix_executed" if status is not None else "fix_failed"):
+                        self.events.add(
+                            cid, "fix_executed" if status is not None else "fix_failed",
+                            {**exec_ctx, "action": plan["action"], "target": plan["service"],
+                             "param_names": param_names, "http_status": status},
+                            investigation_id=inv_id, action_request=stored_row, action_outcome="failed",
+                            action_result={"http_status": status, "error": detail},
+                        )
+                    self.fail(cid, "The fix call failed.", detail)
                     return {"proceed_verify": False, "outcome": "failed", "error": "the fix call failed"}
         else:
             _send_outbound()
@@ -2162,17 +2196,17 @@ class Flow:
         if transport_exc is not None:
             e = transport_exc
             outcome = classify_transport_error(e)
-            hist = history_row({"http_status": None, "outcome": outcome, "error": str(e)})
             event_payload = {
                 **exec_ctx,
                 "action": plan["action"], "target": plan["service"], "param_names": param_names,
                 "proposal_id": proposal_id, "outcome": outcome, "error_kind": type(e).__name__,
             }
             try:
-                if outcome == "unknown":
-                    self.events.add(cid, "fix_unknown", event_payload, investigation_id=inv_id, history_row=hist)
-                else:
-                    self.events.add(cid, "fix_failed", event_payload, investigation_id=inv_id, history_row=hist)
+                self.events.add(
+                    cid, "fix_unknown" if outcome == "unknown" else "fix_failed", event_payload,
+                    investigation_id=inv_id, action_request=stored_row, action_outcome=outcome,
+                    action_result={"http_status": None, "outcome": outcome, "error": str(e)},
+                )
             except Exception as err:
                 print(f"action audit/history row not written: {M.redact(err)}", flush=True)
             store_proposals.update_proposal_state(self.store, self.org_id, proposal_id, outcome)
@@ -2200,7 +2234,9 @@ class Flow:
                 **exec_ctx,
                 "action": plan["action"], "target": plan["service"], "param_names": param_names,
                 "http_status": status, "proposal_id": proposal_id,
-            }, investigation_id=inv_id, history_row=history_row({"http_status": status, "body": body}))
+            }, investigation_id=inv_id, action_request=stored_row,
+                action_outcome="executed" if 200 <= status < 300 else "failed",
+                action_result={"http_status": status, "body": body})
         if p["ts"]:
             self.update_quiet(cid, p["ts"], M.fix_proposal_message(
                 fix, proposal_id, f"*Approved by {M.approver_label(user_id)}*. Fix ran.",
@@ -2221,8 +2257,8 @@ class Flow:
                           "executed_at": executed_at, "approved_by": user_id},
         }
 
-    def _fix_logged(self, cid: str, proposal_id: str) -> bool:
-        return any(ev.get("type") == "fix_executed" and (ev.get("data") or {}).get("proposal_id") == proposal_id
+    def _fix_logged(self, cid: str, proposal_id: str, event_type: str = "fix_executed") -> bool:
+        return any(ev.get("type") == event_type and (ev.get("data") or {}).get("proposal_id") == proposal_id
                    for ev in self.events.get(cid))
 
     def _persist_scratchpad(
