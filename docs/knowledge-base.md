@@ -55,6 +55,12 @@ description: When the checkout service alerts on failures or latency.
 - The whole file is UTF-8 text, up to 10 MiB (10,485,760 bytes). The same limit applies to each supporting file.
 - Supporting files need the skill first, one request per file. They are stored, not loaded.
 
+Progressive loading: investigation and chat turns receive a discovery block titled "Available skills" with only
+`name` and `description`. The block is capped at 200 published skills, ordered by last use and then name (a plan
+choice). When the model chooses a matching description, `cinipal-knowledge skill <name>` returns only the Markdown
+body of `SKILL.md`, capped at 20,000 characters with a truncation marker. It can never address `scripts/`, references
+or assets. The connector records each activation as `skill_invoked` with the skill, investigation, alert, turn and time.
+
 ## Rules
 
 - The connector and the agent prompts must not name the 7 test incident kinds

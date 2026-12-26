@@ -40,6 +40,8 @@ from .issues import Issues
 from .outbound import OutboundClient
 from .policy import policy_store_for_store, seed_default_policies
 from .runbook import Runbooks
+from .skill_activation import skill_names_in_stream_line
+from .skills import SkillStore
 from .store import DEFAULT_ORG_ID, InvalidSessionTransitionError, StaleWorkerError
 from .store import action_history as store_action_history
 from .store import channel_settings as store_channel_settings
@@ -171,6 +173,7 @@ class Flow:
         self.cap_notifier = caps.CapNotifier(self.store, post_fn=self.post)
         self.restore()
         self.runbooks = Runbooks(self)  # feature B: the runbook draft after "Recovered"
+        self.skills = SkillStore(self.store, org_id)
         self.feedback = FeedbackHandler(self)  # M10-13: thumbs feedback on reports and answers
         self.issues = Issues(self)
 
@@ -631,6 +634,75 @@ class Flow:
     def start(self, target, *args) -> None:
         threading.Thread(target=target, args=args, daemon=True).start()
 
+    # ---------- progressive skill discovery (M10-07) ----------
+
+    def skill_discovery_block(self) -> dict:
+        """A fresh per-turn snapshot of the published skill discovery list.
+
+        The list is capped at 200 skills (a plan choice): the most recently used skills first,
+        then by name. A failure of the knowledge store must not stop an incident turn.
+        """
+        try:
+            return self.skills.discovery_block()
+        except Exception as e:
+            print(f"skill discovery failed: {M.redact(e)}", flush=True)
+            return {"title": "Available skills", "skills": []}
+
+    def alert_name_for_investigation(self, cid: str, investigation_id: str | None) -> str | None:
+        """The alert rule of the investigation, for follow-up turns and skill telemetry."""
+        try:
+            rows = store_events.list_events(
+                self.store,
+                self.org_id,
+                incident_id=cid,
+                investigation_id=investigation_id,
+                event_type="investigate_input",
+            )
+            if not rows and investigation_id is not None:
+                rows = store_events.list_events(
+                    self.store,
+                    self.org_id,
+                    incident_id=cid,
+                    event_type="investigate_input",
+                )
+            for row in reversed(rows):
+                rule = (row.get("data") or {}).get("alert_rule")
+                if rule:
+                    return rule
+        except Exception as e:
+            print(f"skill alert-name lookup failed: {M.redact(e)}", flush=True)
+        return None
+
+    def record_skill_invocations(
+        self,
+        cid: str,
+        turn: str,
+        stream_obj: dict,
+        input_obj: dict,
+        investigation_id: str | None,
+    ) -> None:
+        """Write one `skill_invoked` event for each published skill activation in a stream line."""
+        for skill_name in skill_names_in_stream_line(stream_obj):
+            try:
+                if not self.skills.is_published(skill_name):
+                    continue
+                at = now_iso()
+                self.events.add(
+                    cid,
+                    "skill_invoked",
+                    {
+                        "skill_name": skill_name,
+                        "investigation_id": investigation_id,
+                        "alert_name": input_obj.get("alert_name"),
+                        "turn": turn,
+                        "at": at,
+                    },
+                    investigation_id=investigation_id,
+                )
+                self.skills.mark_used(skill_name)
+            except Exception as e:
+                print(f"skill invocation event failed for {skill_name}: {M.redact(e)}", flush=True)
+
     # ---------- durable per-investigation workflow queue (M01-02 / DBOS) ----------
 
     def next_container(
@@ -747,6 +819,10 @@ class Flow:
                     meter = None
 
                 def _on_line(obj: dict, n: str = attempt_name, m: metering.TurnMeter | None = meter) -> None:
+                    try:
+                        self.record_skill_invocations(cid, turn, obj, input_obj, resolved_inv_id)
+                    except Exception as e:
+                        print(f"skill invocation scan failed: {M.redact(e)}", flush=True)
                     if m is not None:
                         try:
                             m.on_line(obj)
@@ -1168,12 +1244,16 @@ class Flow:
     ) -> dict:
         input_obj = {
             "incident_id": cid, "channel_name": name, "alert_text": alert_text, "started_at": now_iso(),
+            "available_skills": self.skill_discovery_block(),
         }
+        alert_name = kb.alert_rule_from_text(alert_text)
+        if alert_name:
+            input_obj["alert_name"] = alert_name
         linked_runbook = self.linked_runbook_input(alert_text)
         if linked_runbook:
             input_obj["linked_runbook"] = linked_runbook
         self.events.add(cid, "investigate_input", {
-            "alert_rule": kb.alert_rule_from_text(alert_text),
+            "alert_rule": alert_name,
             "linked_runbook_path": linked_runbook.get("path") if linked_runbook else None,
             "linked_runbook_text": linked_runbook.get("text") if linked_runbook else "",
         }, investigation_id=inv_id)
@@ -2174,8 +2254,13 @@ class Flow:
                 session_id = self.sessions.get(cid)
                 if not session_id:
                     return None
-                return {"incident_id": cid, "session_id": session_id, "question": question,
-                        "asked_by": user, "asked_at": now_iso()}
+                input_obj = {"incident_id": cid, "session_id": session_id, "question": question,
+                             "asked_by": user, "asked_at": now_iso(),
+                             "available_skills": self.skill_discovery_block()}
+                alert_name = self.alert_name_for_investigation(cid, investigation_id)
+                if alert_name:
+                    input_obj["alert_name"] = alert_name
+                return input_obj
 
             res = self.run_agent(
                 cid,

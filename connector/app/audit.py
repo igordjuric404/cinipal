@@ -61,6 +61,7 @@ EVENT_MAP: dict[str, tuple[str, str, str]] = {
     "ask_failed": ("chat", "question_failed", "system"),
     "ask_outside": ("chat", "question_outside_incident", "user"),
     "ask_rejected": ("chat", "question_refused", "system"),
+    "skill_invoked": ("knowledge", "skill_invoked", "agent"),
     "runbook_turn_queued": ("knowledge", "runbook_turn_queued", "system"),
     "runbook_drafted": ("knowledge", "runbook_drafted", "agent"),
     "runbook_edit_opened": ("knowledge", "runbook_edit_opened", "user"),

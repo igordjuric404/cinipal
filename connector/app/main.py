@@ -7,7 +7,7 @@ import uuid
 
 import uvicorn
 from fastapi import Body, FastAPI, HTTPException, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from slack_bolt import App
 from slack_bolt.adapter.socket_mode import SocketModeHandler
 from slack_bolt.request import BoltRequest
@@ -24,7 +24,7 @@ from .judge import START_ACTION, JudgeButton
 from .messages import redact
 from .policy import policy_store_for_store, seed_default_policies
 from .sandbox import SandboxManager
-from .skills import SkillStore
+from .skills import SkillInvalid, SkillStore, validate_name
 from .skills_api import skills_router
 from .store import DEFAULT_ORG_ID, PostgresStore, database_url_from_env, migrate
 from .store import feedback as store_feedback
@@ -46,6 +46,14 @@ def domain_guard(token: str) -> dict:
     if f"//{domain}.slack.com" not in auth.get("url", ""):
         sys.exit(f"STOP: the token belongs to {auth.get('url')}, not to {domain}.slack.com.")
     return auth
+
+
+def require_knowledge_token(request: Request) -> None:
+    expected = kb.knowledge_search_token()
+    provided = request.headers.get("authorization", "")
+    token = provided.removeprefix("Bearer ").strip() if provided.startswith("Bearer ") else ""
+    if not expected or not token or not hmac.compare_digest(token.encode(), expected.encode()):
+        raise HTTPException(status_code=401, detail="unauthenticated")
 
 
 def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=None):
@@ -240,12 +248,21 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
 
     @api.get("/internal/knowledge/search")
     def internal_knowledge_search(request: Request, q: str, limit: int = 5):
-        expected = kb.knowledge_search_token()
-        provided = request.headers.get("authorization", "")
-        token = provided.removeprefix("Bearer ").strip() if provided.startswith("Bearer ") else ""
-        if not expected or not token or not hmac.compare_digest(token.encode(), expected.encode()):
-            raise HTTPException(status_code=401, detail="unauthenticated")
+        require_knowledge_token(request)
         return {"results": store_knowledge.search_documents(store, org_id, q, limit=limit)}
+
+    @api.get("/internal/knowledge/skills/{name}")
+    def internal_knowledge_skill(name: str, request: Request):
+        """Read-only SKILL.md activation endpoint for agent containers. Supporting files are unreachable."""
+        require_knowledge_token(request)
+        try:
+            validate_name(name)
+            body = SkillStore(store, org_id).read_body(name)
+        except SkillInvalid:
+            body = None
+        if body is None:
+            raise HTTPException(status_code=404, detail="skill not found")
+        return Response(content=body, media_type="text/markdown")
 
     @api.get("/events")
     def get_events(channel: str | None = None):

@@ -129,6 +129,7 @@ ACTIVITY_ALLOWLIST: dict[str, frozenset[str]] = {
     "question_outside_incident": frozenset({"type", "ts", "source"}),
     "question_refused": frozenset({"type", "ts", "source"}),
     # Knowledge / runbook events
+    "skill_invoked": frozenset({"type", "skill_name", "investigation_id", "alert_name", "turn", "at"}),
     "runbook_turn_queued": frozenset({"type", "runbook_id", "runbook_exists", "cited"}),
     "runbook_drafted": frozenset({
         "type", "draft_id", "runbook_id", "kind", "message_ts",

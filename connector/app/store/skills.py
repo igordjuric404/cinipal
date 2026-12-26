@@ -2,6 +2,7 @@
 
 import hashlib
 import uuid
+from datetime import datetime, timezone
 
 from . import knowledge
 from .db import now_utc, to_iso
@@ -23,6 +24,7 @@ def _norm(row: dict) -> dict:
         "status": row["status"],
         "created_at": to_iso(row["created_at"]),
         "updated_at": to_iso(row["updated_at"]),
+        "last_used_at": to_iso(row.get("last_used_at")),
     }
 
 
@@ -37,7 +39,8 @@ def create_skill(store, org_id: str, *, name: str, description: str, body: str, 
                 raise SkillNameTaken(name)
             now = now_utc()
             row = {"id": str(uuid.uuid4()), "org_id": org_id, "name": name, "description": description,
-                   "body": body, "status": PUBLISHED, "created_at": now, "updated_at": now}
+                   "body": body, "status": PUBLISHED, "created_at": now, "updated_at": now,
+                   "last_used_at": None}
             store.db.skills[(org_id, name)] = row
         knowledge.put_document_version(store, org_id, **document)
         return _norm(row)
@@ -49,7 +52,7 @@ def create_skill(store, org_id: str, *, name: str, description: str, body: str, 
             INSERT INTO skills (org_id, name, description, body, status)
             VALUES (%s, %s, %s, %s, %s)
             ON CONFLICT (org_id, name) DO NOTHING
-            RETURNING id, org_id, name, description, body, status, created_at, updated_at
+            RETURNING id, org_id, name, description, body, status, created_at, updated_at, last_used_at
             """,
             (org_id, name, description, body, PUBLISHED),
         ).fetchone()
@@ -68,7 +71,7 @@ def get_skill(store, org_id: str, name: str) -> dict | None:
     with store.connection() as conn:
         row = conn.execute(
             """
-            SELECT id, org_id, name, description, body, status, created_at, updated_at
+            SELECT id, org_id, name, description, body, status, created_at, updated_at, last_used_at
             FROM skills
             WHERE org_id = %s AND name = %s
             """,
@@ -77,18 +80,56 @@ def get_skill(store, org_id: str, name: str) -> dict | None:
     return _norm(row) if row else None
 
 
-def list_published(store, org_id: str) -> list[tuple[str, str]]:
-    """(name, description) of every published skill, by name."""
+def list_published(store, org_id: str, *, limit: int = 200) -> list[tuple[str, str]]:
+    """(name, description) of published skills: most recently used first, then by name, capped."""
     if store.is_memory:
+        epoch = datetime.min.replace(tzinfo=timezone.utc)
         with store.db.lock:
-            return sorted((row["name"], row["description"]) for (row_org, _), row in store.db.skills.items()
-                          if row_org == org_id and row["status"] == PUBLISHED)
+            rows = [row for (row_org, _), row in store.db.skills.items()
+                    if row_org == org_id and row["status"] == PUBLISHED]
+            rows.sort(key=lambda row: row["name"])
+            rows.sort(key=lambda row: row.get("last_used_at") or epoch, reverse=True)
+            return [(row["name"], row["description"]) for row in rows[:limit]]
     with store.connection() as conn:
         rows = conn.execute(
-            'SELECT name, description FROM skills WHERE org_id = %s AND status = %s ORDER BY name COLLATE "C"',
-            (org_id, PUBLISHED),
+            '''SELECT name, description FROM skills
+               WHERE org_id = %s AND status = %s
+               ORDER BY last_used_at DESC NULLS LAST, name COLLATE "C" ASC
+               LIMIT %s''',
+            (org_id, PUBLISHED, limit),
         ).fetchall()
     return [(row["name"], row["description"]) for row in rows]
+
+
+def is_published(store, org_id: str, name: str) -> bool:
+    if store.is_memory:
+        with store.db.lock:
+            row = store.db.skills.get((org_id, name))
+            return bool(row and row["status"] == PUBLISHED)
+    with store.connection() as conn:
+        row = conn.execute(
+            "SELECT 1 FROM skills WHERE org_id = %s AND name = %s AND status = %s",
+            (org_id, name, PUBLISHED),
+        ).fetchone()
+    return row is not None
+
+
+def mark_used(store, org_id: str, name: str) -> bool:
+    """Record one activation for discovery ordering. Returns False when the skill is unknown."""
+    now = now_utc()
+    if store.is_memory:
+        with store.db.lock:
+            row = store.db.skills.get((org_id, name))
+            if row is None:
+                return False
+            row["last_used_at"] = now
+            return True
+    with store.connection() as conn:
+        row = conn.execute(
+            "UPDATE skills SET last_used_at = %s WHERE org_id = %s AND name = %s RETURNING id",
+            (now, org_id, name),
+        ).fetchone()
+    return row is not None
 
 
 def put_file(store, org_id: str, skill_id: str, *, path: str, content: bytes,
