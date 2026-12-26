@@ -22,7 +22,7 @@ from app.store import (
     proposals,
     sessions,
 )
-from conftest import ROOT
+from conftest import ROOT, enable_fix_writes
 
 pytestmark = pytest.mark.usefixtures("approvers")
 
@@ -234,6 +234,7 @@ def test_eventlog_keeps_get_events_shape_and_writes_to_store():
 def test_pending_proposal_survives_flow_restart_and_approve_reaches_executor():
     shared = MemoryDatabase()
     store1 = MemoryStore(shared)
+    enable_fix_writes(store1)
     client = MagicMock()
     client.users_info.return_value = {"user": {"is_bot": False, "real_name": "Alice"}}
 

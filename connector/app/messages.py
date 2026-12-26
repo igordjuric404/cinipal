@@ -567,6 +567,18 @@ def issue_proposal_message(proposal: dict, decision: str | None = None) -> tuple
     return f"New issue proposed: {title}", blocks
 
 
+_WRITE_REFUSALS = {
+    "action_guardrail_blocked": "Routed to normal review: an organization guardrail blocks this action.",
+    "action_not_allowlisted": "Routed to normal review: this action is not on the organization allowlist.",
+    "org_write_disabled": "Write access is off for this organization. This is a recommendation only.",
+    "connection_write_disabled": "Write access is off for this connection. This is a recommendation only.",
+}
+
+
+def write_refusal_text(reason: str) -> str | None:
+    return _WRITE_REFUSALS.get(reason)
+
+
 def fix_proposal_message(
     fix: dict,
     proposal_id: str,
@@ -574,6 +586,7 @@ def fix_proposal_message(
     *,
     target_warning: str | None = None,
     signin_url: str | None = None,
+    write_refusal: str | None = None,
 ) -> tuple[str, list]:
     """The fix proposal. `decision` is None (show buttons), or a line like
     'Approved by <@U123>' that replaces the buttons. A proposal that is not runnable
@@ -600,8 +613,13 @@ def fix_proposal_message(
         lines.append(f"*Expected outcome*: {_esc(fix['expected_outcome'])}")
     if target_warning:
         lines.append(f":warning: *Target mismatch*: {_esc(target_warning)}")
+    if write_refusal and (refusal := write_refusal_text(write_refusal)):
+        lines.append(refusal)
+        return f"Proposed fix: {action} (recommendation only)", [
+            _section("cinipal_fix_proposal", "\n".join(lines)),
+        ]
     if not plan["runnable"]:
-        lines.append(f"_{_esc(plan['why_not'])} This is a suggestion only and needs a person: "
+        lines.append(f"_Routed to normal review: {_esc(plan['why_not'])} This is a suggestion only and needs a person: "
                      f"I will not run anything. A person must decide what to do._")
         return f"Proposed fix: {action} (needs a person)", [_section("cinipal_fix_proposal", "\n".join(lines))]
     lines.append("*Runs as*: the person who clicks Approve. Nothing runs before that.")

@@ -20,7 +20,7 @@ from app.policy import (
     validate_permission,
 )
 from app.store import DEFAULT_ORG_ID, MemoryStore, investigations, proposals
-from conftest import ROOT
+from conftest import ROOT, enable_fix_writes
 from tools.registry import (
     DEMO_FIX_TOOLS,
     InMemoryToolRegistry,
@@ -319,6 +319,7 @@ def test_policy_change_affects_next_request_while_pending_proposal_keeps_frozen_
         policy_store=pol_store,
     )
 
+    enable_fix_writes(mem_store, ORG_A)
     inv = investigations.create_investigation(mem_store, ORG_A, slack_channel_id="C1")
     inv_id = inv["id"]
     body = {

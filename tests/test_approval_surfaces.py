@@ -9,6 +9,7 @@ from app.actor import ActorResult
 from app.eventlog import EventLog
 from app.flow import Flow
 from app.store import DEFAULT_ORG_ID, MemoryDatabase, MemoryStore, investigations, proposals
+from conftest import enable_fix_writes
 from app.store import audit as audit_store
 from connectors.demo import DEMO_CONNECTION_IDS
 from connectors.store import InMemoryConnectionStore
@@ -20,6 +21,7 @@ WEB_USER = "b52eb046-ad7a-47f6-aef9-b672fb4f5225"
 @pytest.fixture
 def world(tmp_path, monkeypatch, approvers):
     store = MemoryStore(MemoryDatabase())
+    enable_fix_writes(store)
     client = MagicMock()
     client.users_info.side_effect = lambda *, user: {"user": {"id": user, "is_bot": user == "B1"}}
     flow = Flow(client, "U_BOT", "B_BOT", EventLog(str(tmp_path / "events"), store=store, org_id=ORG),

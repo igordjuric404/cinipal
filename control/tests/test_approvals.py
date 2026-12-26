@@ -10,7 +10,7 @@ from app.actor import ActorResult
 from app.approvals_api import router as connector_router
 from app.eventlog import EventLog
 from app.flow import Flow
-from app.store import DEFAULT_ORG_ID, MemoryDatabase, MemoryStore, investigations, proposals
+from app.store import DEFAULT_ORG_ID, MemoryDatabase, MemoryStore, investigations, proposals, write_access
 from app.store.db import now_utc
 from control.api import approvals
 from control.app import create_app
@@ -25,6 +25,8 @@ KEY = "test-service-key"
 @pytest.fixture
 def endpoints(tmp_path, monkeypatch):
     database = MemoryStore(MemoryDatabase())
+    write_access.set_write_access(database, ORG, True, actor_id="test-admin")
+    write_access.set_action_allowed(database, ORG, "restart_worker_pool", True, actor_id="test-admin")
     authentication = MemoryAuthStore()
     user = authentication.create_local_user(ORG, "member@example.test", "unused")
     settings = Settings(public_url="http://localhost:3100", dev_insecure_cookies=True, connector_service_key=KEY)

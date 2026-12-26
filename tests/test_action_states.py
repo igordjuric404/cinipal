@@ -6,6 +6,7 @@ from app.actions import APPROVAL_TTL, TRANSITIONS, ActionState, expire_pending, 
 from app.eventlog import EventLog
 from app.flow import Flow
 from app.store import DEFAULT_ORG_ID, MemoryStore, action_history, audit, investigations, proposals
+from conftest import enable_fix_writes
 
 ORG = DEFAULT_ORG_ID
 CHANNEL = "C1"
@@ -17,6 +18,7 @@ FIX = {"action": "rebuild_price_cache", "target": "orders-sync", "params": {}}
 def incident(monkeypatch):
     monkeypatch.setenv("CINIPAL_ADMIN_SLACK_IDS", "U1")
     store = MemoryStore()
+    enable_fix_writes(store)
     inv = investigations.create_investigation(store, ORG, slack_channel_id=CHANNEL)
     slack = MagicMock()
     slack.chat_postMessage.return_value = {"ts": "1.1"}

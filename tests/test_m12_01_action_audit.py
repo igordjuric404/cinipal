@@ -13,6 +13,7 @@ import pytest
 from app import audit, outbound
 from app import flow as flow_mod
 from app.eventlog import EventLog
+from conftest import enable_alert_writes, enable_fix_writes
 from app.store import (
     DEFAULT_ORG_ID,
     MemoryStore,
@@ -51,6 +52,7 @@ def world(request):
 
 
 def _make_flow(store, org_id, transport):
+    enable_fix_writes(store, org_id)
     slack = MagicMock()
     slack.chat_postMessage.return_value = {"ts": "1.2"}
     slack.users_info.return_value = {"user": {"is_bot": False, "real_name": "Alice"}}
@@ -62,6 +64,8 @@ def _make_flow(store, org_id, transport):
 
 
 def _seed_pending_proposal(store, org_id, *, trigger_class="auto", trigger_source="alert", starter_id=None, origin="slack", alert_record_id="alert-42"):
+    if alert_record_id:
+        enable_alert_writes(store, org_id, alert_record_id)
     channel = f"C{uuid.uuid4().hex[:8]}"
     proposal_id = f"prop-{uuid.uuid4().hex[:12]}"
     inv = investigations.create_investigation(

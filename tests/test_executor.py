@@ -10,6 +10,7 @@ from app import flow as flow_mod
 from app.eventlog import EventLog
 from app.outbound import OutboundClient
 from app.store import DEFAULT_ORG_ID, MemoryStore, action_history, investigations, proposals
+from conftest import enable_fix_writes
 from app.store import audit as store_audit
 from stub_http import recording_server
 
@@ -103,6 +104,7 @@ def run_flow(monkeypatch, url, make=None):
     """One Approve click through Flow. Returns every text that Flow stored, posted or gave to the agent."""
     monkeypatch.setattr(flow_mod, "ORDERS_SYNC_URL", url)
     store, cid, proposal_id = MemoryStore(), f"C{uuid.uuid4().hex[:8]}", f"prop-{uuid.uuid4().hex[:12]}"
+    enable_fix_writes(store, DEFAULT_ORG_ID, TOOL)
     inv = investigations.create_investigation(store, DEFAULT_ORG_ID, slack_channel_id=cid)
     proposals.create_proposal(
         store, DEFAULT_ORG_ID, proposal_id=proposal_id, investigation_id=inv["id"], slack_channel_id=cid,

@@ -43,6 +43,7 @@ from tools.registry import (
 )
 
 from .actor import ALLOWED_SLACK_ROLES, ActorResult
+from .store import write_access
 from .store.proposals import args_hash
 
 VALID_PERMISSIONS = frozenset(p.value for p in ToolPermission)
@@ -630,6 +631,20 @@ def _check_actor_state(
     return str(actor), "invalid_actor"
 
 
+def write_refusal(store, org_id: str, action: str, *, alert_connection_id: str | None = None,
+                  require_alert_connection: bool = False) -> str | None:
+    settings = write_access.get_settings(store, org_id, action, alert_connection_id or None)
+    if settings.blocked:
+        return "action_guardrail_blocked"
+    if not settings.write_access:
+        return "org_write_disabled"
+    if not settings.alert_write_enabled and (require_alert_connection or alert_connection_id is not None):
+        return "connection_write_disabled"
+    if not settings.allowed:
+        return "action_not_allowlisted"
+    return None
+
+
 def check(
     stage: PolicyStage | str,
     tool: Any,
@@ -651,6 +666,8 @@ def check(
     event_sink: Callable[[dict[str, Any]], None] | None = None,
     override_task_id: str | None = None,
     override_lookup: Callable[[ToolRecord, str], TaskOverride | None] | None = None,
+    write_settings_store: Any = None,
+    alert_connection_id: str | None = None,
 ) -> CheckResult:
     """Single write-decision authority enforced at `request`, `approve`, and `run` (M03-03).
 
@@ -703,6 +720,18 @@ def check(
     perm, source = _gate_permission(record, tool_default, selected, override_task_id, override_lookup)
     explicit_allow = source != "org_default"
     actor_id, actor_deny = _check_actor_state(actor, parsed_stage, cleaned_org)
+
+    if write_settings_store is not None and tool_kind is ToolKind.WRITE:
+        refusal = write_refusal(
+            write_settings_store, cleaned_org, display_tool, alert_connection_id=alert_connection_id,
+        )
+        if refusal is not None:
+            source = "write_settings"
+            return _emit(CheckResult(
+                decision=PolicyDecision.DENY, reason=refusal, stage=parsed_stage,
+                tool_id=display_tool, org_id=cleaned_org, task_id=cleaned_task,
+                permission=perm, tool_kind=tool_kind, actor_id=actor_id,
+            ))
 
     if parsed_stage is PolicyStage.REQUEST and previous_execution is not None:
         previous_outcome = previous_execution.get("outcome")
