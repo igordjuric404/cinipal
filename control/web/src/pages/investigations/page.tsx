@@ -4,6 +4,7 @@ import { Link, Outlet, useSearchParams } from "react-router";
 import {
   type Alert,
   type Investigation,
+  type InvestigationDecision,
   type InvestigationSource,
   type InvestigationStatus,
   listAlerts,
@@ -95,6 +96,14 @@ function withinRange(iso: string, preset: RangePreset, customStart: string, cust
   return true;
 }
 
+const DECISION_LABEL: Record<InvestigationDecision, string> = {
+  closed: "Closed",
+  escalated: "Escalated",
+  would_close: "Would close",
+  would_escalate: "Would escalate",
+  none: "No decision",
+};
+
 function InvestigationsTab({ scope }: { scope: Scope }) {
   const formatExactTime = useFormatTime();
   const [rangePreset, setRangePreset] = useState<RangePreset>("30d");
@@ -103,6 +112,7 @@ function InvestigationsTab({ scope }: { scope: Scope }) {
   const [selectedDay, setSelectedDay] = useState<string | null>(null);
   const [searchText, setSearchText] = useState("");
   const [statusFilter, setStatusFilter] = useState<string>("all");
+  const [decisionFilter, setDecisionFilter] = useState<InvestigationDecision | "all">("all");
   const [sourceFilter, setSourceFilter] = useState<string>("all");
   const [serviceFilter, setServiceFilter] = useState<string>("all");
   const [severityFilter, setSeverityFilter] = useState<string>("all");
@@ -111,8 +121,10 @@ function InvestigationsTab({ scope }: { scope: Scope }) {
   const [exportNotice, setExportNotice] = useState<string | null>(null);
 
   const query = useInfiniteQuery({
-    queryKey: ["investigations", scope],
-    queryFn: ({ pageParam }) => listInvestigations({ scope, cursor: pageParam }),
+    queryKey: ["investigations", scope, decisionFilter],
+    queryFn: ({ pageParam }) => listInvestigations({
+      scope, cursor: pageParam, decision: decisionFilter === "all" ? undefined : decisionFilter,
+    }),
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (lastPage) => lastPage.next_cursor ?? undefined,
   });
@@ -189,6 +201,7 @@ function InvestigationsTab({ scope }: { scope: Scope }) {
   const hasActiveFilters =
     Boolean(searchText.trim()) ||
     Boolean(selectedDay) ||
+    decisionFilter !== "all" ||
     statusFilter !== "all" ||
     sourceFilter !== "all" ||
     serviceFilter !== "all" ||
@@ -203,6 +216,7 @@ function InvestigationsTab({ scope }: { scope: Scope }) {
     setSelectedDay(null);
     setSearchText("");
     setStatusFilter("all");
+    setDecisionFilter("all");
     setSourceFilter("all");
     setServiceFilter("all");
     setSeverityFilter("all");
@@ -333,6 +347,18 @@ function InvestigationsTab({ scope }: { scope: Scope }) {
           </select>
 
           <select
+            aria-label="Filter by decision"
+            className="inv-select"
+            value={decisionFilter}
+            onChange={(e) => setDecisionFilter(e.target.value as InvestigationDecision | "all")}
+          >
+            <option value="all">All decisions</option>
+            {Object.entries(DECISION_LABEL).map(([value, label]) => (
+              <option key={value} value={value}>{label}</option>
+            ))}
+          </select>
+
+          <select
             aria-label="Filter by source"
             className="inv-select"
             value={sourceFilter}
@@ -404,6 +430,7 @@ function InvestigationsTab({ scope }: { scope: Scope }) {
                 </th>
                 <th scope="col">Investigation</th>
                 <th scope="col">Status</th>
+                <th scope="col">Decision</th>
                 <th scope="col">Severity</th>
                 <th scope="col">Mode</th>
                 <th scope="col">Source</th>
@@ -415,7 +442,7 @@ function InvestigationsTab({ scope }: { scope: Scope }) {
               {groupedByDay.map((group) => (
                 <Fragment key={group.dayKey}>
                   <tr className="inv-day-group-row">
-                    <td colSpan={8}>
+                    <td colSpan={9}>
                       <strong>{group.heading}</strong>
                       <span className="inv-count">{group.rows.length}</span>
                     </td>
@@ -454,6 +481,7 @@ function InvestigationsTab({ scope }: { scope: Scope }) {
                           <td className="inv-nowrap">
                             <span className={`inv-badge status-${row.status}`}>{STATUS_LABEL[row.status]}</span>
                           </td>
+                          <td className="inv-nowrap">{DECISION_LABEL[row.decision ?? "none"]}</td>
                           <td className="inv-nowrap">
                             <span className={`inv-badge severity-${sev}`}>{SEVERITY_LABEL[sev]}</span>
                           </td>
@@ -472,7 +500,7 @@ function InvestigationsTab({ scope }: { scope: Scope }) {
                         </tr>
                         {expanded && (
                           <tr className="inv-expanded-row">
-                            <td colSpan={8}>
+                            <td colSpan={9}>
                               <div className="inv-label-grid">
                                 <span className="inv-label-pill">
                                   <span className="muted">source</span>{" "}

@@ -552,6 +552,8 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
 
     @api.post("/api/v1/investigations/{investigation_id}/followups")
     def api_followup(investigation_id: str, payload: dict = Body(default={})):
+        from .store.sessions import SessionCapacityError
+
         question = str((payload or {}).get("question") or "")
         asked_by = str((payload or {}).get("asked_by") or "")
         try:
@@ -559,6 +561,10 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
             return flow.follow_up(
                 investigation_id, question=question, asked_by=asked_by, actor_role=actor_role
             )
+        except SessionCapacityError as exc:
+            raise HTTPException(
+                status_code=429, detail=str(exc), headers={"Retry-After": str(exc.retry_after)},
+            ) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except KeyError as exc:

@@ -201,7 +201,14 @@ def create_app(
             kb_store.delete_file(org_id, file_path, if_match=request.headers.get("if-match"))
             return Response(status_code=204)
 
-        inv_repo = investigation_repo or InMemoryInvestigationRepository()
+        def admit_investigation(target_org_id):
+            store = getattr(auth_store, "db", None)
+            if store is not None:
+                from app.spend import org_limit_reached
+                if org_limit_reached(store, target_org_id):
+                    raise ApiError(ErrorCode.resource_exhausted, "Organization spend limit reached.")
+
+        inv_repo = investigation_repo or InMemoryInvestigationRepository(admit_run=admit_investigation)
 
         @app.post("/api/v1/investigations", status_code=202)
         def start_investigation(body: StartInvestigationRequest, principal=Depends(rest_dep)):
@@ -230,8 +237,8 @@ def create_app(
             }
             return inv_repo.list_investigations(
                 org_id,
-                start_time=startTime,
-                end_time=endTime,
+                start_time=request.query_params.get("from", startTime),
+                end_time=request.query_params.get("to", endTime),
                 label_filters=label_filters,
                 cursor=cursor,
                 limit=limit,

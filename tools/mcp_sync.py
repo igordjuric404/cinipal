@@ -16,7 +16,7 @@ from secrets_store import SecretStore, redact_text
 from .classify import mcp_tool_spec
 from .mcp_auth import build_auth
 from .mcp_client import McpClient, call_timeouts, refresh_period_s
-from .registry import ToolRegistryBase, schema_sha256
+from .registry import ToolRegistryBase, ToolSpec, schema_sha256
 
 log = logging.getLogger(__name__)
 
@@ -105,8 +105,17 @@ class McpSync:
             client.close()
             tools, ok, detail = [], False, f"tools/list failed: {type(exc).__name__}: {exc}"
         latency_ms = int((time.monotonic() - started) * 1000)
+        names = {tool["name"] for tool in tools}
         for tool in tools:
             self._register(row, tool)
+        for old in self._registry.list_tools(row.org_id, connection_id=row.id):
+            if (old.metadata.get("source") == f"mcp:{row.id}" and old.name not in names
+                    and old.metadata.get("available", True)):
+                self._registry.register(ToolSpec(
+                    org_id=old.org_id, connection_id=old.connection_id, name=old.name,
+                    kind=old.kind, classified_by=old.classified_by, input_schema_sha256=old.input_schema_sha256,
+                    metadata={**old.metadata, "available": False}, destructive_hint=old.destructive_hint,
+                ))
         self._connections.record_health(
             row.org_id, row.id, ok=ok, detail_redacted=redact_text(detail), latency_ms=latency_ms,
             status="healthy" if ok else "unhealthy", expected_updated_at=row.updated_at,
@@ -137,8 +146,7 @@ class McpSync:
             # Input schema changed: re-register with mcp_hint and reset permission to needs_approval.
             self._registry.register(spec)
             return
-        if spec.destructive_hint and not existing.destructive_hint:
-            # Server now advertises destructiveHint=true: downgrade to write immediately.
+        if spec.metadata != existing.metadata or (spec.destructive_hint and not existing.destructive_hint):
             self._registry.register(spec)
 
     def run(self, stop: Event) -> None:

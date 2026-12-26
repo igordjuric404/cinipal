@@ -344,13 +344,22 @@ def triage_message(
         "*Fixes:*",
         *(fix_lines or ["• None identified yet."]),
     ]
+    outcome = result.get("outcome")
+    if outcome == "group":
+        lines.append(f"*Group with:* {_esc(result.get('group_with') or 'Earlier alert')}")
+    elif outcome == "route":
+        lines.append(f"*Route to:* {_esc(result.get('route_to') or 'On-call responder')}")
+    if result.get("reason"):
+        lines.append(f"*Reason:* {_esc(result['reason'])}")
     if reused_finding is not None:
         date = _esc(str(reused_finding.get("date") or reused_finding.get("created_at") or "unknown date")[:10])
         lines.append(f"Same root cause as {_triage_finding_link(reused_finding)} ({date})")
     if result.get("summary"):
         lines.append(_esc(result["summary"]))
     text = "\n".join(lines)
-    blocks = [_section(TRIAGE_BLOCK_ID, text), {
+    blocks = [_section(TRIAGE_BLOCK_ID, text)]
+    if result.get("outcome", "deeper") == "deeper" and reused_finding is None:
+        blocks.append({
         "type": "actions",
         "block_id": "cinipal_triage_actions",
         "elements": [{
@@ -359,7 +368,7 @@ def triage_message(
             "text": {"type": "plain_text", "text": "Continue Investigation"},
             "value": investigation_id,
         }],
-    }]
+    })
     return redact_all((text, blocks))
 
 
@@ -612,7 +621,7 @@ def root_cause_message(
         head.append(f"*Verification*: {esc(verification['reason'])}")
     low = result.get("confidence") == "low"
     if low:
-        head.insert(1, ":warning: Needs human confirmation")
+        head.insert(1, ":warning: Low confidence: needs human confirmation.")
     tail = []
     if seen and isinstance(seen.get("count"), int):
         word = "time" if seen["count"] == 1 else "times"
@@ -821,6 +830,8 @@ def fix_proposal_message(
     ]
     if fix.get("revert_plan"):
         lines.append(f"*Revert plan*: {_esc(fix['revert_plan'])}")
+    if fix.get("would_worsen"):
+        lines.append(f"*Could make things worse*: {_esc(redact(fix['would_worsen']))}")
     if fix.get("expected_outcome"):
         lines.append(f"*Expected outcome*: {_esc(fix['expected_outcome'])}")
     if target_warning:
@@ -1198,3 +1209,14 @@ def setup_checklist_message(decision: dict) -> tuple[str, list]:
     if fallback_items:
         text += " Missing: " + fallback_items
     return text, blocks[:50]
+
+def paging_decision_message(row: dict, investigation_id: str, *, approval_url: str | None = None) -> tuple[str, list]:
+    outcome = "Close awaits approval" if approval_url else row["decision"].replace("_", " ").capitalize()
+    refs = ", ".join(_esc(ref) for ref in row["evidence_ids"]) or "None"
+    text = (
+        f"*{_esc(outcome)}* · Page `{_esc(row['page_id'])}` · {row['time_to_decision_s']}s from firing\n"
+        f"{_esc(row['reason'])}\n*Evidence*: {refs}"
+    )
+    if approval_url:
+        text += f"\n<{_esc(approval_url)}|Review the close request>"
+    return redact_all((text, [_section("cinipal_paging_decision", text), feedback_actions_block(investigation_id)]))

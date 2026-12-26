@@ -74,6 +74,10 @@ def record_investigation_trail(
            component=diagnosis.get("component"), trigger_component=diagnosis.get("trigger_component"),
            fix_action=(result.get("fix") or {}).get("action"), verified=verified)
 
+    fix = result.get("fix") or {}
+    if fix.get("action") not in (None, "none"):
+        append("proposal", reason=fix.get("reason"), action=fix["action"],
+               would_worsen=fix.get("would_worsen"), evidence_refs=fix.get("evidence_refs") or [])
     if store.is_memory:
         with store.db.lock:
             if not any(row["trail_id"] == str(trail_id) for row in store.db.investigation_trail):
@@ -96,11 +100,12 @@ def record_investigation_trail(
     return str(trail_id), evidence_ids
 
 
-def get_investigation_trail(store, org_id: str, incident_id: str) -> dict:
+def get_investigation_trail(store, org_id: str, incident_id: str | None, *, investigation_id=None) -> dict:
     if store.is_memory:
         with store.db.lock:
             rows = [copy.deepcopy(row) for row in store.db.investigation_trail
-                    if row["org_id"] == org_id and row["incident_id"] == incident_id]
+                    if row["org_id"] == org_id and (row["investigation_id"] == investigation_id
+                    if investigation_id is not None else row["incident_id"] == incident_id)]
         rows.sort(key=lambda row: (row["created_at"], row["trail_id"], row["position"]))
     else:
         with store.connection() as conn:
@@ -109,10 +114,14 @@ def get_investigation_trail(store, org_id: str, incident_id: str) -> dict:
                 SELECT id::text AS id, trail_id::text AS trail_id, org_id::text AS org_id, turn_id,
                        incident_id, investigation_id::text AS investigation_id, kind, status, reason,
                        payload, position, created_at
-                FROM investigation_trail WHERE org_id = %s AND incident_id = %s
+                FROM investigation_trail WHERE org_id = %s
+                    AND CASE WHEN %s::uuid IS NULL THEN incident_id = %s ELSE investigation_id = %s::uuid END
                 ORDER BY created_at, trail_id, position
                 """,
-                (org_id, incident_id),
+                (org_id, investigation_id, incident_id, investigation_id),
             ).fetchall()
     turns = {(row["investigation_id"], row["turn_id"]) for row in rows}
-    return {"trail": rows, "evidence": list_turn_evidence_metadata(store, org_id, turns)}
+    evidence = list_turn_evidence_metadata(store, org_id, turns)
+    for item in evidence:
+        item["query"] = redact_text(item["query"])
+    return {"trail": rows, "evidence": evidence}

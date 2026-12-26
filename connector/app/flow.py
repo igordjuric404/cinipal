@@ -37,6 +37,7 @@ from connectors.demo import DEFAULT_ORDERS_SYNC_URL, ensure_builtin_connections_
 from connectors.store import ConnectionRecord, DestinationNotApprovedError, PostgresConnectionStore
 from secrets_store import SecretStore
 from secrets_store.store import secret_repo_for_store
+from tools.mcp_exposure import exposed_tools
 from tools.decision_stats import DecisionStore, answer_decision_count_question
 from tools.executor import ActionExecutor, execution_outcome, request_not_sent
 from tools.inject import write_credential_state
@@ -54,7 +55,7 @@ from tools.registry import (
 
 from . import (
     access, actions, agent, approvals, audit, budget, calls, caps, causal, depth, instructions, kb, limits, metering,
-    milestones, parallel_tests, postmortem, retention, scratchpad, setup_checklist, triage, verify,
+    milestones, parallel_tests, postmortem, retention, scratchpad, setup_checklist, spend, triage, verify,
 )
 from . import agent as agent_mod
 from . import messages as M
@@ -91,6 +92,12 @@ from .store import alerts as store_alerts
 from .store import channel_settings as store_channel_settings
 from .store import events as store_events
 from .store import feedback as store_feedback
+from .store import decisions as store_decisions
+from .paging.adapter import is_human_handled
+from .paging.decisions import PAGING_CLOSE, approval_refusal, dispatch_approved_close
+from .paging.decisions import recommend as recommend_page_decision
+from .paging.routing import route_incoming_page
+from .store import paging as store_paging
 from .store import hypotheses as store_hypotheses
 from .store import intake as store_intake
 from .store import investigations as store_investigations
@@ -1102,6 +1109,9 @@ class Flow:
                 and store_investigations.is_stop_requested(self.store, self.org_id, resolved_inv_id)
             ):
                 return {"type": "cinipal_result", "ok": False, "error": "stopped", "stopped": True}
+            tools = exposed_tools(self.store, self.tool_registry, self.org_id)
+            if tools:
+                input_obj = {**input_obj, "external_mcp_tools": tools}
             self._requester_for_turn(input_obj, resolved_inv_id)
             wf_id = workflow_id or f"turn-{cid}-{turn}-{uuid.uuid4().hex[:8]}"
             sandbox = (store_investigations.get_sandbox(self.store, self.org_id, resolved_inv_id)
@@ -1481,7 +1491,10 @@ class Flow:
                     continue
                 if m.get("user") == self.bot_user_id:
                     continue
-                for block in m.get("blocks") or ():
+                blocks = m.get("blocks") or ()
+                alert_record_id = next((block["block_id"].partition(":")[2] for block in blocks
+                                        if block.get("block_id", "").startswith("cinipal_alert_record:")), None)
+                for block in blocks:
                     key, _, route = block.get("block_id", "").partition(":")
                     if key != FILTER_ROUTE_BLOCK:
                         continue
@@ -1491,25 +1504,35 @@ class Flow:
                             fid = str(uuid.UUID(fid))
                         except ValueError:
                             continue
+                        alert_rule = None
                         mode = "always_deep" if level == "handle_pages" else "adaptive"
                         try:
                             for row in store_alerts.list_filters(self.store, self.org_id):
                                 if str(row.get("id") or "") == fid:
+                                    alert_rule = (row.get("conditions") or {}).get("alert_rule")
                                     mode = effective_filter_mode(level, row.get("mode"))
                                     break
                         except Exception as e:
                             print(f"alert filter mode lookup failed: {M.redact(e)}", flush=True)
-                        return m.get("text", ""), {
+                        route_data = {
                             "filter_id": fid, "filter_level": level, "deep_path": level == "handle_pages",
                             "filter_mode": mode, "alert_message_ts": m.get("ts") or "",
                         }
-                return m.get("text", ""), {"alert_message_ts": m.get("ts") or ""}
+                        if alert_rule:
+                            route_data["alert_rule"] = alert_rule
+                        if alert_record_id:
+                            route_data["alert_record_id"] = alert_record_id
+                        return m.get("text", ""), route_data
+                route = {"alert_message_ts": m.get("ts") or ""}
+                if alert_record_id:
+                    route["alert_record_id"] = alert_record_id
+                return m.get("text", ""), route
             time.sleep(2)
         return "", {}
 
-    def linked_runbook_input(self, alert_text: str) -> dict | None:
+    def linked_runbook_input(self, alert_text: str, *, rule: str | None = None) -> dict | None:
         """The alert-linked runbook for an investigate input, capped per file at 20,000 chars."""
-        rule = kb.alert_rule_from_text(alert_text)
+        rule = rule or kb.alert_rule_from_text(alert_text)
         if not rule:
             return None
         try:
@@ -1523,7 +1546,7 @@ class Flow:
             "alert_rule": rule,
             "path": linked["path"],
             "title": linked.get("title") or "",
-            "text": str(linked.get("text") or "")[:20000],
+            "text": str(linked.get("text") or ""),
         }
 
     def memory_input(self, *queries: str | None) -> list[dict]:
@@ -1662,19 +1685,86 @@ class Flow:
             ],
             **(alert_route or {}),
         }
-        alert_name = kb.alert_rule_from_text(alert_text)
+        alert_name = alert_route.get("alert_rule") or kb.alert_rule_from_text(alert_text)
         if alert_name:
             input_obj["alert_name"] = alert_name
-        linked_runbook = self.linked_runbook_input(alert_text)
+        linked_runbook = self.linked_runbook_input(alert_text, rule=alert_route.get("alert_rule"))
         if linked_runbook:
             input_obj["linked_runbook"] = linked_runbook
+        if alert_name:
+            input_obj["linked_knowledge"] = store_knowledge.linked_documents_for_alert(self.store, self.org_id, alert_name)
         memories = self.memory_input(alert_name)
         if memories:
             input_obj["memories"] = memories
+        self._add_page_criteria(input_obj, inv_id)
         return input_obj
+
+    def _alert_record_from_text(self, alert_text, route):
+        reference = route.get("alert_record_id")
+        if not reference:
+            match = re.search(r"(?im)^\s*\*?Fingerprint\*?:\s*`?([\w.:-]+)", alert_text)
+            reference = match[1] if match else None
+        return store_alerts.find_alert(self.store, self.org_id, reference) if reference else None
+
+    def _paging_context(self, inv_id):
+        inv = store_investigations.get_investigation(self.store, self.org_id, inv_id) or {}
+        reference = inv.get("alert_record_id")
+        alert = store_alerts.find_alert(self.store, self.org_id, reference) if reference else None
+        labels = (alert or {}).get("labels") or {}
+        page_id = labels.get("page_id") or labels.get("pagerduty_incident_id") or ""
+        return alert, page_id if re.fullmatch(r"[A-Za-z0-9_-]{1,128}", str(page_id)) else None
+
+    def _add_page_criteria(self, input_obj, inv_id):
+        alert, page_id = self._paging_context(inv_id)
+        if page_id and alert.get("alert_time"):
+            criteria = store_decisions.criteria_at(self.store, self.org_id, alert["alert_time"])
+            input_obj["escalation_criteria"] = criteria["text"] if criteria else ""
+            connection = store_paging.get_connection(self.store, self.org_id) or {}
+            if (self.paging_adapter and connection.get("live_enabled") and input_obj.get("filter_level") == "handle_pages"
+                    and not store_paging.get_hold(self.store, self.org_id, page_id)):
+                try:
+                    route_incoming_page(self.paging_adapter, page_id, store=self.store, org_id=self.org_id,
+                                        filter_level="handle_pages", now=self._action_clock())
+                except Exception as exc:
+                    print(f"paging state lookup failed: {M.redact(exc)}", flush=True)
+
+    def _record_page_recommendation(self, cid, inv_id, body):
+        alert, page_id = self._paging_context(inv_id)
+        if not page_id or not alert.get("alert_time"):
+            return
+        row = recommend_page_decision(
+            self.store, self.org_id, inv_id, alert_id=alert["id"], page_id=page_id,
+            fired_at=alert["alert_time"], recommendation=body.get("decision"),
+            channel_id=cid, clock=self._action_clock,
+        )
+        if row is not None:
+            proposal = row.get("approval_request_id")
+            approval_url = self.approval_web_url(str(proposal)) if proposal else None
+            self.post_for_investigation(cid, inv_id, M.paging_decision_message(row, inv_id, approval_url=approval_url))
+
+    def _apply_alert_verdict(self, cid, inv_id, verdict):
+        shades = {"address_now": "red_circle", "address_soon": "large_orange_circle",
+                  "alert_needs_update": "white_circle"}
+        row = store_investigations.get_investigation(self.store, self.org_id, inv_id) or {}
+        stamp = row.get("thread_ts")
+        if verdict not in shades or not stamp or row.get("trigger_source") != "alert":
+            return
+        previous = store_events.list_events(self.store, self.org_id, investigation_id=inv_id, event_type="alert_verdict")
+        prior_name = shades.get((previous[-1].get("data") or {}).get("verdict")) if previous else None
+        try:
+            if prior_name and prior_name != shades[verdict]:
+                self.client.reactions_remove(channel=cid, timestamp=stamp, name=prior_name)
+            if prior_name != shades[verdict]:
+                self.client.reactions_add(channel=cid, timestamp=stamp, name=shades[verdict])
+            self.events.add(cid, "alert_verdict", {"verdict": verdict}, investigation_id=inv_id)
+        except Exception as exc:
+            print(f"alert verdict reaction failed: {M.redact(exc)}", flush=True)
 
     def run_triage_incident(self, cid: str, name: str, already_joined: bool = False) -> None:
         """Run the cheap read-only triage turn and post exactly one verdict in the alert thread."""
+        if spend.org_limit_reached(self.store, self.org_id, clock=self._action_clock):
+            self.post(cid, M.ask_problem_message("The organization spending limit has been reached."))
+            return
         try:
             if not already_joined:
                 self.join(cid)
@@ -1691,14 +1781,18 @@ class Flow:
             self.events.add(cid, "triage_failed", {"reason": "no_alert_message"})
             return
 
-        inv_id = self.ensure_investigation(
-            cid,
-            thread_ts,
-            trigger_class="auto",
-            trigger_source="alert",
-            origin="slack",
-            name=name,
-        )
+        alert = self._alert_record_from_text(alert_text, alert_route)
+        if alert and alert.get("investigation_id"):
+            inv_id = alert["investigation_id"]
+            store_investigations.update_investigation(
+                self.store, self.org_id, inv_id, slack_channel_id=cid, thread_ts=thread_ts,
+            )
+            with self.lock:
+                self.investigations[(cid, thread_ts)] = inv_id
+        else:
+            inv_id = self.ensure_investigation(
+                cid, thread_ts, trigger_class="auto", trigger_source="alert", origin="slack", name=name,
+            )
         if store_events.list_events(self.store, self.org_id, investigation_id=inv_id, event_type="triage_posted"):
             return
         self.record_investigation_depth(inv_id, mode, escalated=False)
@@ -1732,13 +1826,17 @@ class Flow:
         store_ledger.append_ledger_entry(
             self.store, self.org_id, inv_id, "message", {"role": "alert", "text": alert_text, **alert_route}
         )
-        sess = store_sessions.create_session(
-            self.store,
-            self.org_id,
-            inv_id,
-            status="running",
-            started_by="alert",
-        )
+        try:
+            sess = store_sessions.create_session(
+                self.store,
+                self.org_id,
+                inv_id,
+                status="running",
+                started_by="alert",
+            )
+        except store_sessions.SessionCapacityError as exc:
+            self.reply(cid, thread_ts, M.ask_problem_message(str(exc)))
+            return
         with self.lock:
             self.session_rows[inv_id] = sess["id"]
 
@@ -1787,6 +1885,8 @@ class Flow:
             "analysis",
             {"turn": "triage", "result": body},
         )
+        if reused and alert:
+            store_alerts.link_answer(self.store, self.org_id, alert["id"], reused["investigation_id"], "shared_root_cause")
         text, blocks = M.triage_message(body, inv_id, reused_finding=reused)
         try:
             message_ts = self.reply(cid, thread_ts, (text, blocks))
@@ -1803,7 +1903,13 @@ class Flow:
             "investigation_mode": mode,
             "metered_as": "triage",
         }, investigation_id=inv_id)
-        if mode == "adaptive" and depth.triage_should_escalate(body):
+        outcome = body.get("outcome")
+        if outcome in ("silence", "group", "route", "deeper"):
+            store_investigations.set_triage_outcome(self.store, self.org_id, inv_id, outcome, M.redact(body.get("reason") or ""))
+        self._apply_alert_verdict(cid, inv_id, verdict)
+        if not depth.triage_should_escalate(body) or reused:
+            self._record_page_recommendation(cid, inv_id, body)
+        if mode == "adaptive" and not reused and depth.triage_should_escalate(body):
             self._continue_triage_investigation(
                 cid, inv_id, user_id="", actor=None, click_id="", auto=True,
             )
@@ -1819,6 +1925,9 @@ class Flow:
         prefetched_alert: tuple[str, dict] | None = None,
     ) -> None:
         """`rerun` is a Reinvestigate click; `escalation` continues one triage investigation."""
+        if not escalation and spend.org_limit_reached(self.store, self.org_id, clock=self._action_clock):
+            self.post(cid, M.ask_problem_message("The organization spending limit has been reached."))
+            return
         judge_user = self.get_judge_starter(cid) if self.get_judge_starter and not rerun and not escalation else None
         requester = (rerun or escalation or {}).get("user_id") or judge_user
         actor = None
@@ -1899,6 +2008,18 @@ class Flow:
                 )
             return
 
+        linked_alert = None
+        if not escalation and not rerun and (prefetched_alert is not None or self.matching_alert_filter(name)):
+            if prefetched_alert is None:
+                try:
+                    if not already_joined:
+                        self.join(cid)
+                        already_joined = True
+                    prefetched_alert = self.wait_for_alert(cid)
+                except Exception as exc:
+                    self.fail(cid, "I could not read the triggering alert.", str(exc))
+                    return
+            linked_alert = self._alert_record_from_text(*prefetched_alert)
         if escalation:
             inv_id = escalation["investigation_id"]
         elif rerun:
@@ -1918,6 +2039,14 @@ class Flow:
                 name=name,
             )["id"]
             store_feedback.link_investigation_lineage(self.store, self.org_id, rerun["parent_id"], inv_id)
+        elif linked_alert and linked_alert.get("investigation_id"):
+            inv_id = linked_alert["investigation_id"]
+            thread_ts = prefetched_alert[1].get("alert_message_ts") or ""
+            store_investigations.update_investigation(
+                self.store, self.org_id, inv_id, slack_channel_id=cid, thread_ts=thread_ts,
+            )
+            with self.lock:
+                self.investigations[(cid, thread_ts)] = inv_id
         else:
             inv_id = self.ensure_investigation(
                 cid,
@@ -2103,14 +2232,18 @@ class Flow:
             return
 
         started_by = "human" if trigger_class == "human" else "alert"
-        sess = store_sessions.create_session(
-            self.store,
-            self.org_id,
-            inv_id,
-            status="running",
-            owner_user_id=starter_id,
-            started_by=started_by,
-        )
+        try:
+            sess = store_sessions.create_session(
+                self.store,
+                self.org_id,
+                inv_id,
+                status="running",
+                owner_user_id=starter_id,
+                started_by=started_by,
+            )
+        except store_sessions.SessionCapacityError as exc:
+            self.post(cid, M.ask_problem_message(str(exc)))
+            return
         with self.lock:
             self.session_rows[inv_id] = sess["id"]
             if starter_id:
@@ -2163,7 +2296,8 @@ class Flow:
             "requester": self._investigation_requester(inv_id),
             **(alert_route or {}),
         }
-        alert_name = kb.alert_rule_from_text(alert_text)
+        alert_name = (alert_route or {}).get("alert_rule") or kb.alert_rule_from_text(alert_text)
+        self._add_page_criteria(input_obj, inv_id)
         if alert_name:
             input_obj["alert_name"] = alert_name
         linked_runbook = self.linked_runbook_input(alert_text)
@@ -2185,8 +2319,9 @@ class Flow:
         }, investigation_id=inv_id)
         result = self.agent_turn(cid, "investigate", status_ts, input_obj,
                                  investigation_id=inv_id)
-        if result is None:
+        if result is None or not result.get("ok"):
             self._transition_session(inv_id, "failed")
+            self._record_page_recommendation(cid, inv_id, {})
             milestones.refresh_milestones(self.store, self.org_id, inv_id)
             hook = self.on_investigate_failed
             inv = store_investigations.get_investigation(self.store, self.org_id, inv_id) or {}
@@ -2394,7 +2529,22 @@ class Flow:
                 skill_names=skill_names,
                 hypotheses=store_hypotheses.list_hypotheses(self.store, self.org_id, inv_id),
             )
+            recommendation = body.get("decision")
+            if isinstance(recommendation, dict) and isinstance(recommendation.get("evidence_ids"), list):
+                mapped = recorded.get("evidence_map") or {}
+                recommendation = {**recommendation, "evidence_ids": [
+                    mapped.get(ref, ref) for ref in recommendation["evidence_ids"] if isinstance(ref, str)
+                ]}
+            self._record_page_recommendation(cid, inv_id, {"decision": recommendation})
             rc_ts = self.post_for_investigation(cid, inv_id, rc_message, proactive=True)
+            alert, _ = self._paging_context(inv_id)
+            conclusion = (body.get("root_cause") or {}).get("summary")
+            if conclusion and verified:
+                store_decisions.record_conclusion(
+                    self.store, self.org_id, inv_id, reason=conclusion, evidence_refs=evidence_ids,
+                    fired_at=(alert or {}).get("alert_time"),
+                )
+            self._apply_alert_verdict(cid, inv_id, body.get("verdict"))
             self.events.add(
                 cid,
                 "root_cause_posted",
@@ -2861,7 +3011,8 @@ class Flow:
                 alert_text = alert_text or alert_payload.get("text")
                 alert_route = alert_route or {
                     key: alert_payload[key]
-                    for key in ("filter_id", "filter_level", "deep_path", "filter_mode", "alert_message_ts")
+                    for key in ("filter_id", "filter_level", "deep_path", "filter_mode",
+                                "alert_message_ts", "alert_rule", "alert_record_id")
                     if key in alert_payload
                 }
                 thread_ts = thread_ts or str(inv.get("thread_ts") or "")
@@ -2929,7 +3080,19 @@ class Flow:
                 return
             store_proposals.mark_card_synced(self.store, self.org_id, row["id"], state)
 
+    def _observe_shadow_decisions(self) -> None:
+        if self.paging_adapter is None:
+            return
+        for row in store_decisions.unobserved_shadow_decisions(self.store, self.org_id):
+            try:
+                page = self.paging_adapter.page_state(row["page_id"])
+                if is_human_handled(page):
+                    store_decisions.record_shadow_observation(self.store, self.org_id, row["id"], page.status)
+            except Exception as exc:
+                print(f"paging observation failed: {M.redact(exc)}", flush=True)
+
     def expire_approvals(self) -> None:
+        self._observe_shadow_decisions()
         actions.expire_pending(self.store, self.org_id, clock=self._action_clock)
         store_oauth_tokens.delete_expired(self.store, self.org_id, clock=self._action_clock)
         for row in store_proposals.list_proposals(self.store, self.org_id, unsynced_closed=True):
@@ -3057,6 +3220,16 @@ class Flow:
         connection: ConnectionRecord | None = None,
     ) -> CheckResult:
         """Run the single M03-03 policy.check authority for `stage`."""
+        if (approval_record and approval_record.get("action") == PAGING_CLOSE and stage == "approve"):
+            from .policy import PolicyDecision, PolicyStage
+
+            page_id = (approval_record.get("params") or {}).get("page_id")
+            refusal = approval_refusal(self.store, self.org_id, page_id, self._action_clock)
+            return CheckResult(
+                PolicyDecision.DENY if refusal else PolicyDecision.ALLOW, refusal or "paging approval allowed",
+                PolicyStage.APPROVE, PAGING_CLOSE, self.org_id, task_id=task_id,
+                permission=ToolPermission.NEEDS_APPROVAL, tool_kind=ToolKind.WRITE,
+            )
         tool = self._resolve_tool_for_plan(plan)
         conn = connection if connection is not None else self._connection_for_tool(tool)
         has_write_credential = None
@@ -3214,6 +3387,18 @@ class Flow:
 
     def execute(self, cid: str, p: dict, proposal_id: str, user_id: str) -> None:
         """Run the approved fix of a proposal that has no task (it cannot survive a restart)."""
+        if p["fix"].get("action") == PAGING_CLOSE:
+            if self.paging_adapter is None:
+                return
+            outcome = dispatch_approved_close(
+                self.paging_adapter, self.store, self.org_id, proposal_id, clock=self._action_clock,
+            )
+            if outcome:
+                request = store_proposals.get_proposal(self.store, self.org_id, proposal_id)
+                state = ActionState.EXECUTED if outcome["decision"] == "closed" else ActionState.FAILED
+                self._action_transition(request, state, user_id, outcome["reason"])
+                self.post_for_investigation(cid, p["investigation_id"], M.paging_decision_message(outcome, p["investigation_id"]))
+            return
         info = self._send_fix(cid, p, proposal_id, user_id)
         if not info["proceed_verify"]:
             return
@@ -4091,14 +4276,18 @@ class Flow:
             with self.lock:
                 self.investigations[(cid, thread_ts)] = inv_id
 
-            sess = store_sessions.create_session(
-                self.store,
-                self.org_id,
-                inv_id,
-                status="running",
-                owner_user_id=starter_id,
-                started_by="human",
-            )
+            try:
+                sess = store_sessions.create_session(
+                    self.store,
+                    self.org_id,
+                    inv_id,
+                    status="running",
+                    owner_user_id=starter_id,
+                    started_by="human",
+                )
+            except store_sessions.SessionCapacityError as exc:
+                self.reply(cid, thread_ts, M.ask_problem_message(str(exc)))
+                return
             with self.lock:
                 self.session_rows[inv_id] = sess["id"]
                 if starter_id:
@@ -4654,9 +4843,38 @@ class Flow:
                              investigation_id=investigation_id)
         proposal = (res.get("result") or {}).get("proposal") if res.get("ok") else None
         if isinstance(proposal, dict) and proposal.get("correction") is True:
+            self._maybe_rerun_corrected_alert(cid, thread_ts, investigation_id, question)
             self.knowledge_proposals.propose_from_chat(
                 cid, thread_ts, investigation_id, proposal, asked_by=user, correction_allowed=True,
             )
+
+    def _maybe_rerun_corrected_alert(self, cid, thread_ts, investigation_id, question):
+        notes = store_events.list_events(
+            self.store, self.org_id, investigation_id=investigation_id, event_type="alert_correction",
+        )
+        normalized = " ".join(question.casefold().split())
+        if normalized and all((row.get("data") or {}).get("context") != normalized for row in notes):
+            self.events.add(cid, "alert_correction", {"context": normalized}, investigation_id=investigation_id)
+            self._rerun_corrected_alert(cid, thread_ts, investigation_id, question)
+
+    def _rerun_corrected_alert(self, cid, thread_ts, inv_id, correction):
+        row = store_investigations.get_investigation(self.store, self.org_id, inv_id)
+        if not row or row.get("trigger_source") != "alert":
+            return
+        alert, _ = self._paging_context(inv_id)
+        text = self.alert_text_for_record(alert) if alert else ""
+        if not text:
+            return
+        result = self.agent_turn(
+            cid, "triage", "", {"alert_text": text, "alert_correction": correction}, investigation_id=inv_id,
+        )
+        if not result or not result.get("ok"):
+            return
+        body = result.get("result") or {}
+        verdict = body.get("verdict")
+        if verdict in triage.VERDICTS:
+            self.reply(cid, thread_ts, M.triage_message(body, inv_id))
+            self._apply_alert_verdict(cid, inv_id, verdict)
 
     def _ask_retention_swept(self, cid: str) -> bool:
         manager = getattr(self, "retention", None)
@@ -4844,6 +5062,9 @@ class Flow:
         })
         if skill is None and body.get("proposal"):
             try:
+                if (in_investigation_thread and investigation_id and not question.rstrip().endswith("?")
+                        and body["proposal"].get("correction") is True):
+                    self._maybe_rerun_corrected_alert(cid, thread_ts or ts, investigation_id, question)
                 self.knowledge_proposals.propose_from_chat(
                     cid, thread_ts or ts, investigation_id, body["proposal"], asked_by=user,
                     correction_allowed=in_investigation_thread,

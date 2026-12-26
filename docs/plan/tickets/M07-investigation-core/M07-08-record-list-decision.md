@@ -3,7 +3,7 @@ id: M07-08
 title: Investigation list and escalation decision record
 epic: M07
 priority: P1
-status: todo
+status: done
 size: S
 depends_on: [M07-07]
 reqs: [REQ-VIS-036, REQ-VIS-039]

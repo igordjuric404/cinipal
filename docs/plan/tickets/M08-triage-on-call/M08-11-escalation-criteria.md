@@ -3,7 +3,7 @@ id: M08-11
 title: Escalation criteria with revisions
 epic: M08
 priority: P1
-status: todo
+status: done
 size: S
 depends_on: [M08-09, M01-01]
 reqs: [REQ-WF-015, REQ-WF-016]

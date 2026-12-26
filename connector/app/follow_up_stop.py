@@ -324,43 +324,58 @@ def accept_followup(
         raise KeyError(investigation_id)
     require_stop_or_follow_up(flow, inv, asked_by, actor_role)
 
-    # A follow-up after stop or failure must still be accepted.
-    store_investigations.set_stop_requested(
-        flow.store, flow.org_id, inv["id"], requested=False, actor_id=asked_by
-    )
-    row = store_revisions.add_followup(
-        flow.store, flow.org_id, inv["id"], question=question, asked_by=asked_by
-    )
-
-    cid = _channel_id(inv)
     session_row = store_sessions.get_latest_session(flow.store, flow.org_id, inv["id"])
-    session_id = (session_row or {}).get("agent_session_id") or flow.sessions.get(cid)
-    answer = None
-    result: dict[str, Any] = {}
-    if runner is not None:
-        result = runner(
-            {
-                "investigation_id": inv["id"],
-                "channel": cid,
-                "question": question,
-                "asked_by": asked_by,
-                "session_id": session_id,
-                "turn": "ask",
-            }
-        ) or {}
-        answer = ((result.get("result") or {}).get("answer") if isinstance(result.get("result"), dict) else None) or result.get("answer")
-    elif session_id:
-        def make_input() -> dict | None:
-            return flow._ask_input(
-                cid, session_id, question, asked_by, inv["id"],
-                in_investigation_thread=True, requester_id=asked_by, trigger_source="web",
-            )
-
-        result = flow.run_agent(
-            cid, "ask", make_input, lambda *_: None, investigation_id=inv["id"]
+    reserved_session = None
+    if not session_row or session_row["status"] in ("failed", "cancelled"):
+        reserved_session = store_sessions.create_session(
+            flow.store, flow.org_id, inv["id"], status="follow_up_running", started_by="api",
+            agent_session_id=(session_row or {}).get("agent_session_id") or "",
         )
-        body = result.get("result") or {}
-        answer = body.get("answer") if isinstance(body, dict) else None
+        session_row = reserved_session
+    elif session_row["status"] == "idle":
+        reserved_session = store_sessions.transition_session(flow.store, flow.org_id, session_row["id"], "follow_up_running")
+    try:
+        # A follow-up after stop or failure must still be accepted.
+        store_investigations.set_stop_requested(
+            flow.store, flow.org_id, inv["id"], requested=False, actor_id=asked_by
+        )
+        row = store_revisions.add_followup(
+            flow.store, flow.org_id, inv["id"], question=question, asked_by=asked_by
+        )
+
+        cid = _channel_id(inv)
+        session_id = (session_row or {}).get("agent_session_id") or flow.sessions.get(cid)
+        answer = None
+        result: dict[str, Any] = {}
+        if runner is not None:
+            result = runner(
+                {
+                    "investigation_id": inv["id"],
+                    "channel": cid,
+                    "question": question,
+                    "asked_by": asked_by,
+                    "session_id": session_id,
+                    "turn": "ask",
+                }
+            ) or {}
+            answer = ((result.get("result") or {}).get("answer") if isinstance(result.get("result"), dict) else None) or result.get("answer")
+        elif session_id:
+            def make_input() -> dict | None:
+                return flow._ask_input(
+                    cid, session_id, question, asked_by, inv["id"],
+                    in_investigation_thread=True, requester_id=asked_by, trigger_source="web",
+                )
+
+            result = flow.run_agent(
+                cid, "ask", make_input, lambda *_: None, investigation_id=inv["id"]
+            )
+            body = result.get("result") or {}
+            answer = body.get("answer") if isinstance(body, dict) else None
+    finally:
+        if reserved_session:
+            current = store_sessions.get_session(flow.store, flow.org_id, reserved_session["id"])
+            if current and current["status"] == "follow_up_running":
+                store_sessions.transition_session(flow.store, flow.org_id, current["id"], "idle")
     if answer:
         store_revisions.set_followup_answer(flow.store, flow.org_id, row["id"], str(answer))
         row = {**row, "answer": str(answer)}

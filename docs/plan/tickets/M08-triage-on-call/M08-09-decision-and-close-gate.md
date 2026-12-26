@@ -3,7 +3,7 @@ id: M08-09
 title: Decision record and close-or-escalate gate
 epic: M08
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M08-05, M08-08]
 reqs: [REQ-ENG-009, REQ-ENG-010, REQ-ENG-218, REQ-WF-008, REQ-WF-009, REQ-WF-010, REQ-WF-024, REQ-VIS-011]

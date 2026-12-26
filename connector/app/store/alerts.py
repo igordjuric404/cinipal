@@ -225,3 +225,51 @@ def set_investigation_id(store, org_id: str, alert_id: str, investigation_id: st
             (investigation_id, org_id, alert_id),
         ).fetchone()
     return _norm_alert(row) if row else None
+
+
+def link_answer(store, org_id, alert_id, answer_id, kind):
+    """Record one answer for a duplicate alert without retargeting earlier links."""
+    if kind not in ("duplicate", "shared_root_cause"):
+        raise ValueError("Unknown alert link type.")
+    row = {"org_id": org_id, "duplicate_alert_id": alert_id, "answer_id": answer_id, "link_kind": kind}
+    if store.is_memory:
+        with store.db.lock:
+            return dict(store.db.alert_links.setdefault((org_id, alert_id), row))
+    with store.connection() as conn:
+        conn.execute(
+            """INSERT INTO alert_links (org_id, duplicate_alert_id, answer_id, link_kind)
+               VALUES (%(org_id)s, %(duplicate_alert_id)s, %(answer_id)s, %(link_kind)s)
+               ON CONFLICT (org_id, duplicate_alert_id) DO NOTHING""", row,
+        )
+        return conn.execute(
+            "SELECT * FROM alert_links WHERE org_id = %s AND duplicate_alert_id = %s",
+            (org_id, alert_id),
+        ).fetchone()
+
+
+def duplicate_answer(store, org_id, alert, *, minutes=30):
+    """Find an existing answer on the same connection using fingerprint or recent monitor labels."""
+    from datetime import timedelta
+
+    cutoff = alert.alert_time - timedelta(minutes=minutes)
+    if store.is_memory:
+        with store.db.lock:
+            candidates = [dict(row) for row in store.db.alerts.values()
+                          if row["org_id"] == org_id and str(row["connection_id"]) == alert.connection_id
+                          and row["action"] == "fire" and row.get("investigation_id")
+                          and row["id"] != alert.id and row["alert_time"] <= alert.alert_time]
+    else:
+        with store.connection() as conn:
+            candidates = conn.execute(
+                """SELECT * FROM alerts WHERE org_id = %s AND connection_id = %s AND action = 'fire'
+                   AND investigation_id IS NOT NULL AND id <> %s AND alert_time <= %s
+                   AND (fingerprint = %s OR alert_time >= %s) ORDER BY alert_time, id""",
+                (org_id, alert.connection_id, alert.id, alert.alert_time, alert.fingerprint, cutoff),
+            ).fetchall()
+    for row in sorted(candidates, key=lambda row: (row["alert_time"], str(row["id"]))):
+        labels = row.get("labels") or {}
+        monitor = alert.labels.get("alertname") or alert.labels.get("monitor")
+        if (row["fingerprint"] == alert.fingerprint
+                or (row["alert_time"] >= cutoff and monitor and labels == alert.labels)):
+            return str(row["investigation_id"])
+    return None

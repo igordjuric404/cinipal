@@ -1,0 +1,2 @@
+{"type":"system","subtype":"init","session_id":"test-triage"}
+{"type":"result","subtype":"success","session_id":"test-triage","is_error":false,"structured_output":{"outcome":"deeper","verdict":"address_now","verdict_basis":["telemetry"],"impact":"Some orders may show stale prices.","impact_reason":"A current signal shows the cache is stale.","evidence":["cache-age-metric"],"reason":"The signal and impact warrant checking the cache refresh job.","runbook_used":null,"fixes":[],"matched_finding":null,"root_cause_key":"price-cache:refresh-delay"}}

@@ -87,6 +87,7 @@ class McpInvestigationService:
             agent_session_id = prev_run["agent_session_id"]
             canvas_id = prev_canvas
             session_id = follow_up_session_id
+            self.repo.reserve_followup(org_id, canvas_id)
             prev_run["depth"] = depth
             prev_run["model"] = model
             prev_run["follow_ups"] = int(prev_run.get("follow_ups", 0)) + 1

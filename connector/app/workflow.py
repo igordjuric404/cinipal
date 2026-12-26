@@ -539,6 +539,65 @@ def dbos_propose_fix_step(
     )
 
 
+def _spend_boundary(runtime, org_id, investigation_id, cid, session_row_id):
+    from . import messages, spend
+    from .store import investigations, sessions
+
+    if investigations.is_stop_requested(runtime.store, org_id, investigation_id):
+        return "rejected"
+    state, new = spend.review_at_boundary(runtime.store, org_id, investigation_id)
+    if state == "ready":
+        return state
+    row = investigations.get_investigation(runtime.store, org_id, investigation_id) or {}
+    session = sessions.get_session(runtime.store, org_id, session_row_id) or {}
+    if state == "pending":
+        if session.get("status") == "running":
+            sessions.transition_session(runtime.store, org_id, session_row_id, "idle")
+        investigations.update_investigation(runtime.store, org_id, investigation_id, status="paused_spend")
+        if new:
+            runtime.flow.events.add(cid, "spend_review_requested", {}, investigation_id=investigation_id)
+            try:
+                runtime.flow.post_for_investigation(cid, investigation_id, messages.ask_problem_message(
+                    "The run reached its spending limit. An administrator must approve more spend to continue.",
+                ))
+            except Exception as exc:
+                print(f"spend review notification failed: {messages.redact(exc)}", flush=True)
+    elif state == "approved" and row.get("status") == "paused_spend":
+        if session.get("status") == "idle":
+            try:
+                sessions.transition_session(runtime.store, org_id, session_row_id, "running")
+            except sessions.SessionCapacityError:
+                return "pending"
+        investigations.update_investigation(runtime.store, org_id, investigation_id, status="open")
+    elif state == "rejected":
+        investigations.set_stop_requested(runtime.store, org_id, investigation_id, requested=True, actor_id="spend_review")
+        investigations.update_investigation(runtime.store, org_id, investigation_id, status="stopped")
+        if session.get("status") in ("running", "idle"):
+            sessions.transition_session(runtime.store, org_id, session_row_id, "cancelled")
+    return state
+
+
+@DBOS.step()
+def dbos_spend_boundary(runtime_id, org_id, investigation_id, cid, session_row_id):
+    return _spend_boundary(get_runtime(runtime_id), org_id, investigation_id, cid, session_row_id)
+
+
+def _await_spend_review(runtime, org_id, investigation_id, workflow_id, lease, *, check, wait):
+    state = check()
+    if state != "pending":
+        return state, lease
+    if lease is not None:
+        runtime.release_lease(org_id, investigation_id, lease_epoch=lease["lease_epoch"])
+    lease = None
+    while state == "pending":
+        wait(10)
+        state = check()
+    if state != "rejected":
+        while (lease := runtime.acquire_lease(org_id, investigation_id, workflow_id=workflow_id)) is None:
+            wait(1)
+    return state, lease
+
+
 @DBOS.workflow()
 def investigate_workflow(
     runtime_id: str,
@@ -560,12 +619,26 @@ def investigate_workflow(
     lease_epoch = lease["lease_epoch"] if lease else None
     try:
         with workflow_partition_context(investigation_id):
+            spend_state, lease = _await_spend_review(
+                runtime, org_id, investigation_id, wf_id, lease,
+                check=lambda: dbos_spend_boundary(runtime_id, org_id, investigation_id, cid, session_row_id), wait=DBOS.sleep,
+            )
+            if spend_state == "rejected":
+                return {"ok": False, "stopped": True, "error": "spend rejected"}
+            lease_epoch = lease["lease_epoch"] if lease else None
             inv_res = dbos_investigate_agent_step(
                 runtime_id, org_id, investigation_id, cid, channel_name, alert_text, status_ts, wf_id, lease_epoch,
                 alert_route,
             )
             if not inv_res.get("ok"):
                 return inv_res
+            spend_state, lease = _await_spend_review(
+                runtime, org_id, investigation_id, wf_id, lease,
+                check=lambda: dbos_spend_boundary(runtime_id, org_id, investigation_id, cid, session_row_id), wait=DBOS.sleep,
+            )
+            if spend_state == "rejected":
+                return {"ok": False, "stopped": True, "error": "spend rejected"}
+            lease_epoch = lease["lease_epoch"] if lease else None
             body = inv_res.get("body") or {}
             rc_info = dbos_post_root_cause_step(
                 runtime_id, org_id, investigation_id, cid, body, session_row_id, wf_id, lease_epoch,
@@ -1030,6 +1103,13 @@ class WorkflowRuntime:
         lease_epoch = lease["lease_epoch"] if lease else None
         try:
             with workflow_partition_context(investigation_id):
+                spend_state, lease = _await_spend_review(
+                    self, org_id, investigation_id, wf_id, lease,
+                    check=lambda: _spend_boundary(self, org_id, investigation_id, cid, session_row_id), wait=time.sleep,
+                )
+                if spend_state == "rejected":
+                    return {"ok": False, "stopped": True, "error": "spend rejected"}
+                lease_epoch = lease["lease_epoch"] if lease else None
                 inv_res = self._step_investigate_agent(
                     org_id=org_id,
                     investigation_id=investigation_id,
@@ -1043,6 +1123,13 @@ class WorkflowRuntime:
                 )
                 if not inv_res.get("ok"):
                     return inv_res
+                spend_state, lease = _await_spend_review(
+                    self, org_id, investigation_id, wf_id, lease,
+                    check=lambda: _spend_boundary(self, org_id, investigation_id, cid, session_row_id), wait=time.sleep,
+                )
+                if spend_state == "rejected":
+                    return {"ok": False, "stopped": True, "error": "spend rejected"}
+                lease_epoch = lease["lease_epoch"] if lease else None
                 body = inv_res.get("body") or {}
                 rc_info = self._step_post_root_cause(
                     org_id=org_id,
@@ -1152,13 +1239,25 @@ class WorkflowRuntime:
             investigation_id=investigation_id,
             workflow_id=workflow_id,
             step_name="post_root_cause",
-            fn=lambda sr: self.flow._run_post_root_cause_step(
+            fn=lambda sr: self._post_root_cause_and_release_session(
                 cid, investigation_id, body, session_row_id, sr, turn_id=turn_id
             ),
             worker_id=self.worker_id,
             is_safe=True,
             lease_epoch=lease_epoch,
         )
+
+    def _post_root_cause_and_release_session(self, cid, investigation_id, body, session_row_id, sr, *, turn_id):
+        from .store import sessions
+
+        try:
+            return self.flow._run_post_root_cause_step(
+                cid, investigation_id, body, session_row_id, sr, turn_id=turn_id,
+            )
+        finally:
+            current = sessions.get_session(self.store, self.org_id, session_row_id)
+            if current and current["status"] == "running":
+                sessions.transition_session(self.store, self.org_id, session_row_id, "idle")
 
     def _step_propose_fix(
         self,

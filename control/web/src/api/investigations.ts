@@ -3,7 +3,10 @@ import { api, type Page } from "./client";
 export type InvestigationStatus = "queued" | "running" | "completed" | "failed" | "cancelled";
 export type InvestigationSource = "alert" | "manual" | "worker" | "api" | "slack";
 
+export type InvestigationDecision = "closed" | "escalated" | "would_close" | "would_escalate" | "none";
+
 export interface Investigation {
+  decision?: InvestigationDecision;
   id: string;
   title: string;
   service: string | null;
@@ -86,7 +89,7 @@ export interface StartInvestigation {
 
 const BASE = "/api/v1/investigations";
 
-export const listInvestigations = (query: { scope: "mine" | "all"; cursor?: string; limit?: number }) =>
+export const listInvestigations = (query: { scope: "mine" | "all"; cursor?: string; limit?: number; decision?: InvestigationDecision }) =>
   api.get<Page<Investigation>>(BASE, query);
 /** Opening an investigation also records that the caller viewed it. */
 export const getInvestigation = (id: string) => api.get<InvestigationDetail>(`${BASE}/${id}`);

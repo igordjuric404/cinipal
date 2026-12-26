@@ -297,7 +297,8 @@ def save_number(n: int) -> None:
 
 
 def open_incident(alert: dict, items: list, *, filter_id: str | None = None,
-                  filter_level: str | None = None) -> None:
+                  filter_level: str | None = None, alert_record_id: str | None = None,
+                  investigation_id: str | None = None) -> None:
     name = alert.get("labels", {}).get("alertname", "alert")
     short = re.sub(r"[^a-z0-9]+", "", name.lower())[:40] or "alert"
     os.makedirs(os.path.dirname(STATE_PATH) or ".", exist_ok=True)
@@ -334,7 +335,12 @@ def open_incident(alert: dict, items: list, *, filter_id: str | None = None,
     }
     if filter_id:
         inc.update(filter_id=filter_id, filter_level=filter_level, deep_path=filter_level == "handle_pages")
-    resp = client.chat_postMessage(channel=cid, text=alert_text(alert), blocks=incident_blocks(inc))
+    blocks = incident_blocks(inc)
+    if alert_record_id:
+        blocks.append({"type": "context", "block_id": f"cinipal_alert_record:{alert_record_id}",
+                       "elements": [{"type": "mrkdwn", "text": "Alert linked to Cinipal."}]})
+        inc["investigation_id"] = investigation_id
+    resp = client.chat_postMessage(channel=cid, text=alert_text(alert), blocks=blocks)
     inc["alert_ts"] = resp["ts"]
     inc["alert_message_ts"] = resp["ts"]
     client.conversations_setTopic(channel=cid, topic="Status: investigating")
@@ -402,9 +408,33 @@ async def alert(request: Request):
         for a in body.get("alerts", []):
             fp = a.get("fingerprint", "")
             open_inc = next((i for i in items if i["fingerprint"] == fp and not i["resolved_at"]), None)
-            if a.get("status") == "firing" and open_inc is None and should_open_incident(a, ingest_result):
+            if a.get("status") == "firing" and should_open_incident(a, ingest_result):
                 route = alert_filter_route(a, ingest_result)
-                open_incident(a, items, filter_id=route.get("filter_id"), filter_level=route.get("filter_level"))
+                duplicate_of = route.get("duplicate_of")
+                if duplicate_of:
+                    prior = next((i for i in items if i.get("investigation_id") == duplicate_of), None)
+                    if prior and prior.get("alert_ts"):
+                        channel = prior["channel_id"]
+                        stamp = prior["alert_ts"]
+                        link = f"https://app.slack.com/archives/{channel}/p{stamp.replace('.', '')}"
+                    else:
+                        home = os.environ.get("CINIPAL_PUBLIC_URL", "http://localhost:3100").rstrip("/")
+                        link = f"{home}/investigations/{duplicate_of}"
+                    if open_inc and open_inc.get("alert_ts"):
+                        channel, parent = open_inc["channel_id"], open_inc["alert_ts"]
+                    else:
+                        channel = hub_channel()
+                        parent = client.chat_postMessage(channel=channel, text=alert_text(a))["ts"]
+                    client.chat_postMessage(
+                        channel=channel, thread_ts=parent, text=f"Already investigated. <{link}|See the earlier answer>.",
+                    )
+                    continue
+                if open_inc is not None or route.get("duplicate"):
+                    continue
+                open_incident(
+                    a, items, filter_id=route.get("filter_id"), filter_level=route.get("filter_level"),
+                    alert_record_id=route.get("id"), investigation_id=route.get("investigation_id"),
+                )
             elif a.get("status") == "resolved" and open_inc is not None:
                 resolve_incident(open_inc)
                 open_inc["alert_stopped"] = True

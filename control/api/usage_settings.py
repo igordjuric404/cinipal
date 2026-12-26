@@ -12,7 +12,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, Request
 
 from api.errors import ApiError, ErrorCode
-from app import budget
+from app import budget, spend
 from app.store import MemoryStore, PostgresStore
 
 from ..authz import require
@@ -89,3 +89,16 @@ async def put_usage_settings(
         raise ApiError(ErrorCode.invalid_argument, str(exc)) from exc
 
     return _response_payload(request)
+
+
+@router.get("/api/v1/settings/usage/spend")
+def get_spend_caps(request: Request, admin: User = Depends(require("limits.manage"))):
+    return spend.get_caps(_budget_store(request), admin.org_id)
+
+
+@router.put("/api/v1/settings/usage/spend")
+def put_spend_caps(request: Request, body: dict, admin: User = Depends(require("limits.manage"))):
+    try:
+        return spend.set_caps(_budget_store(request), admin.org_id, **body)
+    except (TypeError, ValueError) as exc:
+        raise ApiError(ErrorCode.invalid_argument, str(exc)) from exc

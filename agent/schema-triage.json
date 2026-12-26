@@ -3,13 +3,45 @@
   "type": "object",
   "additionalProperties": false,
   "required": [
+    "outcome",
     "verdict",
+    "verdict_basis",
     "impact",
     "fixes",
     "matched_finding",
     "root_cause_key"
   ],
+  "allOf": [
+    {"if": {"required": ["outcome"]}, "then": {"required": ["reason", "evidence", "impact_reason", "runbook_used"]}},
+    {"if": {"required": ["outcome"], "properties": {"outcome": {"const": "group"}}},
+     "then": {"required": ["group_with"], "properties": {"group_with": {"type": "string", "minLength": 1}}}},
+    {"if": {"required": ["outcome"], "properties": {"outcome": {"const": "route"}}},
+     "then": {"required": ["route_to"], "properties": {"route_to": {"type": "string", "minLength": 1}}}}
+  ],
   "properties": {
+    "outcome": {"enum": ["silence", "group", "route", "deeper"]},
+    "group_with": {"type": ["string", "null"]},
+    "route_to": {"type": ["string", "null"]},
+    "impact_reason": {"type": "string", "minLength": 1},
+    "runbook_used": {"type": ["string", "null"]},
+    "evidence": {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 1},
+    "reason": {"type": "string", "minLength": 1},
+    "decision": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["outcome", "reason", "evidence_ids"],
+      "properties": {
+        "outcome": {"enum": ["close", "escalate"]},
+        "reason": {"type": "string", "minLength": 1},
+        "evidence_ids": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+
+    "verdict_basis": {
+      "type": "array",
+      "minItems": 1,
+      "items": {"enum": ["telemetry", "prior_investigation", "linked_ticket", "channel_context"]}
+    },
     "verdict": {
       "type": "string",
       "enum": [

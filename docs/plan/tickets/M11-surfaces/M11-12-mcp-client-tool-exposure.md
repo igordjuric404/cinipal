@@ -3,7 +3,7 @@ id: M11-12
 title: MCP client: tool exposure limits, description rules and Blocked list
 epic: M11
 priority: P1
-status: todo
+status: done
 size: S
 depends_on: [M11-11, M02-01]
 reqs: [REQ-INT-168, REQ-INT-169, REQ-INT-170]

@@ -2,6 +2,8 @@
 
 import uuid
 
+from psycopg.types.json import Jsonb
+
 from .db import now_utc, str_uuid
 
 ORIGINS: tuple[str, ...] = ("slack", "web", "api", "mcp")
@@ -22,7 +24,7 @@ _INV_COLS = (
     "alert_record_id, trigger_class, trigger_source, starter_id, "
     "parent_investigation_id, parent_id, reinvestigation_of, metered, origin, name, started_at, "
     "root_cause_key, investigation_mode, metered_as, created_at, updated_at, closed_at, "
-    "stop_requested, stop_requested_at, stop_requested_by"
+    "stop_requested, stop_requested_at, stop_requested_by, triage_outcome, triage_reason"
 )
 
 
@@ -79,6 +81,8 @@ def _norm_investigation(row: dict) -> dict:
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
         "closed_at": row["closed_at"],
+        "triage_outcome": row.get("triage_outcome"),
+        "triage_reason": row.get("triage_reason"),
         "stop_requested": bool(row.get("stop_requested", False)),
         "stop_requested_at": row.get("stop_requested_at"),
         "stop_requested_by": row.get("stop_requested_by"),
@@ -778,3 +782,74 @@ __all__ = [
     "str_uuid",
     "update_investigation",
 ]
+
+
+def page_investigations(store, org_id, *, owner_id=None, since=None, until=None, labels=None,
+                        cursor=None, limit=50, decision=None):
+    """Page newest first with an exclusive (created_at, id) cursor."""
+    labels = labels or {}
+    if store.is_memory:
+        with store.db.lock:
+            rows = []
+            for row in store.db.investigations.values():
+                if row["org_id"] != org_id or (owner_id is not None and row["owner_id"] != owner_id):
+                    continue
+                key = (row["created_at"], row["id"])
+                alert = store.db.alerts.get(row.get("alert_record_id")) or {}
+                alert_labels = (alert.get("labels") or {}) if alert.get("org_id") == org_id else {}
+                results = [item for item in store.db.page_decisions.values()
+                           if item["org_id"] == org_id and item["investigation_id"] == row["id"]]
+                latest = max(results, key=lambda item: (item["decided_at"], item["id"]), default={})
+                if ((since and key[0] < since) or (until and key[0] > until) or (cursor and key >= cursor)
+                        or any(alert_labels.get(k) != v for k, v in labels.items())
+                        or (decision and (latest.get("decision") or "none") != decision)):
+                    continue
+                rows.append({**_norm_investigation(row), "labels": alert_labels,
+                             "decision": latest.get("decision") or "none"})
+        rows.sort(key=lambda row: (row["created_at"], row["id"]), reverse=True)
+        return rows[:limit + 1]
+    where = ["i.org_id = %s"]
+    params = [org_id]
+    for clause, value in [("i.owner_id = %s", owner_id), ("i.created_at >= %s", since),
+                          ("i.created_at <= %s", until), ("COALESCE(d.decision, 'none') = %s", decision)]:
+        if value is not None:
+            where.append(clause)
+            params.append(value)
+    if labels:
+        where.append("COALESCE(a.labels, '{}'::jsonb) @> %s")
+        params.append(Jsonb(labels))
+    if cursor:
+        where.append("(i.created_at, i.id) < (%s, %s)")
+        params.extend(cursor)
+    with store.connection() as conn:
+        rows = conn.execute(
+            f"""SELECT i.*, COALESCE(a.labels, '{{}}'::jsonb) AS labels, COALESCE(d.decision, 'none') AS decision
+                FROM investigations i
+                LEFT JOIN LATERAL (
+                    SELECT labels FROM alerts WHERE org_id = i.org_id AND id::text = i.alert_record_id
+                    ORDER BY alert_time DESC LIMIT 1
+                ) a ON true
+                LEFT JOIN LATERAL (
+                    SELECT decision FROM decisions WHERE org_id = i.org_id AND investigation_id = i.id
+                    ORDER BY decided_at DESC, id DESC LIMIT 1
+                ) d ON true
+                WHERE {' AND '.join(where)} ORDER BY i.created_at DESC, i.id DESC LIMIT %s""",
+            (*params, limit + 1),
+        ).fetchall()
+    return [{**_norm_investigation(row), "labels": row["labels"], "decision": row["decision"]} for row in rows]
+
+
+def set_triage_outcome(store, org_id, investigation_id, outcome, reason):
+    if outcome not in ("silence", "group", "route", "deeper"):
+        raise ValueError("Invalid triage outcome.")
+    if store.is_memory:
+        with store.db.lock:
+            row = store.db.investigations.get(investigation_id)
+            if row and row["org_id"] == org_id:
+                row.update(triage_outcome=outcome, triage_reason=reason)
+        return
+    with store.connection() as conn:
+        conn.execute(
+            "UPDATE investigations SET triage_outcome = %s, triage_reason = %s WHERE org_id = %s AND id = %s",
+            (outcome, reason, org_id, investigation_id),
+        )

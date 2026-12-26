@@ -652,7 +652,8 @@ export const handlers = [
     const mine = (row: Investigation) =>
       row.started_by?.id === me.id || db.views.has(`${me.id}:${row.id}`) || row.source === "worker";
     const rows = db.investigations.filter((row) => (query.get("scope") === "all" ? visible(me, row) : mine(row)));
-    return paged(rows.map(toListItem), query, 20);
+    const decision = query.get("decision");
+    return paged(rows.filter((row) => !decision || (row.decision ?? "none") === decision).map(toListItem), query, 20);
   }),
   route("post", BASE, { ...RUN, status: 201 }, async ({ me, body }) => {
     const input = await body<ParityStartInvestigation>();

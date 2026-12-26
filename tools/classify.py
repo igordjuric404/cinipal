@@ -98,6 +98,7 @@ def mcp_tool_spec(org_id: str, connection_id: str, tool: Mapping[str, Any]) -> T
         kind=kind,
         classified_by=ClassifiedBy.MCP_HINT,
         input_schema=tool.get("inputSchema"),
+        metadata={"source": f"mcp:{connection_id}", "description": tool.get("description"), "available": True},
         is_mcp=True,
         mcp_confirmed_read_only=(kind is ToolKind.READ),
         destructive_hint=has_destructive_hint(tool),

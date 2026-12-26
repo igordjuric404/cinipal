@@ -587,7 +587,7 @@ def sync_alert_links(store, org_id: str, path: str, alert_rules: list[str] | tup
                 if key[0] == org_id and row["document_id"] == document_id and key[1] not in wanted:
                     del store.db.knowledge_alert_links[key]
             for rule in wanted:
-                store.db.knowledge_alert_links[(org_id, rule)] = {
+                store.db.knowledge_alert_links[(org_id, rule, document_id)] = {
                     "org_id": org_id,
                     "alert_rule": rule,
                     "document_id": document_id,
@@ -611,8 +611,7 @@ def sync_alert_links(store, org_id: str, path: str, alert_rules: list[str] | tup
                     """
                     INSERT INTO knowledge_alert_links (org_id, alert_rule, document_id)
                     VALUES (%s, %s, %s)
-                    ON CONFLICT (org_id, alert_rule)
-                    DO UPDATE SET document_id = EXCLUDED.document_id
+                    ON CONFLICT (org_id, alert_rule, document_id) DO NOTHING
                     """,
                     (org_id, rule, document_id),
                 )
@@ -620,78 +619,47 @@ def sync_alert_links(store, org_id: str, path: str, alert_rules: list[str] | tup
 
 
 def alert_link(store, org_id: str, alert_rule: str) -> dict | None:
-    rule = clean_alert_rule(alert_rule)
-    if not rule:
+    docs = linked_documents_for_alert(store, org_id, alert_rule)
+    if not docs:
         return None
-    if store.is_memory:
-        with store.db.lock:
-            row = store.db.knowledge_alert_links.get((org_id, rule))
-            return dict(row) if row else None
-    with store.connection() as conn:
-        row = conn.execute(
-            "SELECT org_id, alert_rule, document_id FROM knowledge_alert_links WHERE org_id = %s AND alert_rule = %s",
-            (org_id, rule),
-        ).fetchone()
-    if not row:
-        return None
-    return {"org_id": str(row["org_id"]), "alert_rule": row["alert_rule"], "document_id": str(row["document_id"])}
+    return {"org_id": org_id, "alert_rule": docs[0]["alert_rule"], "document_id": docs[0]["document_id"]}
 
 
 def linked_document_for_alert(store, org_id: str, alert_rule: str) -> dict | None:
-    """The active document linked to an alert, with its current body."""
+    """Prefer a runbook as the primary link for older callers."""
+    rows = linked_documents_for_alert(store, org_id, alert_rule)
+    return rows[0] if rows else None
+
+
+def linked_documents_for_alert(store, org_id: str, alert_rule: str) -> list[dict]:
     rule = clean_alert_rule(alert_rule)
     if not rule:
-        return None
-    link = alert_link(store, org_id, rule)
-    if not link:
-        return None
-    document_id = link["document_id"]
-
+        return []
     if store.is_memory:
         with store.db.lock:
-            doc = next(
-                (row for row in store.db.knowledge_documents.values()
-                 if row["org_id"] == org_id and row["id"] == document_id),
-                None,
-            )
-            if not doc or doc.get("status") not in PUBLISHED_STATUSES:
-                return None
-            versions = [
-                row for row in store.db.knowledge_versions
-                if row["org_id"] == org_id and row["document_id"] == document_id and row["version"] == doc["version"]
-            ]
-            if not versions:
-                return None
-            return {
-                "document_id": document_id,
-                "alert_rule": rule,
-                "path": doc["path"],
-                "title": doc["title"],
-                "summary": doc.get("summary") or "",
-                "text": versions[-1]["body"],
-            }
-
-    with store.connection() as conn:
-        row = conn.execute(
-            """
-            SELECT d.id AS document_id, d.path, d.title, d.summary, v.body
-            FROM knowledge_alert_links l
-            JOIN knowledge_documents d ON d.id = l.document_id AND d.org_id = l.org_id
-            JOIN knowledge_versions v ON v.document_id = d.id AND v.version = d.version
-            WHERE l.org_id = %s AND l.alert_rule = %s AND d.status IN ('active', 'published')
-            """,
-            (org_id, rule),
-        ).fetchone()
-    if not row:
-        return None
-    return {
-        "document_id": str(row["document_id"]),
-        "alert_rule": rule,
-        "path": row["path"],
-        "title": row["title"],
-        "summary": row.get("summary") or "",
-        "text": row["body"],
-    }
+            linked = {row["document_id"] for row in store.db.knowledge_alert_links.values()
+                      if row["org_id"] == org_id and row["alert_rule"] == rule}
+            versions = {(row["document_id"], row["version"]): row["body"] for row in store.db.knowledge_versions
+                        if row["org_id"] == org_id and row["document_id"] in linked}
+            rows = [{**doc, "document_id": doc["id"], "body": versions[(doc["id"], doc["version"])]}
+                    for doc in store.db.knowledge_documents.values()
+                    if doc["org_id"] == org_id and doc["status"] in PUBLISHED_STATUSES
+                    and (doc["id"], doc["version"]) in versions]
+    else:
+        with store.connection() as conn:
+            rows = conn.execute(
+                """SELECT d.id AS document_id, d.path, d.kind, d.title, d.summary, v.body
+                   FROM knowledge_alert_links l
+                   JOIN knowledge_documents d ON d.id = l.document_id AND d.org_id = l.org_id
+                   JOIN knowledge_versions v ON v.document_id = d.id AND v.version = d.version AND v.org_id = d.org_id
+                   WHERE l.org_id = %s AND l.alert_rule = %s AND d.status IN ('active', 'published')""",
+                (org_id, rule),
+            ).fetchall()
+    return [
+        {"document_id": str(row["document_id"]), "alert_rule": rule, "path": row["path"],
+         "title": row["title"], "summary": row.get("summary") or "", "text": row["body"]}
+        for row in sorted(rows, key=lambda row: (row["kind"] != "runbook", row["path"]))
+    ]
 
 
 def split_search_text(text: str) -> str:

@@ -1,7 +1,6 @@
 """Investigation budgets and limits (M02-11, REQ-INT-291).
 
-Counts investigations in two separate classes (`triage` and `deep`) across `hour`
-and `day` UTC windows, backed by `org_settings.usage_limits` (JSONB) and
+Counts investigations in two separate classes (`triage` and `deep`) across a rolling hour and a UTC day, backed by `org_settings.usage_limits` (JSONB) and
 `investigation_budget_counters` (Postgres / MemoryStore).
 """
 
@@ -17,6 +16,7 @@ from .store.db import now_utc, to_iso
 
 BUDGET_CLASSES = ("triage", "deep")
 BUDGET_WINDOWS = ("hour", "day")
+ROLLING_HOUR = timedelta(hours=1)
 
 DEFAULT_USAGE_LIMITS: dict[str, dict[str, int]] = {
     "triage": {"hour": 250, "day": 750},
@@ -194,163 +194,103 @@ def set_usage_limits(
     return {cls: dict(w) for cls, w in merged.items()}
 
 
-def get_budget_usage(
-    store,
-    org_id: str,
-    *,
-    now: datetime | None = None,
-) -> dict[str, dict[str, dict[str, Any]]]:
-    """Return current counts, limits, and reset times for both classes and windows."""
-    utc = _ensure_utc(now)
-    bounds = {w: window_bounds(utc, w) for w in BUDGET_WINDOWS}
-    limits = get_usage_limits(store, org_id)
+def _window_counts(charges, utc, day_count):
+    return {
+        "hour": (len(charges), (charges[0] + ROLLING_HOUR) if charges else utc + ROLLING_HOUR),
+        "day": (day_count, window_bounds(utc, "day")[1]),
+    }
 
-    counts: dict[tuple[str, str], int] = {}
+
+def _read_counts(conn, org_id, cls, utc):
+    day_start, _ = window_bounds(utc, "day")
+    charges = conn.execute(
+        """SELECT charged_at FROM investigation_budget_charges
+           WHERE org_id = %s AND class = %s AND charged_at > %s AND charged_at <= %s
+           ORDER BY charged_at""", (org_id, cls, utc - ROLLING_HOUR, utc),
+    ).fetchall()
+    daily = conn.execute(
+        """SELECT count FROM investigation_budget_counters
+           WHERE org_id = %s AND class = %s AND "window" = 'day' AND window_start = %s""",
+        (org_id, cls, day_start),
+    ).fetchone()
+    return _window_counts([row["charged_at"] for row in charges], utc, daily["count"] if daily else 0)
+
+
+def _memory_counts(store, org_id, cls, utc):
+    day_start, _ = window_bounds(utc, "day")
+    daily = store.db.investigation_budget_counters.get((org_id, cls, "day", day_start))
+    charges = store.db.investigation_budget_charges.get((org_id, cls), [])
+    return _window_counts(sorted(stamp for stamp in charges if utc - ROLLING_HOUR < stamp <= utc),
+                          utc, daily["count"] if daily else 0)
+
+
+def get_budget_usage(store, org_id: str, *, now: datetime | None = None) -> dict:
+    utc = _ensure_utc(now)
+    limits = get_usage_limits(store, org_id)
     if store.is_memory:
         with store.db.lock:
-            for cls in BUDGET_CLASSES:
-                for w in BUDGET_WINDOWS:
-                    start, _ = bounds[w]
-                    row = store.db.investigation_budget_counters.get((org_id, cls, w, start))
-                    counts[(cls, w)] = int(row["count"]) if row else 0
+            counts = {cls: _memory_counts(store, org_id, cls, utc) for cls in BUDGET_CLASSES}
     else:
         with store.connection() as conn:
-            for cls in BUDGET_CLASSES:
-                for w in BUDGET_WINDOWS:
-                    start, _ = bounds[w]
-                    row = conn.execute(
-                        """
-                        SELECT count FROM investigation_budget_counters
-                        WHERE org_id = %s AND class = %s AND "window" = %s AND window_start = %s
-                        """,
-                        (org_id, cls, w, start),
-                    ).fetchone()
-                    counts[(cls, w)] = int(row["count"]) if row else 0
-
-    result: dict[str, dict[str, dict[str, Any]]] = {}
-    for cls in BUDGET_CLASSES:
-        result[cls] = {}
-        for w in BUDGET_WINDOWS:
-            start, resets = bounds[w]
-            limit_val = limits[cls][w]
-            used = counts[(cls, w)]
-            result[cls][w] = {
-                "count": used,
-                "limit": limit_val,
-                "remaining": max(0, limit_val - used),
-                "window_start": to_iso(start),
-                "resets_at": to_iso(resets),
+            counts = {cls: _read_counts(conn, org_id, cls, utc) for cls in BUDGET_CLASSES}
+    return {
+        cls: {
+            window: {
+                "count": count,
+                "limit": limits[cls][window],
+                "remaining": max(0, limits[cls][window] - count),
+                "window_start": to_iso(utc - ROLLING_HOUR if window == "hour" else window_bounds(utc, "day")[0]),
+                "resets_at": to_iso(reset),
             }
-    return result
+            for window, (count, reset) in windows.items()
+        }
+        for cls, windows in counts.items()
+    }
 
 
-def check_and_take(
-    store,
-    org_id: str,
-    budget_class: str,
-    now: datetime | None = None,
-) -> BudgetCheckResult:
-    """Atomically check and increment hourly and daily budget counters for `(org_id, budget_class)`.
+def _budget_result(cls, counts, limits):
+    for window in BUDGET_WINDOWS:
+        count, resets = counts[window]
+        limit = limits[cls][window]
+        if count >= limit:
+            return BudgetCheckResult(False, cls, window, limit, count, resets)
+    return BudgetCheckResult(True, cls)
 
-    If either window (`hour`, then `day`) is at or above its configured limit, neither
-    counter is incremented and a refused `BudgetCheckResult(allowed=False, window=..., limit=...)`
-    is returned.
-    """
+
+def check_and_take(store, org_id: str, budget_class: str, now: datetime | None = None) -> BudgetCheckResult:
+    """Atomically charge both the rolling hour and UTC day, or neither."""
     cls = _check_class(budget_class)
     utc = _ensure_utc(now)
-    bounds = {w: window_bounds(utc, w) for w in BUDGET_WINDOWS}
-
+    day_start, _ = window_bounds(utc, "day")
     if store.is_memory:
         with store.db.lock:
-            row = store.db.org_settings.get(org_id)
-            limits = _stored_limits_from_raw(row.get("usage_limits") if row else None)
-            cls_limits = limits[cls]
-
-            for w in BUDGET_WINDOWS:
-                start, resets = bounds[w]
-                counter = store.db.investigation_budget_counters.get((org_id, cls, w, start))
-                current = int(counter["count"]) if counter else 0
-                limit_val = cls_limits[w]
-                if current >= limit_val:
-                    return BudgetCheckResult(
-                        allowed=False,
-                        budget_class=cls,
-                        window=w,
-                        limit=limit_val,
-                        count=current,
-                        resets_at=resets,
-                    )
-
-            for w in BUDGET_WINDOWS:
-                start, _ = bounds[w]
-                key = (org_id, cls, w, start)
-                counter = store.db.investigation_budget_counters.get(key)
-                if counter is None:
-                    store.db.investigation_budget_counters[key] = {
-                        "org_id": org_id,
-                        "class": cls,
-                        "window": w,
-                        "window_start": start,
-                        "count": 1,
-                    }
-                else:
-                    counter["count"] = int(counter["count"]) + 1
-
-            return BudgetCheckResult(allowed=True, budget_class=cls)
-
+            settings = store.db.org_settings.get(org_id) or {}
+            result = _budget_result(cls, _memory_counts(store, org_id, cls, utc),
+                                    _stored_limits_from_raw(settings.get("usage_limits")))
+            if result.allowed:
+                charges = store.db.investigation_budget_charges.setdefault((org_id, cls), [])
+                charges[:] = [stamp for stamp in charges if stamp > utc - ROLLING_HOUR]
+                charges.append(utc)
+                day_key = (org_id, cls, "day", day_start)
+                counter = store.db.investigation_budget_counters.setdefault(day_key, {"count": 0})
+                counter["count"] += 1
+            return result
     with store.connection() as conn:
-        settings_row = conn.execute(
-            "SELECT usage_limits FROM org_settings WHERE org_id = %s",
-            (org_id,),
-        ).fetchone()
-        limits = _stored_limits_from_raw(settings_row["usage_limits"] if settings_row else None)
-        cls_limits = limits[cls]
-
-        locked_counts: dict[str, int] = {}
-        for w in BUDGET_WINDOWS:
-            start, _ = bounds[w]
+        conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s), hashtext(%s))", (org_id, "budget:" + cls))
+        settings = conn.execute("SELECT usage_limits FROM org_settings WHERE org_id = %s", (org_id,)).fetchone() or {}
+        result = _budget_result(cls, _read_counts(conn, org_id, cls, utc),
+                                _stored_limits_from_raw(settings.get("usage_limits")))
+        if result.allowed:
             conn.execute(
-                """
-                INSERT INTO investigation_budget_counters (org_id, class, "window", window_start, count)
-                VALUES (%s, %s, %s, %s, 0)
-                ON CONFLICT (org_id, class, "window", window_start) DO NOTHING
-                """,
-                (org_id, cls, w, start),
+                """DELETE FROM investigation_budget_charges WHERE org_id = %s AND class = %s AND charged_at <= %s""",
+                (org_id, cls, utc - ROLLING_HOUR),
             )
-            counter_row = conn.execute(
-                """
-                SELECT count FROM investigation_budget_counters
-                WHERE org_id = %s AND class = %s AND "window" = %s AND window_start = %s
-                FOR UPDATE
-                """,
-                (org_id, cls, w, start),
-            ).fetchone()
-            locked_counts[w] = int(counter_row["count"]) if counter_row else 0
-
-        for w in BUDGET_WINDOWS:
-            _, resets = bounds[w]
-            current = locked_counts[w]
-            limit_val = cls_limits[w]
-            if current >= limit_val:
-                conn.rollback()
-                return BudgetCheckResult(
-                    allowed=False,
-                    budget_class=cls,
-                    window=w,
-                    limit=limit_val,
-                    count=current,
-                    resets_at=resets,
-                )
-
-        for w in BUDGET_WINDOWS:
-            start, _ = bounds[w]
+            conn.execute("INSERT INTO investigation_budget_charges VALUES (%s, %s, %s)", (org_id, cls, utc))
             conn.execute(
-                """
-                UPDATE investigation_budget_counters
-                SET count = count + 1
-                WHERE org_id = %s AND class = %s AND "window" = %s AND window_start = %s
-                """,
-                (org_id, cls, w, start),
+                """INSERT INTO investigation_budget_counters (org_id, class, "window", window_start, count)
+                   VALUES (%s, %s, 'day', %s, 1)
+                   ON CONFLICT (org_id, class, "window", window_start)
+                   DO UPDATE SET count = investigation_budget_counters.count + 1""",
+                (org_id, cls, day_start),
             )
-
-        return BudgetCheckResult(allowed=True, budget_class=cls)
+        return result

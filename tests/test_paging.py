@@ -309,3 +309,61 @@ def test_paging_connections_migration_has_required_columns():
     for column in ("org_id", "provider", "write_enabled", "token_ref", "status", "last_test_at"):
         assert column in lowered
     assert "org_id uuid not null" in lowered
+
+
+@pytest.mark.parametrize("approved,late", [(True, False), (False, False), (True, True)])
+def test_live_paging_close_requires_m03_approval_before_timeout(approved, late, approvers):
+    from unittest.mock import MagicMock
+
+    from app import approvals
+    from app.actor import ActorResult
+    from app.eventlog import EventLog
+    from app.flow import Flow
+    from app.paging.decisions import dispatch_approved_close, recommend
+    from app.store import investigations, ledger, proposals
+
+    stamp = datetime(2026, 12, 26, 12, tzinfo=timezone.utc)
+    clock = [stamp]
+    store = MemoryStore()
+    inv = investigations.create_investigation(store, ORG, slack_channel_id="C1")
+    http = FakePagerDutyHttp()
+    adapter = _adapter(http, write_enabled=True)
+    store_paging.upsert_connection(store, ORG, provider="pagerduty")
+    store_paging.set_live_enabled(store, ORG, True)
+    store_paging.set_write_enabled(store, ORG, True)
+    write_access.set_write_access(store, ORG, True, actor_id="admin")
+    write_access.set_action_allowed(store, ORG, "pagerduty_resolve", True, actor_id="admin")
+    page = "PDINC001"
+    route_incoming_page(adapter, page, store=store, org_id=ORG, filter_level="handle_pages", now=stamp)
+    evidence = ledger.add_evidence(
+        store, ORG, inv["id"], source="prometheus", tool="prom_query_range", query_text="up",
+        range_start=stamp, range_end=stamp, result_hash="test-result", result={"kind": "metric"},
+    )
+    row = recommend(
+        store, ORG, inv["id"], alert_id="alert-1", page_id=page, fired_at=stamp, channel_id="C1",
+        recommendation={"outcome": "close", "reason": "Recovery confirmed", "evidence_ids": [evidence["id"]]},
+        clock=lambda: clock[0],
+    )
+    proposal = row["approval_request_id"]
+    assert proposal and row["decision"] == "none"
+    assert dispatch_approved_close(adapter, store, ORG, proposal, clock=lambda: clock[0]) is None
+    if late:
+        clock[0] += timedelta(minutes=31)
+    if approved:
+        slack = MagicMock()
+        slack.chat_postMessage.return_value = {"ts": "2.0"}
+        flow = Flow(slack, "UBOT", "BBOT", EventLog(store=store, org_id=ORG), store=store,
+                    org_id=ORG, paging_adapter=adapter, clock=lambda: clock[0])
+        actor = approvals.Actor("admin", ActorResult(
+            mapped=True, is_bot=False, user_id="admin", org_id=ORG, role="admin", can_approve=True,
+        ), "Admin")
+        outcome = approvals.approve(proposal, actor, "web", flow=flow, background=False)
+        assert outcome.state == ("refused" if late else "approved")
+    if not approved or late:
+        clock[0] = stamp + timedelta(minutes=31)
+        assert on_paging_timeout(adapter, page, store=store, org_id=ORG, now=clock[0]).paged_person
+    writes = [call for call in http.calls if call[0] == "PUT"]
+    assert len(writes) == int(approved and not late)
+    if writes:
+        assert proposals.get_proposal(store, ORG, proposal)["state"] == "executed"
+        assert dispatch_approved_close(adapter, store, ORG, proposal, clock=lambda: clock[0]) is None

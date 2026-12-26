@@ -3,7 +3,7 @@ id: M08-10
 title: Shadow mode: Would close and Would escalate
 epic: M08
 priority: P1
-status: todo
+status: done
 size: S
 depends_on: [M03-08, M08-09]
 reqs: [REQ-ENG-013, REQ-WF-013, REQ-VIS-163]

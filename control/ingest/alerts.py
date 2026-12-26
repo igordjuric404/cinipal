@@ -24,6 +24,7 @@ from fastapi.responses import JSONResponse
 
 from app.audit_redact import is_sensitive_header, redact_secrets
 from app.store import investigations as inv_repo
+from app.store import alerts as investigation_alerts
 
 from .filters import evaluate_alert_filters
 from .store import (
@@ -451,6 +452,12 @@ def _associate_investigation(
         return record
 
     if record.action == "fire" and auto_investigate:
+        # Keep the original callback behavior for isolated test/embedded stores.
+        if not inv_store.is_memory or hasattr(inv_store.db, "alert_links"):
+            reused = investigation_alerts.duplicate_answer(inv_store, org_id, record)
+            if reused:
+                investigation_alerts.link_answer(inv_store, org_id, record.id, reused, "duplicate")
+                return record
         alert_name = str(record.labels.get("alertname") or record.source_id)
         inv = inv_repo.create_investigation(
             inv_store,
@@ -550,6 +557,7 @@ async def ingest_alert_webhook(connection_id: str, request: Request) -> Response
                 matched_filter_ids=decision.matched_ids,
                 dropped=decision.level == "off" and item.action != "resolve",
             )
+            reused_answer = None
             if created and record is not None:
                 stored_count += 1
                 record = _associate_investigation(
@@ -559,7 +567,11 @@ async def ingest_alert_webhook(connection_id: str, request: Request) -> Response
                     record,
                     auto_investigate=decision.auto_investigate,
                 )
-                if callable(on_alert):
+                if decision.auto_investigate and record.action == "fire" and record.investigation_id is None:
+                    inv_store = getattr(getattr(request.app.state, "store", None), "db", None)
+                    if inv_store is not None:
+                        reused_answer = investigation_alerts.duplicate_answer(inv_store, org_id, record)
+                if callable(on_alert) and not reused_answer:
                     on_alert(record)
             else:
                 duplicate_count += 1
@@ -580,7 +592,8 @@ async def ingest_alert_webhook(connection_id: str, request: Request) -> Response
                     "filter_mode": decision.mode,
                     "dropped": record.dropped if record is not None else False,
                     "slack_channel_pattern": decision.slack_channel_pattern,
-                    "duplicate": not created,
+                    "duplicate": not created or bool(reused_answer),
+                    "duplicate_of": reused_answer,
                 }
             )
 

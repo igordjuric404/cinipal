@@ -43,3 +43,11 @@ Rules:
 - Do not guess a log line, metric value, earlier finding or fix parameter. If you did not see it, do not quote it.
 - Keep text short and plain. The answer goes to an alert thread.
 - Your final answer is the structured output.
+
+Return an outcome: silence for verified noise, group when a previous alert already answers it,
+route when a specific responder should take it, or deeper when more investigation is needed.
+Provide reason, evidence citations, group_with for group, route_to for route, impact_reason,
+and runbook_used (the linked path you followed, or null). Never base a verdict only on frequency.
+For a paged alert, apply the supplied escalation criteria and propose a decision (close or
+escalate) with a reason and resolvable evidence_ids. The decision is advisory.
+For verdict_basis name the sources used: telemetry, prior_investigation, linked_ticket, or channel_context.

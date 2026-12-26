@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import base64
 import json
+import threading
 import uuid
 from datetime import datetime, timedelta, timezone
+from collections.abc import Callable
 from typing import Any
 
 import jsonschema
@@ -41,21 +43,27 @@ def validate_report_content(content: dict[str, Any]) -> None:
     jsonschema.validate(instance=content, schema=INVESTIGATION_REPORT_SCHEMA)
 
 
-def _encode_cursor(offset: int) -> str:
-    return base64.urlsafe_b64encode(json.dumps({"offset": offset}).encode("utf-8")).decode("ascii")
+def _encode_cursor(created_at: datetime, canvas_id: str) -> str:
+    payload = {"created_at": created_at.isoformat(), "canvas_id": canvas_id}
+    return base64.urlsafe_b64encode(json.dumps(payload).encode()).decode("ascii")
 
 
-def _decode_cursor(cursor: str | None) -> int:
+def _decode_cursor(cursor: str | None) -> tuple[datetime, str] | int | None:
     if not cursor:
-        return 0
+        return None
     try:
         raw = json.loads(base64.urlsafe_b64decode(cursor.encode("ascii")).decode("utf-8"))
-        offset = int(raw["offset"])
-        if offset < 0:
-            raise ValueError("negative offset")
-        return offset
-    except Exception as exc:
-        raise ApiError(ErrorCode.invalid_argument, f"Invalid cursor: {exc}") from exc
+        if "offset" in raw:  # Existing cursors retain their original behavior.
+            offset = int(raw["offset"])
+            if offset < 0:
+                raise ValueError("negative offset")
+            return offset
+        stamp = datetime.fromisoformat(raw["created_at"])
+        if stamp.tzinfo is None:
+            raise ValueError("missing time zone")
+        return stamp, str(uuid.UUID(raw["canvas_id"]))
+    except (ValueError, TypeError, KeyError) as exc:
+        raise ApiError(ErrorCode.invalid_argument, "Invalid cursor.") from exc
 
 
 def _parse_iso_dt(value: str | None, *, default: datetime) -> datetime:
@@ -73,7 +81,8 @@ def _parse_iso_dt(value: str | None, *, default: datetime) -> datetime:
 class InMemoryInvestigationRepository:
     """In-memory repository behind the M11-03 REST API for investigations and report versions."""
 
-    def __init__(self, *, public_url: str = "https://cinipal.local") -> None:
+    def __init__(self, *, public_url: str = "https://cinipal.local",
+                 admit_run: Callable[[str], None] | None = None) -> None:
         self.public_url = public_url.rstrip("/")
         self._investigations: dict[str, dict[str, Any]] = {}
         self._alerts: dict[tuple[str, str], dict[str, Any]] = {}
@@ -81,6 +90,28 @@ class InMemoryInvestigationRepository:
         self._followups: dict[str, list[dict[str, Any]]] = {}
         self._revisions: dict[str, list[dict[str, Any]]] = {}
         self.running_ids: set[str] = set()
+        self._running_lock = threading.Lock()
+        self._admit_run = admit_run
+
+    def _mark_running(self, org_id: str, canvas_id: str, record=None) -> None:
+        with self._running_lock:
+            if canvas_id not in self.running_ids:
+                active = sum(self._investigations[active_id]["org_id"] == org_id for active_id in self.running_ids)
+                if active >= 15:
+                    raise ApiError(ErrorCode.resource_exhausted, "Organization concurrency cap (15) reached.",
+                                   retry_after=30)
+            if record is not None:
+                self._investigations[canvas_id] = record
+            self.running_ids.add(canvas_id)
+
+    def reserve_followup(self, org_id: str, canvas_id: str) -> None:
+        self.get_investigation(org_id, canvas_id)
+        self._mark_running(org_id, canvas_id)
+
+    def release_running(self, canvas_id: str) -> None:
+        with self._running_lock:
+            self.running_ids.discard(canvas_id)
+
 
     def register_alert(self, org_id: str, alert_id: str, *, name: str, labels: dict[str, str] | None = None) -> None:
         self._alerts[(org_id, alert_id)] = {
@@ -137,8 +168,9 @@ class InMemoryInvestigationRepository:
             "mttr_metrics": None,
             "reports": {},
         }
-        self._investigations[canvas_id] = rec
-        self.running_ids.add(canvas_id)
+        if self._admit_run is not None:
+            self._admit_run(org_id)
+        self._mark_running(org_id, canvas_id, rec)
         # Enqueue asynchronously; never run the agent inline in the REST handler.
         self.enqueued_jobs.append(
             {
@@ -165,13 +197,17 @@ class InMemoryInvestigationRepository:
         ts = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
         end_dt = _parse_iso_dt(end_time, default=ts)
         start_dt = _parse_iso_dt(start_time, default=end_dt - timedelta(hours=1))
-        offset = _decode_cursor(cursor)
-        page_size = max(1, min(int(limit), 100))
+        after = _decode_cursor(cursor)
+        page_size = max(1, min(int(limit), 200))
         filters = dict(label_filters or {})
 
         matches: list[dict[str, Any]] = []
-        for rec in self._investigations.values():
+        with self._running_lock:
+            records = list(self._investigations.values())
+        for rec in records:
             if rec["org_id"] != org_id:
+                continue
+            if isinstance(after, tuple) and (rec["created_at"], rec["canvasId"]) >= after:
                 continue
             if not (start_dt <= rec["created_at"] <= end_dt):
                 continue
@@ -180,8 +216,12 @@ class InMemoryInvestigationRepository:
             matches.append(rec)
 
         matches.sort(key=lambda r: (r["created_at"], r["canvasId"]), reverse=True)
-        page = matches[offset : offset + page_size]
-        next_cursor = _encode_cursor(offset + page_size) if (offset + page_size) < len(matches) else None
+        offset = after if isinstance(after, int) else 0
+        page = matches[offset:offset + page_size]
+        next_cursor = (
+            _encode_cursor(page[-1]["created_at"], page[-1]["canvasId"])
+            if offset + page_size < len(matches) else None
+        )
         return {
             "items": [
                 {
@@ -241,7 +281,7 @@ class InMemoryInvestigationRepository:
             }
         )
         rec["status"] = "complete"
-        self.running_ids.discard(canvas_id)
+        self.release_running(canvas_id)
         rec["is_complete"] = True
         rec["report_finished_at"] = ts
         rec["mttr_metrics"] = mttr_metrics or {
@@ -280,6 +320,7 @@ class InMemoryInvestigationRepository:
             "created_at": ts.isoformat(),
             "turn": "ask",
         }
+        self.reserve_followup(org_id, canvas_id)
         self._followups.setdefault(canvas_id, []).append(item)
         self.enqueued_jobs.append(
             {
@@ -331,7 +372,7 @@ class InMemoryInvestigationRepository:
         rec["is_complete"] = True
         rec["report_finished_at"] = ts
         rec["final_findings"] = revision
-        self.running_ids.discard(canvas_id)
+        self.release_running(canvas_id)
         return {
             "ok": True,
             "changed": True,

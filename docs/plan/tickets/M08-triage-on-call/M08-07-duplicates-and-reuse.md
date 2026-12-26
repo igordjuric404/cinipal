@@ -3,7 +3,7 @@ id: M08-07
 title: Duplicate fires and shared root-cause reuse
 epic: M08
 priority: P1
-status: todo
+status: review
 size: S
 depends_on: [M08-06, M05-04]
 reqs: [REQ-ENG-033, REQ-VIS-029, REQ-WF-027, REQ-WF-033]

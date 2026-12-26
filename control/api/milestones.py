@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, Request
 
 from api.errors import ApiError, ErrorCode
 from app.milestones import get_milestones
-from app.store import investigations
+from app.store import decisions, investigations
 
 from ..authz import require
 from ..store import User
@@ -34,6 +34,7 @@ def read_milestones(
         raise ApiError(ErrorCode.not_found, "Investigation not found.")
     return {
         **payload,
+        "conclusion": decisions.get_conclusion(store, user.org_id, str(investigation_id)),
         "parent_id": investigation.get("parent_id"),
         "reinvestigation_of": investigation.get("reinvestigation_of"),
     }

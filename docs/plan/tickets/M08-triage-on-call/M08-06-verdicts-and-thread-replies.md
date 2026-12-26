@@ -3,7 +3,7 @@ id: M08-06
 title: Alert-thread replies, verdicts and corrections
 epic: M08
 priority: P1
-status: todo
+status: review
 size: M
 depends_on: [M08-05, M05-04]
 reqs: [REQ-ENG-006, REQ-ENG-096, REQ-WF-025, REQ-WF-026, REQ-WF-028, REQ-WF-037, REQ-VIS-027, REQ-VIS-028]

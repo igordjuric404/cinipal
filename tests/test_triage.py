@@ -27,6 +27,12 @@ ALERT_TEXT = ":rotating_light: *Alert firing: StalePrices*\nLabels: service=orde
 
 def triage_result(**overrides):
     result = {
+        "outcome": "silence",
+        "reason": "Telemetry shows active customer impact.",
+        "evidence": ["metric-1"],
+        "impact_reason": "Checkout uses the affected price cache.",
+        "runbook_used": None,
+        "verdict_basis": ["telemetry"],
         "verdict": "address_now",
         "impact": "Checkout prices can be stale for customers.",
         "fixes": [{
@@ -146,6 +152,8 @@ def test_triage_schema_accepts_a_valid_result_and_rejects_bad_verdicts():
     for verdict in ("urgent", "", "address-later"):
         with pytest.raises(jsonschema.ValidationError):
             jsonschema.validate(instance=triage_result(verdict=verdict), schema=schema)
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate(instance=triage_result(verdict_basis=["frequency"]), schema=schema)
     assert schema["properties"]["verdict"]["enum"] == [
         "address_now", "address_soon", "alert_needs_update",
     ]
@@ -211,7 +219,7 @@ def test_reuse_decision_accepts_an_exact_kb_entry_bridge():
 
 
 def test_triage_message_has_verdict_impact_fixes_button_and_escape():
-    result = triage_result(impact="Customer impact <!channel> xoxb-secret")
+    result = triage_result(outcome="deeper", impact="Customer impact <!channel> xoxb-secret")
     text, blocks = M.triage_message(result, "inv-1")
     assert "*Verdict:* Address Now" in text
     assert "Customer impact &lt;!channel&gt; [redacted]" in text

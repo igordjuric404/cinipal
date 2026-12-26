@@ -224,7 +224,7 @@ def test_standin_routes_firing_alert_and_passes_filter_to_connector(world, tmp_p
             "filter_mode": "always_deep" if level == "handle_pages" else "adaptive",
             "alert_message_ts": "10.01",
         }
-        assert route == expected
+        assert route == {**expected, "alert_record_id": store.find_alert(ORG, "fp-1").id}
         for key in ("filter_id", "filter_level", "deep_path"):
             assert incident[key] == route[key]
     else:

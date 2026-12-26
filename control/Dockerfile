@@ -33,6 +33,7 @@ COPY connector/app/messages.py ./app/messages.py
 COPY connector/app/audit_redact.py ./app/audit_redact.py
 COPY connector/app/audit.py ./app/audit.py
 COPY connector/app/budget.py ./app/budget.py
+COPY connector/app/spend.py ./app/spend.py
 COPY connector/app/caps.py ./app/caps.py
 COPY connector/app/causal.py ./app/causal.py
 COPY connector/app/metering.py ./app/metering.py

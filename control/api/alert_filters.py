@@ -28,6 +28,7 @@ APPLY_ACTION = "alert_filter_apply"
 class Conditions(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    alert_rule: NonBlank | None = None
     name: ConditionValue | None = None
     labels: dict[str, ConditionValue] | None = None
     severity: ConditionValue | None = None
@@ -181,3 +182,34 @@ def apply_filter(filter_id: UUID, body: ApplyFilter, request: Request, user: Adm
     if not decision.allowed:
         raise ApiError(ErrorCode.permission_denied, f"Review and apply was blocked: {decision.reason}.")
     return asdict(_change(request, user, filter_id, apply_revision=body.revision))
+
+
+class PagingMode(BaseModel):
+    mode: Literal["shadow", "live"]
+
+
+@router.get("/paging-mode")
+def get_paging_mode(request: Request, user: Admin):
+    from app.store import paging
+
+    connection = paging.get_connection(_audit_store(request), user.org_id)
+    if connection is None:
+        raise ApiError(ErrorCode.not_found, "Paging connection not found.")
+    return {"mode": "live" if connection["live_enabled"] else "shadow"}
+
+
+@router.put("/paging-mode")
+def put_paging_mode(body: PagingMode, request: Request, user: Admin):
+    from app.store import paging, write_access
+
+    store = _audit_store(request)
+    connection = paging.get_connection(store, user.org_id)
+    if connection is None:
+        raise ApiError(ErrorCode.not_found, "Paging connection not found.")
+    if body.mode == "live":
+        gate = write_access.get_settings(store, user.org_id, "pagerduty_resolve")
+        if not (connection["last_test_at"] and connection["status"] == "healthy"
+                and connection["write_enabled"] and gate.write_access and gate.allowed and not gate.blocked):
+            raise ApiError(ErrorCode.permission_denied, "Live paging requires a verified connection and an allowed write policy.")
+    paging.set_live_enabled(store, user.org_id, body.mode == "live", actor_id=user.id)
+    return {"mode": body.mode}

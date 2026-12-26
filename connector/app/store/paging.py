@@ -188,11 +188,21 @@ def set_write_enabled(store, org_id: str, enabled: bool) -> dict[str, Any]:
     return _update_flags(store, org_id, write_enabled=enabled)
 
 
-def set_live_enabled(store, org_id: str, enabled: bool) -> dict[str, Any]:
-    return _update_flags(store, org_id, live_enabled=enabled)
+def set_live_enabled(store, org_id: str, enabled: bool, *, actor_id: str | None = None) -> dict[str, Any]:
+    return _update_flags(store, org_id, live_enabled=enabled, actor_id=actor_id)
 
 
-def _update_flags(store, org_id: str, **flags: bool) -> dict[str, Any]:
+def _update_flags(store, org_id: str, *, actor_id: str | None = None, **flags: bool) -> dict[str, Any]:
+    from ..audit import from_legacy
+    from .events import append_event
+
+    def audit_change(conn=None, memory_locked=False):
+        if actor_id is None:
+            return
+        data = {"user_id": actor_id, "mode": "live" if flags["live_enabled"] else "shadow", "origin": "web"}
+        audit_row = from_legacy(org_id, "", "paging_mode_changed", data).to_row()
+        append_event(store, org_id, incident_id="", type_="paging_mode_changed", data=data,
+                     audit_row=audit_row, conn=conn, memory_locked=memory_locked)
     if store.is_memory:
         with store.db.lock:
             row = store.db.paging_connections.get(org_id)
@@ -200,6 +210,7 @@ def _update_flags(store, org_id: str, **flags: bool) -> dict[str, Any]:
                 raise KeyError(org_id)
             row.update(flags)
             row["updated_at"] = now_utc()
+            audit_change(memory_locked=True)
             return _norm_connection(row)
     assignments = ", ".join(f"{name} = %s" for name in flags)
     values = list(flags.values()) + [org_id]
@@ -208,6 +219,8 @@ def _update_flags(store, org_id: str, **flags: bool) -> dict[str, Any]:
             f"UPDATE paging_connections SET {assignments}, updated_at = now() WHERE org_id = %s RETURNING {_CONN_COLS}",
             values,
         ).fetchone()
+        if row is not None:
+            audit_change(conn=conn)
     if row is None:
         raise KeyError(org_id)
     return _norm_connection(row)

@@ -12,6 +12,9 @@ SESSION_STATUSES: tuple[str, ...] = (
     "cancelled",
 )
 
+ACTIVE_STATUSES = frozenset({"running", "follow_up_running"})
+MAX_ACTIVE_SESSIONS = 15
+
 STARTED_BY_VALUES: tuple[str, ...] = ("alert", "human", "api")
 
 ALLOWED_TRANSITIONS: dict[str, frozenset[str]] = {
@@ -25,6 +28,24 @@ ALLOWED_TRANSITIONS: dict[str, frozenset[str]] = {
 
 class InvalidSessionTransitionError(ValueError):
     """Raised when a session status transition is not allowed."""
+
+
+class SessionCapacityError(RuntimeError):
+    retry_after = 30
+
+
+def _check_capacity(count):
+    if count >= MAX_ACTIVE_SESSIONS:
+        raise SessionCapacityError("Cinipal is busy. Try again in 30 seconds.")
+
+
+def _check_database_capacity(conn, org_id):
+    conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s), hashtext('active sessions'))", (org_id,))
+    row = conn.execute(
+        "SELECT count(*) AS count FROM sessions WHERE org_id = %s AND status IN ('running', 'follow_up_running')",
+        (org_id,),
+    ).fetchone()
+    _check_capacity(row["count"])
 
 
 def validate_status(status: str) -> None:
@@ -75,6 +96,9 @@ def create_session(
     sid = str(uuid.uuid4())
     if store.is_memory:
         with store.db.lock:
+            if status in ACTIVE_STATUSES:
+                _check_capacity(sum(row["org_id"] == org_id and row["status"] in ACTIVE_STATUSES
+                                    for row in store.db.sessions.values()))
             row = {
                 "id": sid,
                 "org_id": org_id,
@@ -88,6 +112,8 @@ def create_session(
             store.db.sessions[sid] = row
             return dict(row)
     with store.connection() as conn:
+        if status in ACTIVE_STATUSES:
+            _check_database_capacity(conn, org_id)
         row = conn.execute(
             """
             INSERT INTO sessions (id, org_id, investigation_id, agent_session_id, status, owner_user_id, started_by)
@@ -223,6 +249,9 @@ def transition_session(store, org_id: str, session_id: str, next_status: str) ->
             if not row or row["org_id"] != org_id:
                 raise KeyError(f"session not found: {session_id}")
             validate_transition(row["status"], next_status)
+            if next_status in ACTIVE_STATUSES and row["status"] not in ACTIVE_STATUSES:
+                _check_capacity(sum(item["org_id"] == org_id and item["status"] in ACTIVE_STATUSES
+                                    for item in store.db.sessions.values()))
             row["status"] = next_status
             row["updated_at"] = now_utc()
             return dict(row)
@@ -239,6 +268,8 @@ def transition_session(store, org_id: str, session_id: str, next_status: str) ->
             if not current:
                 raise KeyError(f"session not found: {session_id}")
             validate_transition(current["status"], next_status)
+            if next_status in ACTIVE_STATUSES and current["status"] not in ACTIVE_STATUSES:
+                _check_database_capacity(conn, org_id)
             row = conn.execute(
                 """
                 UPDATE sessions

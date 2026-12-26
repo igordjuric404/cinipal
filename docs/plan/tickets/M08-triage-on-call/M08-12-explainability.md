@@ -3,7 +3,7 @@ id: M08-12
 title: Explainability: confidence and evidence trail
 epic: M08
 priority: P1
-status: todo
+status: review
 size: S
 depends_on: [M08-09, M06-04, M07-06]
 reqs: [REQ-GOV-262, REQ-GOV-264, REQ-GOV-266]

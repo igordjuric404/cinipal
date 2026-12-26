@@ -47,7 +47,7 @@ then run `make plan`. Tickets that wait on an open decision are not listed as re
 
 ## Board
 
-**167 live tickets in 18 epics** (10 dropped). Requirements done: 585 of 632. todo: 10 · in-progress: 0 · review: 2 · blocked: 0 · needs-attention: 0 · done: 155 · dropped: 10
+**167 live tickets in 18 epics** (10 dropped). Requirements done: 603 of 632. todo: 0 · in-progress: 0 · review: 7 · blocked: 0 · needs-attention: 0 · done: 160 · dropped: 10
 
 | Epic | Title | Phase | Status | Tickets | todo | in progress | review | blocked | attention | done |
 |---|---|---|---|---|---|---|---|---|---|---|
@@ -57,12 +57,12 @@ then run `make plan`. Tickets that wait on an open decision are not listed as re
 | [M04](tickets/M04-web-app/EPIC.md) | Web app shell, sign-in, roles | 1 | todo | 15 | 0 | 0 | 0 | 0 | 0 | 14 |
 | [M05](tickets/M05-alert-ingestion/EPIC.md) | Alert ingestion and triggers | 1 | todo | 5 | 0 | 0 | 0 | 0 | 0 | 5 |
 | [M06](tickets/M06-audit-redaction/EPIC.md) | Audit log and redaction before storage | 1 | todo | 9 | 0 | 0 | 0 | 0 | 0 | 9 |
-| [M07](tickets/M07-investigation-core/EPIC.md) | Investigation core v2 | 2 | todo | 10 | 1 | 0 | 0 | 0 | 0 | 9 |
-| [M08](tickets/M08-triage-on-call/EPIC.md) | Triage and primary on-call | 2 | todo | 12 | 7 | 0 | 0 | 0 | 0 | 5 |
+| [M07](tickets/M07-investigation-core/EPIC.md) | Investigation core v2 | 2 | todo | 10 | 0 | 0 | 0 | 0 | 0 | 10 |
+| [M08](tickets/M08-triage-on-call/EPIC.md) | Triage and primary on-call | 2 | todo | 12 | 0 | 0 | 4 | 0 | 0 | 8 |
 | [M09](tickets/M09-core-integrations/EPIC.md) | Core integrations | 2 | todo | 15 | 0 | 0 | 0 | 0 | 0 | 14 |
 | [M10](tickets/M10-knowledge/EPIC.md) | Knowledge v2 | 2 | todo | 17 | 0 | 0 | 2 | 0 | 0 | 15 |
-| [M11](tickets/M11-surfaces/EPIC.md) | Surfaces: REST, SSE, MCP, Slack v2 | 2 | todo | 14 | 1 | 0 | 0 | 0 | 0 | 13 |
-| [M12](tickets/M12-metering-analytics/EPIC.md) | Metering, limits and analytics v1 | 2 | todo | 14 | 1 | 0 | 0 | 0 | 0 | 13 |
+| [M11](tickets/M11-surfaces/EPIC.md) | Surfaces: REST, SSE, MCP, Slack v2 | 2 | todo | 14 | 0 | 0 | 0 | 0 | 0 | 14 |
+| [M12](tickets/M12-metering-analytics/EPIC.md) | Metering, limits and analytics v1 | 2 | todo | 14 | 0 | 0 | 1 | 0 | 0 | 13 |
 | [M13](tickets/M13-evals-models/EPIC.md) | Evals and models | 2 | todo | 8 | 0 | 0 | 0 | 0 | 0 | 7 |
 | [M14](tickets/M14-world-model/EPIC.md) | World model | 3 | todo | 2 | 0 | 0 | 0 | 0 | 0 | 2 |
 | [M15](tickets/M15-workers-tasks/EPIC.md) | Workers, tasks, issues | 3 | todo | 5 | 0 | 0 | 0 | 0 | 0 | 4 |
@@ -80,11 +80,9 @@ See "Needs your attention" above and [DECISIONS.md](DECISIONS.md).
 
 - none
 
-### Ready to start (3: todo, every dependency done)
+### Ready to start (0: todo, every dependency done)
 
-- [M07-08](tickets/M07-investigation-core/M07-08-record-list-decision.md) P1 Investigation list and escalation decision record
-- [M08-05](tickets/M08-triage-on-call/M08-05-triage-turn.md) P1 Triage turn, outcomes and alert context
-- [M11-12](tickets/M11-surfaces/M11-12-mcp-client-tool-exposure.md) P1 MCP client: tool exposure limits, description rules and Blocked list
+- none
 
 ### M01 State store and durable runs
 
@@ -192,7 +190,7 @@ See "Needs your attention" above and [DECISIONS.md](DECISIONS.md).
 | [M07-05](tickets/M07-investigation-core/M07-05-citations-evidence-trail.md) | Typed citations and queryable evidence trail | P1 | M | done | M02-05, M07-01 | 5 |
 | [M07-06](tickets/M07-investigation-core/M07-06-report-sections-confidence.md) | Report sections, confidence and low-confidence flag | P1 | M | done | M07-03, M07-04, M07-05 | 5 |
 | [M07-07](tickets/M07-investigation-core/M07-07-revisions-milestones.md) | Report revisions and milestones | P1 | M | done | M01-01, M07-06 | 6 |
-| [M07-08](tickets/M07-investigation-core/M07-08-record-list-decision.md) | Investigation list and escalation decision record | P1 | S | todo | M07-07 | 2 |
+| [M07-08](tickets/M07-investigation-core/M07-08-record-list-decision.md) | Investigation list and escalation decision record | P1 | S | done | M07-07 | 2 |
 | [M07-09](tickets/M07-investigation-core/M07-09-follow-up-stop.md) | Follow-up on a thread and stop with findings | P1 | M | done | M07-02, M01-04 | 2 |
 | [M07-10](tickets/M07-investigation-core/M07-10-feedback.md) | Feedback on each investigation and report | P1 | S | done | M01-01, M07-06 | 3 |
 
@@ -204,14 +202,14 @@ See "Needs your attention" above and [DECISIONS.md](DECISIONS.md).
 | [M08-02](tickets/M08-triage-on-call/M08-02-alert-filters.md) | Alert filters and Review and apply | P1 | M | done | M08-01, M05-03 | 6 |
 | [M08-03](tickets/M08-triage-on-call/M08-03-channel-intake.md) | Alert channel intake: auto-join webhook and wildcard rules | P1 | M | done | M08-02, M05-03 | 7 |
 | [M08-04](tickets/M08-triage-on-call/M08-04-depth-modes.md) | Depth modes per filter level | P1 | M | done | M08-02 | 7 |
-| [M08-05](tickets/M08-triage-on-call/M08-05-triage-turn.md) | Triage turn, outcomes and alert context | P1 | M | todo | M08-04 | 5 |
-| [M08-06](tickets/M08-triage-on-call/M08-06-verdicts-and-thread-replies.md) | Alert-thread replies, verdicts and corrections | P1 | M | todo | M08-05, M05-04 | 8 |
-| [M08-07](tickets/M08-triage-on-call/M08-07-duplicates-and-reuse.md) | Duplicate fires and shared root-cause reuse | P1 | S | todo | M08-06, M05-04 | 4 |
+| [M08-05](tickets/M08-triage-on-call/M08-05-triage-turn.md) | Triage turn, outcomes and alert context | P1 | M | review | M08-04 | 5 |
+| [M08-06](tickets/M08-triage-on-call/M08-06-verdicts-and-thread-replies.md) | Alert-thread replies, verdicts and corrections | P1 | M | review | M08-05, M05-04 | 8 |
+| [M08-07](tickets/M08-triage-on-call/M08-07-duplicates-and-reuse.md) | Duplicate fires and shared root-cause reuse | P1 | S | review | M08-06, M05-04 | 4 |
 | [M08-08](tickets/M08-triage-on-call/M08-08-paging-adapters-and-digest.md) | Paging adapters, on-call roster and daily digest | P1 | M | done | M01-04, M02-03, M03-03, M08-01, M09-15 | 6 |
-| [M08-09](tickets/M08-triage-on-call/M08-09-decision-and-close-gate.md) | Decision record and close-or-escalate gate | P1 | M | todo | M08-05, M08-08 | 8 |
-| [M08-10](tickets/M08-triage-on-call/M08-10-shadow-mode.md) | Shadow mode: Would close and Would escalate | P1 | S | todo | M03-08, M08-09 | 3 |
-| [M08-11](tickets/M08-triage-on-call/M08-11-escalation-criteria.md) | Escalation criteria with revisions | P1 | S | todo | M08-09, M01-01 | 2 |
-| [M08-12](tickets/M08-triage-on-call/M08-12-explainability.md) | Explainability: confidence and evidence trail | P1 | S | todo | M08-09, M06-04, M07-06 | 3 |
+| [M08-09](tickets/M08-triage-on-call/M08-09-decision-and-close-gate.md) | Decision record and close-or-escalate gate | P1 | M | done | M08-05, M08-08 | 8 |
+| [M08-10](tickets/M08-triage-on-call/M08-10-shadow-mode.md) | Shadow mode: Would close and Would escalate | P1 | S | done | M03-08, M08-09 | 3 |
+| [M08-11](tickets/M08-triage-on-call/M08-11-escalation-criteria.md) | Escalation criteria with revisions | P1 | S | done | M08-09, M01-01 | 2 |
+| [M08-12](tickets/M08-triage-on-call/M08-12-explainability.md) | Explainability: confidence and evidence trail | P1 | S | review | M08-09, M06-04, M07-06 | 3 |
 
 ### M09 Core integrations
 
@@ -270,7 +268,7 @@ See "Needs your attention" above and [DECISIONS.md](DECISIONS.md).
 | [M11-09](tickets/M11-surfaces/M11-09-mcp-server-transport.md) | MCP server: stateless Streamable HTTP at /mcp/v2 with the tool registry | P1 | M | done | M11-02, M11-03 | 5 |
 | [M11-10](tickets/M11-surfaces/M11-10-mcp-investigation-tools.md) | MCP investigation tools: investigate, wait, follow-up, read and ui_url | P1 | M | done | M11-03, M11-04, M11-09 | 8 |
 | [M11-11](tickets/M11-surfaces/M11-11-mcp-client-connection.md) | MCP client: connect, tools/list health, timeouts and auth methods | P1 | M | done | M02-14 | 5 |
-| [M11-12](tickets/M11-surfaces/M11-12-mcp-client-tool-exposure.md) | MCP client: tool exposure limits, description rules and Blocked list | P1 | S | todo | M11-11, M02-01 | 3 |
+| [M11-12](tickets/M11-surfaces/M11-12-mcp-client-tool-exposure.md) | MCP client: tool exposure limits, description rules and Blocked list | P1 | S | done | M11-11, M02-01 | 3 |
 | [M11-13](tickets/M11-surfaces/M11-13-knowledge-files-paths.md) | Knowledge files REST: roots, path rules, formats, sizes and list | P1 | M | done | M11-01, M11-02, M10-01 | 11 |
 | [M11-14](tickets/M11-surfaces/M11-14-knowledge-files-writes.md) | Knowledge files REST: create, replace, delete and download with HTTP semantics | P1 | M | done | M11-13, M10-01 | 7 |
 
@@ -286,7 +284,7 @@ See "Needs your attention" above and [DECISIONS.md](DECISIONS.md).
 | [M12-06](tickets/M12-metering-analytics/M12-06-pre-start-limit-check.md) | Pre-start limit check with fail-open | P1 | M | done | M12-05, M12-04 | 7 |
 | [M12-07](tickets/M12-metering-analytics/M12-07-cap-behaviour-running-work.md) | Behaviour at the cap for running work and paging | P1 | S | done | M12-06 | 5 |
 | [M12-08](tickets/M12-metering-analytics/M12-08-manual-auto-caps-notify.md) | Monthly auto cap, Block manual work and cap notifications | P1 | M | done | M12-05 | 6 |
-| [M12-09](tickets/M12-metering-analytics/M12-09-budgets-spend-concurrency.md) | Triage and deep budgets, per-run spend caps and org concurrency | P1 | M | todo | M01-01, M08-05, M12-03, M12-05 | 4 |
+| [M12-09](tickets/M12-metering-analytics/M12-09-budgets-spend-concurrency.md) | Triage and deep budgets, per-run spend caps and org concurrency | P1 | M | review | M01-01, M08-05, M12-03, M12-05 | 4 |
 | [M12-10](tickets/M12-metering-analytics/M12-10-analytics-query-layer.md) | Analytics query layer with origin, starter and sessions list | P1 | M | done | M01-01, M12-04 | 4 |
 | [M12-11](tickets/M12-metering-analytics/M12-11-analytics-and-usage-pages.md) | Admin analytics page and usage page | P1 | M | done | M04-01, M04-02, M12-03, M12-05, M12-10 | 1 |
 | [M12-12](tickets/M12-metering-analytics/M12-12-decision-count-chat.md) | Decision-count answers in chat | P1 | S | done | M02-05 | 1 |

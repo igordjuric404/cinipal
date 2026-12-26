@@ -5,6 +5,7 @@ from pydantic import BaseModel
 
 from api.errors import ApiError, ErrorCode
 from app import tool_permissions
+from tools import mcp_exposure
 
 from ..authz import require
 from ..store import User
@@ -60,3 +61,24 @@ def post_review(tool_id: str, request: Request, user: User = Depends(require("ac
         )
     except tool_permissions.ToolChangeRefused as exc:
         raise ApiError(_ERROR_CODES[exc.kind], str(exc)) from None
+
+
+class McpExposureBody(BaseModel):
+    enabled: list[str]
+    blocked: list[str]
+
+
+@router.put("/api/v1/tools/mcp/{server_id}/exposure")
+def put_mcp_exposure(
+    server_id: str, body: McpExposureBody, request: Request, user: User = Depends(require("actions.policy")),
+) -> dict:
+    registry, _, _ = _stores(request, user)
+    try:
+        return mcp_exposure.configure(
+            request.app.state.audit_store, registry, user.org_id, server_id,
+            enabled=body.enabled, blocked=body.blocked,
+        )
+    except LookupError as exc:
+        raise ApiError(ErrorCode.not_found, str(exc)) from exc
+    except ValueError as exc:
+        raise ApiError(ErrorCode.invalid_argument, str(exc)) from exc

@@ -26,6 +26,7 @@ LEGACY_IMPORT_SOURCE = "events.jsonl"
 # Old event type -> (category, activity_type, actor_type). A type that is not listed is still
 # recorded, as ("system", <type>, "system").
 EVENT_MAP: dict[str, tuple[str, str, str]] = {
+    "paging_mode_changed": ("system", "paging_mode_changed", "user"),
     "fix_proposed": ("action", "action_requested", "agent"),
     "fix_blocked": ("action", "action_blocked", "system"),
     "write_refused": ("policy", "write_refused", "system"),
