@@ -83,7 +83,7 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
     # At every end of a judge incident, the fix buttons of its channel stop working; a failed
     # investigate turn ends the judge incident at once.
     judge = JudgeButton(app.client, auth["user_id"], auth.get("bot_id", ""), events, on_end=flow.on_judge_end,
-                        tasks=flow.tasks)
+                        tasks=flow.tasks, channel_matcher=flow.channel_name_matches)
     flow.on_investigate_failed = judge.agent_failed
     flow.get_judge_starter = judge.starter_for_channel
     flow.tasks.on_judge_timer = judge.on_timer

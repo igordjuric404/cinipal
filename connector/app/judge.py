@@ -40,6 +40,8 @@ from functools import partial
 
 from slack_sdk.errors import SlackApiError
 
+from common.alert_filters import channel_pattern_matches, default_channel_pattern
+
 from . import legacy_import
 from . import messages as M
 from .flow import ORDERS_SYNC_URL, PREFIX
@@ -356,7 +358,7 @@ def http_fault_count(outbound: OutboundClient, url: str, timeout: float = 10) ->
 class JudgeButton:
     def __init__(self, client, bot_user_id: str, bot_id: str, events, settings: dict | None = None,
                  state_path: str = STATE_PATH, orders_sync_url: str = ORDERS_SYNC_URL, post=None,
-                 clock=time.time, on_end=None, fault_count=None, tasks=None):
+                 clock=time.time, on_end=None, fault_count=None, tasks=None, channel_matcher=None):
         self.client = client
         # Called as on_end(channel id, reset) at every end of a linked incident
         # (Flow.on_judge_end: the fix buttons of that channel stop).
@@ -381,6 +383,8 @@ class JudgeButton:
         self.stopped = threading.Event()
         self.people: dict[str, tuple[bool, float]] = {}  # user id -> (is a person, checked at)
         self.polled = {"history": 0.0, "list": 0.0, "reset": 0.0}
+        default_pattern = default_channel_pattern(PREFIX)
+        self.channel_matcher = channel_matcher or (lambda name: channel_pattern_matches(default_pattern, name))
         if self.store.problem:
             self._log("judge_state_corrupt", {"path": state_path, "problem": self.store.problem})
             try:
@@ -660,7 +664,7 @@ class JudgeButton:
     def on_channel_created(self, channel: dict) -> None:
         """Called from the channel_created handler, next to Flow.on_channel_created."""
         cid, name = channel.get("id") or "", channel.get("name") or ""
-        if not cid or not name.startswith(PREFIX) or name.startswith(PREFLIGHT):
+        if not cid or not self.channel_matcher(name) or name.startswith(PREFLIGHT):
             return
         created = channel.get("created")
         if self.link(cid, name, float(created) if created else self.clock()):
@@ -685,7 +689,7 @@ class JudgeButton:
         for page in self.client.conversations_list(types="public_channel", exclude_archived=True, limit=200):
             for c in page.get("channels", []):
                 name = c.get("name") or ""
-                if not name.startswith(PREFIX) or name.startswith(PREFLIGHT):
+                if not self.channel_matcher(name) or name.startswith(PREFLIGHT):
                     continue
                 created = float(c.get("created") or 0)
                 if created >= since and (best is None or created < best[0]):

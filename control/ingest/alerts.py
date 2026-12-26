@@ -25,6 +25,7 @@ from fastapi.responses import JSONResponse
 from app.audit_redact import is_sensitive_header, redact_secrets
 from app.store import investigations as inv_repo
 
+from .filters import evaluate_alert_filters
 from .store import (
     VALID_ALERT_ACTIONS,
     AlertRecord,
@@ -385,8 +386,10 @@ def _associate_investigation(
     alert_store: AlertStore,
     org_id: str,
     record: AlertRecord,
+    *,
+    auto_investigate: bool = True,
 ) -> AlertRecord:
-    """Associate a newly stored alert with its M01 investigation ID before job submission."""
+    """Associate an auto-investigated alert with its M01 investigation ID before job submission."""
     inv_store = getattr(request.app.state, "investigation_store", None)
     if inv_store is None:
         auth_store = getattr(request.app.state, "store", None)
@@ -394,7 +397,7 @@ def _associate_investigation(
     if inv_store is None:
         return record
 
-    if record.action == "fire":
+    if record.action == "fire" and auto_investigate:
         alert_name = str(record.labels.get("alertname") or record.source_id)
         inv = inv_repo.create_investigation(
             inv_store,
@@ -473,6 +476,12 @@ async def ingest_alert_webhook(connection_id: str, request: Request) -> Response
         results: list[dict[str, Any]] = []
 
         for item in alerts:
+            decision = evaluate_alert_filters(
+                alert_store.list_filters(org_id, conn.id),
+                conn,
+                labels=item.labels,
+                source_id=item.source_id,
+            )
             record, created = alert_store.record_alert(
                 org_id,
                 connection_id=conn.id,
@@ -483,10 +492,17 @@ async def ingest_alert_webhook(connection_id: str, request: Request) -> Response
                 labels=item.labels,
                 annotations=item.annotations,
                 raw=item.raw,
+                investigable=decision.investigable,
             )
             if created and record is not None:
                 stored_count += 1
-                record = _associate_investigation(request, alert_store, org_id, record)
+                record = _associate_investigation(
+                    request,
+                    alert_store,
+                    org_id,
+                    record,
+                    auto_investigate=decision.auto_investigate,
+                )
                 if callable(on_alert):
                     on_alert(record)
             else:
@@ -500,6 +516,11 @@ async def ingest_alert_webhook(connection_id: str, request: Request) -> Response
                     "action": item.action,
                     "alert_time": item.alert_time.isoformat(),
                     "investigation_id": record.investigation_id if record is not None else None,
+                    "investigable": record.investigable if record is not None else decision.investigable,
+                    "auto_investigate": decision.auto_investigate,
+                    "filter_matched": decision.matched,
+                    "filter_id": decision.filter.id if decision.filter is not None else None,
+                    "slack_channel_pattern": decision.slack_channel_pattern,
                     "duplicate": not created,
                 }
             )

@@ -105,6 +105,11 @@ ACTIVITY_ALLOWLIST: dict[str, frozenset[str]] = {
     "agent_resumed": frozenset({"type", "session_id", "container", "turn"}),
     "agent_retried": frozenset({"type", "turn", "container", "retry", "delay_s"}),
     "agent_finished": frozenset({"type", "session_id", "ok"}),
+    "investigation_started": frozenset({
+        "type", "ts", "thread_ts", "source", "trigger_class", "trigger_source", "origin",
+    }),
+    "investigation_failed": frozenset({"type", "ts", "thread_ts"}),
+    "investigation_finished": frozenset({"type", "thread_ts"}),
     "root_cause_posted": frozenset({"type", "message_ts", "seen_before", "fix_action", "evidence_refs"}),
     "issue_linked": frozenset({"type", "issue_id", "match_reason", "linked_by"}),
     "issue_proposed": frozenset({"type", "issue_proposal_id", "component", "message_ts"}),

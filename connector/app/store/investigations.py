@@ -293,6 +293,8 @@ def get_or_create_by_alert(
     alert_record_id: str,
     *,
     owner_id: str | None = None,
+    slack_channel_id: str | None = None,
+    thread_ts: str | None = None,
     trigger_class: str = "auto",
     trigger_source: str = "alert",
     starter_id: str | None = None,
@@ -312,6 +314,8 @@ def get_or_create_by_alert(
             store,
             org_id,
             owner_id=owner_id,
+            slack_channel_id=slack_channel_id,
+            thread_ts=thread_ts,
             alert_record_id=alert_record_id,
             trigger_class=trigger_class,
             trigger_source=trigger_source,
@@ -327,18 +331,18 @@ def get_or_create_by_alert(
         row = conn.execute(
             f"""
             INSERT INTO investigations (
-                id, org_id, owner_id, status, alert_record_id,
+                id, org_id, owner_id, status, slack_channel_id, thread_ts, alert_record_id,
                 trigger_class, trigger_source, starter_id, parent_investigation_id, metered,
                 origin, name, started_at
             )
-            VALUES (%s, %s, %s, 'open', %s, %s, %s, %s, %s, %s, %s, %s, COALESCE(%s, now()))
+            VALUES (%s, %s, %s, 'open', %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, COALESCE(%s, now()))
             ON CONFLICT (org_id, alert_record_id)
             WHERE alert_record_id IS NOT NULL
             DO UPDATE SET updated_at = investigations.updated_at
             RETURNING {_INV_COLS}
             """,
             (
-                inv_id, org_id, owner_id, alert_record_id,
+                inv_id, org_id, owner_id, slack_channel_id, thread_ts, alert_record_id,
                 trigger_class, trigger_source, starter_id, parent_investigation_id, bool(metered),
                 origin, name, started_at,
             ),
@@ -408,6 +412,8 @@ def update_investigation(
     owner_id=_UNSET,
     status=_UNSET,
     closed_at=_UNSET,
+    slack_channel_id=_UNSET,
+    thread_ts=_UNSET,
     trigger_class=_UNSET,
     trigger_source=_UNSET,
     starter_id=_UNSET,
@@ -434,6 +440,10 @@ def update_investigation(
                 row["status"] = status
             if closed_at is not _UNSET:
                 row["closed_at"] = closed_at
+            if slack_channel_id is not _UNSET:
+                row["slack_channel_id"] = slack_channel_id
+            if thread_ts is not _UNSET:
+                row["thread_ts"] = thread_ts
             if trigger_class is not _UNSET:
                 row["trigger_class"] = trigger_class
             if trigger_source is not _UNSET:
@@ -464,6 +474,12 @@ def update_investigation(
     if closed_at is not _UNSET:
         sets.append("closed_at = %s")
         params.append(closed_at)
+    if slack_channel_id is not _UNSET:
+        sets.append("slack_channel_id = %s")
+        params.append(slack_channel_id)
+    if thread_ts is not _UNSET:
+        sets.append("thread_ts = %s")
+        params.append(thread_ts)
     if trigger_class is not _UNSET:
         if trigger_class not in TRIGGER_CLASSES:
             raise ValueError(f"invalid trigger_class: {trigger_class!r}")
