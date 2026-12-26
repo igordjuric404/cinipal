@@ -155,6 +155,17 @@ def test_knowledge_proposal_schemas_match_store_constants():
     assert {"title", "body", "evidence_refs"} <= set(mem_props)
 
 
+def test_postmortem_schema_enums_match_the_renderer():
+    from app import postmortem
+
+    props = json.loads((ROOT / "agent/schema-postmortem.json").read_text())["properties"]
+    analysis = props["initial_analysis"]["properties"]
+    assert tuple(analysis["verdict"]["enum"]) == postmortem.VERDICTS
+    assert tuple(analysis["claims"]["items"]["properties"]["verdict"]["enum"]) == postmortem.VERDICTS
+    kinds = props["suggested_alerts_tests"]["items"]["properties"]["kind"]["enum"]
+    assert tuple(kinds) == postmortem.SUGGESTION_KINDS
+
+
 def test_flow_runs_fixes_through_the_action_executor_only():
     tree = ast.parse((ROOT / "connector" / "app" / "flow.py").read_text())
     functions = {n.name: ast.unparse(n) for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
