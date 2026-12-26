@@ -15,6 +15,10 @@ class InMemoryToolOverrides:
         with self._lock:
             return self._rows.get((tool.org_id, tool.id, task_id))
 
+    def list_for_tool(self, tool: ToolRecord) -> list[tuple[str, TaskOverride]]:
+        with self._lock:
+            return [(k[2], v) for k, v in self._rows.items() if k[:2] == (tool.org_id, tool.id)]
+
     def put(self, tool: ToolRecord, task_id: str, override: TaskOverride) -> None:
         with self._lock:
             self._rows[tool.org_id, tool.id, task_id] = override
@@ -36,6 +40,20 @@ class PostgresToolOverrides:
         if row is None:
             return None
         return TaskOverride(ToolPermission(row["permission"]), str(row["set_by"]), row["set_by_role"])
+
+    def list_for_tool(self, tool: ToolRecord) -> list[tuple[str, TaskOverride]]:
+        with self._store.connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT scope_id, permission, set_by, set_by_role FROM tool_overrides
+                WHERE org_id = %s AND tool_id = %s AND scope = 'task'
+                """,
+                (tool.org_id, tool.id),
+            ).fetchall()
+        return [
+            (row["scope_id"], TaskOverride(ToolPermission(row["permission"]), str(row["set_by"]), row["set_by_role"]))
+            for row in rows
+        ]
 
     def put(self, tool: ToolRecord, task_id: str, override: TaskOverride) -> None:
         with self._store.connection() as conn:

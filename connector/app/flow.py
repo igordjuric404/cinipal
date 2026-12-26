@@ -45,6 +45,7 @@ from . import (
 )
 from . import agent as agent_mod
 from . import messages as M
+from . import tool_permissions
 from .actions import ActionState
 from .actor import ActorResult, org_approval_actor, org_user_id
 from .agent import run_turn, turn_context
@@ -187,6 +188,7 @@ class Flow:
         self.connection_store = connection_store
         if connection_store is None and getattr(self.store, "database_url", None):
             self.connection_store = PostgresConnectionStore(self.store.database_url)
+        agent_mod.set_blocked_reads_provider(self.blocked_reads)
         self.lock = threading.Lock()
         self.seen_channels: set[str] = set()
         self.investigations: dict[tuple[str, str], str] = {}  # (channel id, thread_ts) -> investigation id
@@ -659,11 +661,15 @@ class Flow:
         return user, actor, ""
 
     def on_slash_command(self, command: dict, respond) -> None:
-        """Handle `/cinipal link <code>` to bind a Slack user to their signed-in org account."""
+        """Handle `/cinipal tools` (read-only tool list) and `/cinipal link <code>`, which binds a
+        Slack user to their signed-in org account."""
         text = (command.get("text") or "").strip()
         parts = text.split()
+        if [part.lower() for part in parts] == ["tools"]:
+            self._respond_tool_list(command, respond)
+            return
         if len(parts) != 2 or parts[0].lower() != "link":
-            respond(text="Usage: `/cinipal link <code>`", response_type="ephemeral")
+            respond(text="Usage: `/cinipal tools` or `/cinipal link <code>`", response_type="ephemeral")
             return
         if self.actor_client is None:
             respond(text="Account linking is not configured on this connector.", response_type="ephemeral")
@@ -684,6 +690,40 @@ class Flow:
             parts[1], user_id, slack_team_id=resolved_team, is_bot=False, email=email
         )
         respond(text=msg, response_type="ephemeral")
+
+    def _respond_tool_list(self, command: dict, respond) -> None:
+        """REQ-SLK-017: only the write tools that are switched on for the org."""
+        if self.actor_client is not None:
+            slack_user, actor, why = self.resolve_slack_actor(
+                command.get("user_id") or "", team_id=command.get("team_id") or ""
+            )
+            if slack_user is None:
+                print(f"tool list ignored: {why}", flush=True)
+                return
+            if actor is not None and not actor.has_role():
+                respond(text=self._refusal_message(actor, action="see the tools"), response_type="ephemeral")
+                return
+        enabled = agent_visible_tools(
+            self.org_id,
+            policies=self.policy_store,
+            registry=self.tool_registry,
+            kind=ToolKind.WRITE,
+            connection_store=self.connection_store,
+            has_write_credential=self._has_write_credential,
+        )
+        labels = {"needs_approval": "Needs approval", "always_allow": "Always allow"}
+        lines = sorted(
+            f"• `{tool.name}`: {labels[tool_permissions.org_permission(tool, self.policy_store).value]}"
+            for tool in enabled
+        )
+        text = "\n".join(["*Write tools switched on:*", *lines]) if lines else "No write tools are switched on."
+        respond(text=f"{text}\nAn admin changes these in the web app.", response_type="ephemeral")
+
+    def blocked_reads(self, incident_id: str, investigation_id: str | None) -> list[str]:
+        return tool_permissions.blocked_read_tools(
+            self.tool_registry, self.policy_store, self.org_id, task_id=investigation_id,
+            override_task_id=incident_id, override_lookup=self.tool_overrides.get,
+        )
 
     def fail(self, channel: str, what: str, detail: str) -> None:
         self.events.add(channel, "error", {"what": what, "detail": M.redact(detail)[:1000]})
@@ -743,7 +783,11 @@ class Flow:
         investigation_id: str | None,
     ) -> None:
         """Write one `skill_invoked` event for each published skill activation in a stream line."""
-        for skill_name in skill_names_in_stream_line(stream_obj):
+        names = skill_names_in_stream_line(stream_obj)
+        # A blocked read produces no events (REQ-GOV-005), even when the model tries the command.
+        if names and "cinipal-knowledge" in self.blocked_reads(cid, investigation_id):
+            return
+        for skill_name in names:
             try:
                 if not self.skills.is_published(skill_name):
                     continue

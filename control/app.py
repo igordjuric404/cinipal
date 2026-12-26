@@ -14,13 +14,17 @@ from fastapi.staticfiles import StaticFiles
 from starlette.routing import Match
 
 from api.errors import ApiError, ErrorCode, error_response, register_error_handlers
+from app.policy import policy_store_for_store
 from tools.mcp_oauth import PendingFlows
+from tools.overrides import overrides_for_store
+from tools.registry import registry_for_store
 
 from .api import actions, alert_connections, analytics, approvals, auth, connections, keys, mcp, slack_actor, users
 from .api import events as events_api
 from .api import limits as limits_api
 from .api import service_accounts
 from .api import sessions as sessions_api
+from .api import tools as tools_api
 from .api import retention as retention_api
 from .api import usage as usage_api
 from .api import usage_settings as usage_settings_api
@@ -78,6 +82,7 @@ def create_app(settings: Settings, store: AuthStore, org_id: str, *, oidc: OidcC
                secret_store=None, connection_store=None, connection_service=None,
                connection_test_query=None,
                alert_store: AlertStore | None = None, on_alert_ingested=None,
+               tool_registry=None, policy_store=None,
                slack_client=None) -> FastAPI:
     oidc = oidc or OidcClient(settings)
     sessions = SessionService(settings, store, oidc, clock)
@@ -106,6 +111,10 @@ def create_app(settings: Settings, store: AuthStore, org_id: str, *, oidc: OidcC
     app.state.limit_store = limit_store if limit_store is not None else getattr(store, "db", None)
     app.state.audit_store = audit_store if audit_store is not None else getattr(store, "db", None)
     app.state.secret_store = secret_store
+    audit = app.state.audit_store
+    app.state.tool_registry = tool_registry or (registry_for_store(audit) if audit is not None else None)
+    app.state.policy_store = policy_store or (policy_store_for_store(audit) if audit is not None else None)
+    app.state.tool_overrides = overrides_for_store(audit) if audit is not None else None
     app.state.connection_store = connection_store
     app.state.connection_service = connection_service
     app.state.mcp_oauth_flows = PendingFlows()
@@ -181,6 +190,7 @@ def create_app(settings: Settings, store: AuthStore, org_id: str, *, oidc: OidcC
     app.include_router(sessions_api.router)
     app.include_router(analytics.router)
     app.include_router(actions.router)
+    app.include_router(tools_api.router)
     app.include_router(events_api.router)
     app.include_router(usage_api.router)
     app.include_router(usage_settings_api.router)

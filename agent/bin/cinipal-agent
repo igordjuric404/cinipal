@@ -237,6 +237,16 @@ run_claude() {
     file_tools="Bash,Read"
   fi
 
+  # The built-in read tools. CINIPAL_BLOCKED_READS names the ones an admin blocked.
+  local rules=(--allowedTools "Bash(cinipal-logs *)" "Bash(cinipal-metrics *)" "Bash(cinipal-knowledge *)" "Read(//kb/**)")
+  local allow=() rule name
+  for rule in "${rules[@]:1}"; do
+    name=${rule#Bash(}
+    name=${name% \*)}
+    [ "$rule" != "Read(//kb/**)" ] || name=kb-read
+    [[ ",${CINIPAL_BLOCKED_READS:-}," == *",$name,"* ]] || allow+=("$rule")
+  done
+
   local args=(
     -p
     --output-format stream-json --verbose
@@ -251,9 +261,11 @@ run_claude() {
   else
     args+=(
       --tools "$file_tools"
-      --allowedTools "Bash(cinipal-logs *)" "Bash(cinipal-metrics *)" "Bash(cinipal-knowledge *)" "Read(//kb/**)"
       --disallowedTools "${deny[@]}"
     )
+    if [ "${#allow[@]}" -gt 0 ]; then
+      args+=("${rules[0]}" "${allow[@]}")
+    fi
   fi
   if [ -r "$APP/schema-$turn.json" ]; then
     args+=(--json-schema "$(cat "$APP/schema-$turn.json")")
