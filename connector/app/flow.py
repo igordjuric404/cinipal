@@ -21,7 +21,13 @@ from urllib.parse import quote, urlencode
 
 from slack_sdk import WebClient
 
-from common.alert_filters import FILTER_ROUTE_BLOCK, channel_pattern_matches, default_channel_pattern
+from common.alert_filters import (
+    FILTER_MODES,
+    FILTER_ROUTE_BLOCK,
+    channel_pattern_matches,
+    default_channel_pattern,
+    effective_filter_mode,
+)
 from common.requester import (
     ensure_input_requester, requester_for_investigation, requester_id as identity_from_requester, slack_requester,
     validate_requester,
@@ -46,7 +52,7 @@ from tools.registry import (
 )
 
 from . import (
-    access, actions, agent, approvals, audit, budget, calls, caps, causal, instructions, kb, limits, metering,
+    access, actions, agent, approvals, audit, budget, calls, caps, causal, depth, instructions, kb, limits, metering,
     parallel_tests, postmortem, retention, scratchpad, setup_checklist, triage, verify,
 )
 from . import agent as agent_mod
@@ -1313,8 +1319,43 @@ class Flow:
         """
         row = self.matching_alert_filter(name)
         if row is not None:
-            return row.get("level") == "investigate" and bool(row.get("auto_investigate", True))
+            if row.get("level") != "investigate" or not bool(row.get("auto_investigate", True)):
+                return False
+            return depth.starts_with_triage(effective_filter_mode(row.get("level"), row.get("mode")))
         return not name.startswith(PREFIX)
+
+    def investigation_mode_for(self, name: str, alert_route: dict | None = None) -> str:
+        """Depth mode for this alert: Handle pages and Always deep skip triage."""
+        route = alert_route or {}
+        if route.get("filter_mode") in FILTER_MODES:
+            return str(route["filter_mode"])
+        if route.get("deep_path") or route.get("filter_level") == "handle_pages":
+            return "always_deep"
+        fid = str(route.get("filter_id") or "")
+        if fid:
+            try:
+                for row in store_alerts.list_filters(self.store, self.org_id):
+                    if str(row.get("id") or "") == fid:
+                        return effective_filter_mode(row.get("level"), row.get("mode"))
+            except Exception as e:
+                print(f"alert filter mode lookup failed: {M.redact(e)}", flush=True)
+        row = self.matching_alert_filter(name) if name else None
+        if row is not None:
+            return effective_filter_mode(row.get("level"), row.get("mode"))
+        if name.startswith(PREFIX):
+            return "always_deep"
+        return "adaptive"
+
+    def record_investigation_depth(
+        self, inv_id: str, mode: str, *, escalated: bool = False,
+    ) -> None:
+        store_investigations.update_investigation(
+            self.store,
+            self.org_id,
+            inv_id,
+            investigation_mode=mode,
+            metered_as=depth.metered_as_for(mode, escalated=escalated),
+        )
 
     def _start_channel_investigation(self, cid: str, name: str, *, already_joined: bool = False) -> None:
         if not name.startswith(PREFIX + "preflight-") and self._setup_gate_open(cid):
@@ -1416,9 +1457,17 @@ class Flow:
                             fid = str(uuid.UUID(fid))
                         except ValueError:
                             continue
+                        mode = "always_deep" if level == "handle_pages" else "adaptive"
+                        try:
+                            for row in store_alerts.list_filters(self.store, self.org_id):
+                                if str(row.get("id") or "") == fid:
+                                    mode = effective_filter_mode(level, row.get("mode"))
+                                    break
+                        except Exception as e:
+                            print(f"alert filter mode lookup failed: {M.redact(e)}", flush=True)
                         return m.get("text", ""), {
                             "filter_id": fid, "filter_level": level, "deep_path": level == "handle_pages",
-                            "alert_message_ts": m.get("ts") or "",
+                            "filter_mode": mode, "alert_message_ts": m.get("ts") or "",
                         }
                 return m.get("text", ""), {"alert_message_ts": m.get("ts") or ""}
             time.sleep(2)
@@ -1599,7 +1648,8 @@ class Flow:
         except Exception as e:
             self.fail(cid, "I could not start triage on this alert.", str(e))
             return
-        if alert_route.get("deep_path"):
+        mode = self.investigation_mode_for(name, alert_route)
+        if alert_route.get("deep_path") or mode == "always_deep":
             self.run_incident(cid, name, True, prefetched_alert=(alert_text, alert_route))
             return
         thread_ts = str(alert_route.get("alert_message_ts") or "")
@@ -1617,6 +1667,7 @@ class Flow:
         )
         if store_events.list_events(self.store, self.org_id, investigation_id=inv_id, event_type="triage_posted"):
             return
+        self.record_investigation_depth(inv_id, mode, escalated=False)
 
         budget_res = self._check_budget("triage")
         if budget_res.refused:
@@ -1715,7 +1766,13 @@ class Flow:
             "root_cause_key": key,
             "matched_finding": body.get("matched_finding"),
             "reused_investigation_id": (reused or {}).get("investigation_id"),
+            "investigation_mode": mode,
+            "metered_as": "triage",
         }, investigation_id=inv_id)
+        if mode == "adaptive" and depth.triage_should_escalate(body):
+            self._continue_triage_investigation(
+                cid, inv_id, user_id="", actor=None, click_id="", auto=True,
+            )
 
     def run_incident(
         self,
@@ -1733,10 +1790,16 @@ class Flow:
         actor = None
         if escalation:
             actor = escalation["actor"]
-            trigger_source = "slack_mention"
-            trigger_class = metering.classify_trigger(trigger_source, actor)
-            starter_id = metering.resolve_starter_id(trigger_class, actor, fallback_starter_id=requester)
-            principal = actor if actor is not None else starter_id
+            if escalation.get("auto"):
+                trigger_source = "alert"
+                trigger_class = metering.classify_trigger(trigger_source, None)
+                starter_id = None
+                principal = None
+            else:
+                trigger_source = "slack_mention"
+                trigger_class = metering.classify_trigger(trigger_source, actor)
+                starter_id = metering.resolve_starter_id(trigger_class, actor, fallback_starter_id=requester)
+                principal = actor if actor is not None else starter_id
         elif rerun:
             actor = rerun["actor"]
             trigger_source = "slack_mention"
@@ -1992,6 +2055,9 @@ class Flow:
                 store_ledger.append_ledger_entry(
                     self.store, self.org_id, inv_id, "message", {"role": "alert", "text": alert_text, **alert_route}
                 )
+            existing = store_investigations.get_investigation(self.store, self.org_id, inv_id) or {}
+            mode = str(existing.get("investigation_mode") or "") or self.investigation_mode_for(name, alert_route)
+            self.record_investigation_depth(inv_id, mode, escalated=bool(escalation) or mode == "always_deep")
             status_ts = (
                 escalation["status_ts"] if escalation
                 else self.ensure_summary(cid, "Starting the investigation...", investigation_id=inv_id)
@@ -2695,7 +2761,7 @@ class Flow:
                 )
             alert_route = {
                 key: alert_payload[key]
-                for key in ("filter_id", "filter_level", "deep_path", "alert_message_ts")
+                for key in ("filter_id", "filter_level", "deep_path", "filter_mode", "alert_message_ts")
                 if key in alert_payload
             }
             thread_ts = str(inv.get("thread_ts") or "")
@@ -2703,12 +2769,69 @@ class Flow:
                 return self._refuse_triage_escalation(
                     cid, user_id, inv_id, "I could not find the alert thread of that investigation.", "missing_thread"
                 )
+            self._continue_triage_investigation(
+                cid, inv_id, user_id=user_id, actor=actor, click_id=click_id, auto=False,
+                alert_text=alert_text, alert_route=alert_route, thread_ts=thread_ts, inv=inv,
+            )
+        except Exception as e:
+            self.fail(cid, "I could not continue the investigation.", str(e))
+        finally:
+            with self.lock:
+                self.triage_escalating.discard(inv_id)
+
+    def _continue_triage_investigation(
+        self,
+        cid: str,
+        inv_id: str,
+        *,
+        user_id: str,
+        actor,
+        click_id: str,
+        auto: bool,
+        alert_text: str | None = None,
+        alert_route: dict | None = None,
+        thread_ts: str = "",
+        inv: dict | None = None,
+    ) -> None:
+        """Start the deep investigate turn after triage, from a click or Adaptive escalate."""
+        inv = inv or store_investigations.get_investigation(self.store, self.org_id, inv_id)
+        if inv is None:
+            return
+        if auto:
+            with self.lock:
+                if inv_id in self.triage_escalating:
+                    return
+                self.triage_escalating.add(inv_id)
+        try:
+            if not alert_text or not thread_ts:
+                alert_payload = next(
+                    (
+                        entry["payload"]
+                        for entry in store_ledger.list_ledger_entries(self.store, self.org_id, inv_id, kind="message")
+                        if entry["payload"].get("role") == "alert"
+                    ),
+                    {},
+                )
+                alert_text = alert_text or alert_payload.get("text")
+                alert_route = alert_route or {
+                    key: alert_payload[key]
+                    for key in ("filter_id", "filter_level", "deep_path", "filter_mode", "alert_message_ts")
+                    if key in alert_payload
+                }
+                thread_ts = thread_ts or str(inv.get("thread_ts") or "")
+            if not alert_text or not thread_ts:
+                if not auto:
+                    self._refuse_triage_escalation(
+                        cid, user_id, inv_id, "I could not find the alert of that investigation.", "missing_alert"
+                    )
+                return
             status_ts = self.reply(cid, thread_ts, M.status_message("Continuing the investigation..."))
             self.events.add(cid, "triage_escalation_started", {
                 "click_id": click_id,
                 "user_id": user_id,
                 "thread_ts": thread_ts,
                 "status_ts": status_ts,
+                "auto": auto,
             }, investigation_id=inv_id)
             try:
                 channel_name = self.channel_name(cid)
@@ -2721,17 +2844,19 @@ class Flow:
                 escalation={
                     "investigation_id": inv_id,
                     "alert_text": alert_text,
-                    "alert_route": alert_route,
+                    "alert_route": alert_route or {},
                     "status_ts": status_ts,
                     "user_id": user_id,
                     "actor": actor,
+                    "auto": auto,
                 },
             )
         except Exception as e:
             self.fail(cid, "I could not continue the investigation.", str(e))
         finally:
-            with self.lock:
-                self.triage_escalating.discard(inv_id)
+            if auto:
+                with self.lock:
+                    self.triage_escalating.discard(inv_id)
 
     def on_escalate_investigation_click(self, body: dict) -> None:
         """Alias kept close to the Slack action id for tests and callers."""

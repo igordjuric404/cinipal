@@ -3,7 +3,7 @@ id: M08-04
 title: Depth modes per filter level
 epic: M08
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M08-02]
 reqs: [REQ-ENG-002, REQ-ENG-003, REQ-ENG-004, REQ-WF-005, REQ-WF-006, REQ-WF-039, REQ-VIS-099]
@@ -33,13 +33,13 @@ Let each filter choose how deep Cinipal goes. Investigate filters offer Adaptive
 
 ## Acceptance criteria
 
-- [ ] An Investigate filter defaults to `adaptive` (REQ-ENG-002).
-- [ ] An Investigate filter can be set to Triage, Adaptive or Always deep (REQ-ENG-003, REQ-WF-006).
-- [ ] Every Handle pages match runs a deep investigation and no mode can be chosen for it (REQ-ENG-004, REQ-WF-005).
-- [ ] Continue Investigation is available for a Triage result regardless of the filter's configured mode (REQ-WF-039).
-- [ ] An Adaptive alert that is triaged and not escalated is recorded as metered `triage`, not `investigation` (REQ-VIS-099).
-- [ ] An Adaptive alert that escalates is recorded as metered `investigation` (REQ-VIS-099).
-- [ ] An alert under `always_deep` runs the existing investigate prompt and schema unchanged.
+- [x] An Investigate filter defaults to `adaptive` (REQ-ENG-002).
+- [x] An Investigate filter can be set to Triage, Adaptive or Always deep (REQ-ENG-003, REQ-WF-006).
+- [x] Every Handle pages match runs a deep investigation and no mode can be chosen for it (REQ-ENG-004, REQ-WF-005).
+- [x] Continue Investigation is available for a Triage result regardless of the filter's configured mode (REQ-WF-039).
+- [x] An Adaptive alert that is triaged and not escalated is recorded as metered `triage`, not `investigation` (REQ-VIS-099).
+- [x] An Adaptive alert that escalates is recorded as metered `investigation` (REQ-VIS-099).
+- [x] An alert under `always_deep` runs the existing investigate prompt and schema unchanged.
 
 ## Tests
 

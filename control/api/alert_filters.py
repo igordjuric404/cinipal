@@ -18,6 +18,7 @@ from ..store import User
 router = APIRouter(prefix="/api/v1/alert-filters", tags=["alert-filters"])
 Admin = Annotated[User, Depends(require("connections.manage"))]
 Level = Literal["off", "investigate", "handle_pages"]
+Mode = Literal["triage", "adaptive", "always_deep"]
 NonBlank = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 Position = Annotated[int, Field(ge=-(2**31), le=2**31 - 1)]
 ConditionValue = str | list[str]
@@ -39,6 +40,7 @@ class CreateFilter(BaseModel):
     name: NonBlank
     conditions: Conditions
     level: Level = "investigate"
+    mode: Mode | None = None
     position: Position = 1000
     slack_channel_pattern: NonBlank = "inc-*"
 
@@ -49,6 +51,7 @@ class EditFilter(BaseModel):
     name: NonBlank | None = None
     conditions: Conditions | None = None
     level: Level | None = None
+    mode: Mode | None = None
     position: Position | None = None
     slack_channel_pattern: NonBlank | None = None
 
@@ -114,11 +117,17 @@ def create_filter(body: CreateFilter, request: Request, user: Admin) -> dict:
     cid = str(body.connection_id)
     if store.get_connection(user.org_id, cid) is None:
         raise ApiError(ErrorCode.not_found, "Alert connection not found.")
-    return asdict(store.create_filter(
-        user.org_id, connection_id=cid, name=body.name, conditions=body.conditions.model_dump(exclude_none=True),
-        level=body.level, position=body.position, slack_channel_pattern=body.slack_channel_pattern,
-        created_by=user.id, audit_store=_audit_store(request),
-    ))
+    try:
+        created = store.create_filter(
+            user.org_id, connection_id=cid, name=body.name, conditions=body.conditions.model_dump(exclude_none=True),
+            level=body.level, position=body.position, slack_channel_pattern=body.slack_channel_pattern,
+            created_by=user.id, audit_store=_audit_store(request), mode=body.mode,
+        )
+    except FilterConflict as exc:
+        raise ApiError(ErrorCode.conflict, str(exc)) from exc
+    except ValueError as exc:
+        raise ApiError(ErrorCode.invalid_argument, str(exc)) from exc
+    return asdict(created)
 
 
 @router.patch("/{filter_id}")

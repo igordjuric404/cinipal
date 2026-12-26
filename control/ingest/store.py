@@ -15,7 +15,12 @@ from psycopg.types.json import Jsonb
 
 from app.audit import AuditEvent
 from app.store import audit
-from common.alert_filters import FILTER_LEVELS
+from common.alert_filters import (
+    DEFAULT_FILTER_MODE,
+    FILTER_LEVELS,
+    FILTER_MODES,
+    HANDLE_PAGES_MODE,
+)
 
 VALID_CONNECTION_KINDS = frozenset({"generic", "sentry", "grafana", "cloudwatch", "poller", "channel"})
 VALID_ALERT_ACTIONS = frozenset({"fire", "warn", "resolve"})
@@ -131,6 +136,7 @@ class AlertFilter:
     conditions: dict[str, Any] | None = None
     created_by: str | None = None
     updated_at: datetime | None = None
+    mode: str = DEFAULT_FILTER_MODE
 
 
 class AlertStore(Protocol):
@@ -234,6 +240,7 @@ class AlertStore(Protocol):
         conditions: dict[str, Any] | None = None,
         created_by: str | None = None,
         audit_store=None,
+        mode: str | None = None,
     ) -> AlertFilter: ...
 
     def list_filters(self, org_id: str, connection_id: str) -> list[AlertFilter]: ...
@@ -356,7 +363,40 @@ def _row_to_filter(row: dict[str, Any]) -> AlertFilter:
         conditions=row["conditions"],
         created_by=str(row["created_by"]) if row["created_by"] is not None else None,
         updated_at=row["updated_at"],
+        mode=_stored_mode(row.get("level"), row.get("mode")),
     )
+
+
+def _stored_mode(level: str | None, mode: Any) -> str:
+    if level == "handle_pages":
+        return HANDLE_PAGES_MODE
+    value = str(mode or DEFAULT_FILTER_MODE)
+    return value if value in FILTER_MODES else DEFAULT_FILTER_MODE
+
+
+def _handle_pages_locked(level: str | None, pending_level: str | None) -> bool:
+    return level == "handle_pages" or pending_level == "handle_pages"
+
+
+def _resolve_mode(
+    *,
+    level: str,
+    pending_level: str | None,
+    requested: str | None,
+    current: str | None = None,
+    mode_provided: bool = False,
+) -> str:
+    if requested is not None and requested not in FILTER_MODES:
+        raise ValueError("Invalid alert filter mode.")
+    if _handle_pages_locked(level, pending_level):
+        if mode_provided and requested != HANDLE_PAGES_MODE:
+            raise FilterConflict("Handle pages filters always run a deep investigation and have no mode choice.")
+        return HANDLE_PAGES_MODE
+    if requested is not None:
+        return requested
+    if current in FILTER_MODES and current != HANDLE_PAGES_MODE:
+        return str(current)
+    return DEFAULT_FILTER_MODE
 
 
 def _level_change(effective: str, requested: str) -> tuple[str, str | None]:
@@ -368,7 +408,7 @@ def _level_change(effective: str, requested: str) -> tuple[str, str | None]:
 
 
 def _new_filter(org_id, connection_id, position, match, auto_investigate, slack_channel_pattern,
-                filter_id, level, name, conditions, created_by) -> AlertFilter:
+                filter_id, level, name, conditions, created_by, mode=None) -> AlertFilter:
     pattern = str(slack_channel_pattern or "").strip()
     if not pattern:
         raise ValueError("slack_channel_pattern must be non-empty")
@@ -378,19 +418,22 @@ def _new_filter(org_id, connection_id, position, match, auto_investigate, slack_
         raise FilterConflict("Set explicit conditions before requesting Handle pages.")
     effective = "investigate" if auto_investigate else "off"
     effective, pending = _level_change(effective, level if level is not None else effective)
+    resolved_mode = _resolve_mode(
+        level=effective, pending_level=pending, requested=mode, mode_provided=mode is not None,
+    )
     now = _utc_now()
     return AlertFilter(
         id=filter_id or str(uuid.uuid4()), org_id=org_id, connection_id=connection_id, position=int(position),
         match=dict(match or {}), auto_investigate=effective != "off", slack_channel_pattern=pattern,
         created_at=now, level=effective, pending_level=pending, name=name, conditions=conditions,
-        created_by=created_by, updated_at=now,
+        created_by=created_by, updated_at=now, mode=resolved_mode,
     )
 
 
 def _filter_values(row: AlertFilter) -> tuple:
     return (row.position, Jsonb(row.match), row.auto_investigate, row.slack_channel_pattern, row.level,
             row.pending_level, row.name, Jsonb(row.conditions) if row.conditions is not None else None,
-            row.updated_at)
+            row.updated_at, row.mode)
 
 
 class FilterConflict(ValueError):
@@ -406,15 +449,29 @@ def _change_filter(row: AlertFilter, updates: dict[str, Any] | None, delete: boo
     if apply_revision is not None:
         if row.pending_level is None or row.updated_at != apply_revision:
             raise FilterConflict("The pending change was modified. Review it again before applying.")
-        return replace(row, level=row.pending_level, auto_investigate=row.pending_level != "off",
-                       pending_level=None, updated_at=_utc_now()), "applied"
+        applied_level = row.pending_level
+        mode = HANDLE_PAGES_MODE if applied_level == "handle_pages" else (
+            row.mode if row.mode in FILTER_MODES and row.mode != HANDLE_PAGES_MODE else DEFAULT_FILTER_MODE
+        )
+        return replace(row, level=applied_level, auto_investigate=applied_level != "off",
+                       pending_level=None, mode=mode, updated_at=_utc_now()), "applied"
     changes = dict(updates or {})
+    mode_provided = "mode" in changes
+    requested_mode = changes.pop("mode", None)
     if "level" in changes:
         requested = changes.pop("level")
         if requested == "handle_pages" and changes.get("conditions", row.conditions) is None:
             raise FilterConflict("Set explicit conditions before requesting Handle pages.")
         level, pending = _level_change(row.level, requested)
         changes.update(level=level, pending_level=pending, auto_investigate=level != "off")
+    else:
+        level, pending = row.level, row.pending_level
+    if row.level == "handle_pages" and mode_provided:
+        raise FilterConflict("Handle pages filters always run a deep investigation and have no mode choice.")
+    changes["mode"] = _resolve_mode(
+        level=level, pending_level=pending, requested=requested_mode, current=row.mode,
+        mode_provided=mode_provided,
+    )
     return replace(row, **changes, updated_at=_utc_now()), "updated"
 
 
@@ -424,8 +481,10 @@ def _filter_audit(row: AlertFilter, actor_id: str, operation: str, before: Alert
         actor_type="user", actor_id=actor_id, actor_surface="web", outcome="applied",
         integration_key=row.connection_id,
         payload={"filter_id": row.id, "level": row.level, "pending_level": row.pending_level,
+                 "mode": row.mode,
                  "previous_level": before.level if before else None,
-                 "previous_pending_level": before.pending_level if before else None},
+                 "previous_pending_level": before.pending_level if before else None,
+                 "previous_mode": before.mode if before else None},
     ).to_row()
 
 
@@ -651,9 +710,10 @@ class MemoryAlertStore:
         conditions: dict[str, Any] | None = None,
         created_by: str | None = None,
         audit_store=None,
+        mode: str | None = None,
     ) -> AlertFilter:
         row = _new_filter(org_id, connection_id, position, match, auto_investigate, slack_channel_pattern,
-                          filter_id, level, name, conditions, created_by)
+                          filter_id, level, name, conditions, created_by, mode)
         with self._lock:
             conn = self._connections.get(connection_id)
             if conn is None or conn.org_id != org_id:
@@ -853,7 +913,7 @@ _ALERT_COLUMNS = (
 
 _FILTER_COLUMNS = (
     "id, org_id, connection_id, position, match, auto_investigate, slack_channel_pattern, created_at, "
-    "level, pending_level, name, conditions, created_by, updated_at"
+    "level, pending_level, name, conditions, created_by, updated_at, mode"
 )
 
 
@@ -1135,20 +1195,21 @@ class PostgresAlertStore:
         conditions: dict[str, Any] | None = None,
         created_by: str | None = None,
         audit_store=None,
+        mode: str | None = None,
     ) -> AlertFilter:
         cid = _valid_uuid(connection_id)
         if cid is None or self.get_connection(org_id, cid) is None:
             raise ValueError("alert connection not found")
         filt = _new_filter(org_id, cid, position, match, auto_investigate, slack_channel_pattern,
-                           filter_id, level, name, conditions, created_by)
+                           filter_id, level, name, conditions, created_by, mode)
         with self.db.connection() as conn:
             row = conn.execute(
                 f"""
                 INSERT INTO alert_filters (
                     id, org_id, connection_id, position, match, auto_investigate, slack_channel_pattern,
-                    level, pending_level, name, conditions, updated_at, created_by, created_at
+                    level, pending_level, name, conditions, updated_at, mode, created_by, created_at
                 )
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 RETURNING {_FILTER_COLUMNS}
                 """,
                 (filt.id, org_id, cid, *_filter_values(filt), created_by, filt.created_at),
@@ -1226,7 +1287,8 @@ class PostgresAlertStore:
                     """
                     UPDATE alert_filters
                     SET position = %s, match = %s, auto_investigate = %s, slack_channel_pattern = %s,
-                        level = %s, pending_level = %s, name = %s, conditions = %s, updated_at = %s
+                        level = %s, pending_level = %s, name = %s, conditions = %s, updated_at = %s,
+                        mode = %s
                     WHERE org_id = %s AND id = %s
                     """,
                     (*_filter_values(changed), org_id, fid),

@@ -221,6 +221,7 @@ def test_standin_routes_firing_alert_and_passes_filter_to_connector(world, tmp_p
             "filter_id": row["id"],
             "filter_level": level,
             "deep_path": level == "handle_pages",
+            "filter_mode": "always_deep" if level == "handle_pages" else "adaptive",
             "alert_message_ts": "10.01",
         }
         assert route == expected

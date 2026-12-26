@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from common.alert_filters import DEFAULT_CHANNEL_PATTERN, conditions_match, filter_matches
+from common.alert_filters import DEFAULT_CHANNEL_PATTERN, conditions_match, effective_filter_mode, filter_matches
 
 from .store import AlertConnection, AlertFilter
 
@@ -20,6 +20,7 @@ class AlertFilterDecision:
     defaulted: bool = False
     level: str | None = None
     matched_ids: tuple[str, ...] = ()
+    mode: str | None = None
 
 
 def evaluate_alert_filters(
@@ -57,6 +58,7 @@ def evaluate_alert_filters(
             matched=True,
             level=level,
             matched_ids=tuple(filt.id for filt in matched),
+            mode=effective_filter_mode(level, first.mode) if level != "off" else None,
         )
 
     defaulted = not any(filt.conditions is None for filt in filters)
@@ -69,4 +71,5 @@ def evaluate_alert_filters(
         matched=False,
         defaulted=defaulted,
         level="investigate" if auto else None,
+        mode=effective_filter_mode("investigate", None) if auto else None,
     )

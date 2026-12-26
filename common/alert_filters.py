@@ -8,6 +8,9 @@ from typing import Any
 DEFAULT_CHANNEL_PATTERN = "inc-*"
 FILTER_ROUTE_BLOCK = "cinipal_alert_filter"
 FILTER_LEVELS = frozenset({"off", "investigate", "handle_pages"})
+FILTER_MODES = frozenset({"triage", "adaptive", "always_deep"})
+DEFAULT_FILTER_MODE = "adaptive"
+HANDLE_PAGES_MODE = "always_deep"
 
 
 def wildcard_to_regex(pattern: str) -> str:
@@ -89,6 +92,15 @@ def filter_matches(
             return False
 
     return True
+
+
+def effective_filter_mode(level: str | None, mode: str | None) -> str:
+    """Handle pages always run deep; Investigate uses the stored mode, defaulting to Adaptive."""
+    if level == "handle_pages":
+        return HANDLE_PAGES_MODE
+    if mode in FILTER_MODES:
+        return str(mode)
+    return DEFAULT_FILTER_MODE
 
 
 def conditions_match(conditions: dict[str, Any], *, labels: dict[str, Any], name: str = "") -> bool:

@@ -47,7 +47,7 @@ then run `make plan`. Tickets that wait on an open decision are not listed as re
 
 ## Board
 
-**167 live tickets in 18 epics** (10 dropped). Requirements done: 563 of 632. todo: 17 · in-progress: 0 · review: 0 · blocked: 0 · needs-attention: 0 · done: 150 · dropped: 10
+**167 live tickets in 18 epics** (10 dropped). Requirements done: 570 of 632. todo: 16 · in-progress: 0 · review: 0 · blocked: 0 · needs-attention: 0 · done: 151 · dropped: 10
 
 | Epic | Title | Phase | Status | Tickets | todo | in progress | review | blocked | attention | done |
 |---|---|---|---|---|---|---|---|---|---|---|
@@ -58,7 +58,7 @@ then run `make plan`. Tickets that wait on an open decision are not listed as re
 | [M05](tickets/M05-alert-ingestion/EPIC.md) | Alert ingestion and triggers | 1 | todo | 5 | 0 | 0 | 0 | 0 | 0 | 5 |
 | [M06](tickets/M06-audit-redaction/EPIC.md) | Audit log and redaction before storage | 1 | todo | 9 | 0 | 0 | 0 | 0 | 0 | 9 |
 | [M07](tickets/M07-investigation-core/EPIC.md) | Investigation core v2 | 2 | todo | 10 | 4 | 0 | 0 | 0 | 0 | 6 |
-| [M08](tickets/M08-triage-on-call/EPIC.md) | Triage and primary on-call | 2 | todo | 12 | 8 | 0 | 0 | 0 | 0 | 4 |
+| [M08](tickets/M08-triage-on-call/EPIC.md) | Triage and primary on-call | 2 | todo | 12 | 7 | 0 | 0 | 0 | 0 | 5 |
 | [M09](tickets/M09-core-integrations/EPIC.md) | Core integrations | 2 | todo | 15 | 0 | 0 | 0 | 0 | 0 | 14 |
 | [M10](tickets/M10-knowledge/EPIC.md) | Knowledge v2 | 2 | todo | 17 | 2 | 0 | 0 | 0 | 0 | 15 |
 | [M11](tickets/M11-surfaces/EPIC.md) | Surfaces: REST, SSE, MCP, Slack v2 | 2 | todo | 14 | 1 | 0 | 0 | 0 | 0 | 13 |
@@ -86,7 +86,7 @@ See "Needs your attention" above and [DECISIONS.md](DECISIONS.md).
 - [M07-07](tickets/M07-investigation-core/M07-07-revisions-milestones.md) P1 Report revisions and milestones
 - [M07-09](tickets/M07-investigation-core/M07-09-follow-up-stop.md) P1 Follow-up on a thread and stop with findings
 - [M07-10](tickets/M07-investigation-core/M07-10-feedback.md) P1 Feedback on each investigation and report
-- [M08-04](tickets/M08-triage-on-call/M08-04-depth-modes.md) P1 Depth modes per filter level
+- [M08-05](tickets/M08-triage-on-call/M08-05-triage-turn.md) P1 Triage turn, outcomes and alert context
 - [M10-16](tickets/M10-knowledge/M10-16-knowledge-bank-web-memories-feedback.md) P1 Knowledge Bank web views for memories and feedback
 - [M10-17](tickets/M10-knowledge/M10-17-skills-page-new-skill-editor.md) P1 Skills page with new-skill editor
 - [M11-12](tickets/M11-surfaces/M11-12-mcp-client-tool-exposure.md) P1 MCP client: tool exposure limits, description rules and Blocked list
@@ -208,7 +208,7 @@ See "Needs your attention" above and [DECISIONS.md](DECISIONS.md).
 | [M08-01](tickets/M08-triage-on-call/M08-01-write-access-guardrails.md) | Read-only default, write access and action guardrails | P1 | M | done | M03-03, M03-04, M01-01 | 5 |
 | [M08-02](tickets/M08-triage-on-call/M08-02-alert-filters.md) | Alert filters and Review and apply | P1 | M | done | M08-01, M05-03 | 6 |
 | [M08-03](tickets/M08-triage-on-call/M08-03-channel-intake.md) | Alert channel intake: auto-join webhook and wildcard rules | P1 | M | done | M08-02, M05-03 | 7 |
-| [M08-04](tickets/M08-triage-on-call/M08-04-depth-modes.md) | Depth modes per filter level | P1 | M | todo | M08-02 | 7 |
+| [M08-04](tickets/M08-triage-on-call/M08-04-depth-modes.md) | Depth modes per filter level | P1 | M | done | M08-02 | 7 |
 | [M08-05](tickets/M08-triage-on-call/M08-05-triage-turn.md) | Triage turn, outcomes and alert context | P1 | M | todo | M08-04 | 5 |
 | [M08-06](tickets/M08-triage-on-call/M08-06-verdicts-and-thread-replies.md) | Alert-thread replies, verdicts and corrections | P1 | M | todo | M08-05, M05-04 | 8 |
 | [M08-07](tickets/M08-triage-on-call/M08-07-duplicates-and-reuse.md) | Duplicate fires and shared root-cause reuse | P1 | S | todo | M08-06, M05-04 | 4 |
@@ -395,3 +395,4 @@ Newest last. One line per change: date, who, what. Never delete lines.
 | 2026-12-26 | Cursor | M10-11 done (Postmortem triggers, requests and edit loop) |
 | 2026-12-26 | Cursor | M08-08 done (Paging adapters, on-call roster and daily digest) |
 | 2026-12-26 | Cursor | M11-11 done (MCP client: connect, tools/list health, timeouts and auth methods) |
+| 2026-12-26 | Cursor | M08-04 done (Depth modes per filter level) |

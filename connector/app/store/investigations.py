@@ -21,7 +21,7 @@ _INV_COLS = (
     "id, org_id, owner_id, status, slack_channel_id, thread_ts, "
     "alert_record_id, trigger_class, trigger_source, starter_id, "
     "parent_investigation_id, metered, origin, name, started_at, "
-    "root_cause_key, created_at, updated_at, closed_at"
+    "root_cause_key, investigation_mode, metered_as, created_at, updated_at, closed_at"
 )
 
 
@@ -71,6 +71,8 @@ def _norm_investigation(row: dict) -> dict:
         "name": row.get("name") or "",
         "started_at": row.get("started_at") or row["created_at"],
         "root_cause_key": row.get("root_cause_key"),
+        "investigation_mode": row.get("investigation_mode"),
+        "metered_as": row.get("metered_as"),
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
         "closed_at": row["closed_at"],
@@ -105,6 +107,8 @@ def create_investigation(
     name: str = "",
     started_at=None,
     root_cause_key: str | None = None,
+    investigation_mode: str | None = None,
+    metered_as: str | None = None,
 ) -> dict:
     _validate_classification(trigger_class, trigger_source, starter_id)
     _validate_origin(origin)
@@ -142,6 +146,8 @@ def create_investigation(
                 "name": name,
                 "started_at": effective_started_at,
                 "root_cause_key": root_cause_key,
+                "investigation_mode": investigation_mode,
+                "metered_as": metered_as,
                 "created_at": now,
                 "updated_at": now,
                 "closed_at": None,
@@ -155,14 +161,14 @@ def create_investigation(
             INSERT INTO investigations
                 (id, org_id, owner_id, status, slack_channel_id, thread_ts, alert_record_id,
                  trigger_class, trigger_source, starter_id, parent_investigation_id, metered,
-                 origin, name, started_at, root_cause_key)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, COALESCE(%s, now()), %s)
+                 origin, name, started_at, root_cause_key, investigation_mode, metered_as)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, COALESCE(%s, now()), %s, %s, %s)
             RETURNING {_INV_COLS}
             """,
             (
                 inv_id, org_id, owner_id, status, slack_channel_id, thread_ts, alert_record_id,
                 trigger_class, trigger_source, starter_id, parent_investigation_id, bool(metered),
-                origin, name, started_at, root_cause_key,
+                origin, name, started_at, root_cause_key, investigation_mode, metered_as,
             ),
         ).fetchone()
     return _norm_investigation(row)
@@ -478,6 +484,8 @@ def update_investigation(
     name=_UNSET,
     started_at=_UNSET,
     root_cause_key=_UNSET,
+    investigation_mode=_UNSET,
+    metered_as=_UNSET,
 ) -> dict | None:
     if store.is_memory:
         with store.db.lock:
@@ -518,6 +526,10 @@ def update_investigation(
                 row["started_at"] = started_at
             if root_cause_key is not _UNSET:
                 row["root_cause_key"] = root_cause_key
+            if investigation_mode is not _UNSET:
+                row["investigation_mode"] = investigation_mode
+            if metered_as is not _UNSET:
+                row["metered_as"] = metered_as
             row["updated_at"] = now_utc()
             return _norm_investigation(row)
 
@@ -570,6 +582,12 @@ def update_investigation(
     if root_cause_key is not _UNSET:
         sets.append("root_cause_key = %s")
         params.append(root_cause_key)
+    if investigation_mode is not _UNSET:
+        sets.append("investigation_mode = %s")
+        params.append(investigation_mode)
+    if metered_as is not _UNSET:
+        sets.append("metered_as = %s")
+        params.append(metered_as)
     params.extend([org_id, investigation_id])
     sql = (
         f"UPDATE investigations SET {', '.join(sets)} "

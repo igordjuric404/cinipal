@@ -61,7 +61,7 @@ def list_filters(store, org_id: str) -> list[dict]:
             rows = conn.execute(
                 """
                 SELECT id, org_id, connection_id, position, match, auto_investigate,
-                       slack_channel_pattern, level, pending_level, name, conditions, created_at
+                       slack_channel_pattern, level, pending_level, name, conditions, created_at, mode
                 FROM alert_filters
                 WHERE org_id = %s
                 ORDER BY position ASC, created_at ASC, id ASC
@@ -73,6 +73,10 @@ def list_filters(store, org_id: str) -> list[dict]:
         clean = dict(row)
         clean["id"] = str(clean.get("id") or "")
         clean["level"] = str(clean.get("level") or ("investigate" if clean.get("auto_investigate", True) else "off"))
+        if clean["level"] == "handle_pages":
+            clean["mode"] = "always_deep"
+        elif clean.get("mode") not in ("triage", "adaptive", "always_deep"):
+            clean["mode"] = "adaptive"
         out.append(clean)
     return out
 
@@ -121,6 +125,10 @@ def put_memory_filter(store, row: dict[str, Any]) -> dict[str, Any]:
     clean.setdefault("match", {})
     clean.setdefault("auto_investigate", True)
     clean.setdefault("slack_channel_pattern", "inc-*")
+    if clean.get("level") == "handle_pages":
+        clean["mode"] = "always_deep"
+    else:
+        clean.setdefault("mode", "adaptive")
     with store.db.lock:
         store.db.alert_filters[str(clean["id"])] = clean
     return dict(clean)

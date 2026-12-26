@@ -577,6 +577,7 @@ async def ingest_alert_webhook(connection_id: str, request: Request) -> Response
                     "filter_matched": decision.matched,
                     "filter_id": decision.filter.id if decision.filter is not None else None,
                     "filter_level": decision.level,
+                    "filter_mode": decision.mode,
                     "dropped": record.dropped if record is not None else False,
                     "slack_channel_pattern": decision.slack_channel_pattern,
                     "duplicate": not created,
