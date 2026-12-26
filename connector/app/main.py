@@ -22,7 +22,7 @@ from connectors.store import PostgresConnectionStore
 from secrets_store.store import secret_repo_for_store
 from tools.registry import registry_for_store, seed_builtin_tools
 
-from . import kb, legacy_import, metering, workflow
+from . import kb, legacy_import, metering, retention_schedule, workflow
 from .actor import actor_client_from_env
 from .eventlog import EventLog
 from .flow import Flow
@@ -96,6 +96,7 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
     # DBOS starts the interrupted workflows as soon as it launches, so everything they use is ready.
     if not store.is_memory and os.environ.get("CINIPAL_DISABLE_DBOS", "") != "1":
         workflow.init_dbos(store.database_url)
+        retention_schedule.start(store, flow.org_id)
     flow.tasks.resume()
 
     @app.event("channel_created")
@@ -108,6 +109,8 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
     @app.event("message")
     def on_message(event):
         judge.on_message(event or {})
+        if judge.end_kind(event or {}):
+            flow.close_investigations((event or {}).get("channel"))
 
     # Events we get but do not use. A handler stops Bolt warnings.
     @app.event("member_joined_channel")

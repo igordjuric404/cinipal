@@ -287,6 +287,14 @@ class Flow:
             self.investigations[key] = inv["id"]
         return inv["id"]
 
+    def close_investigations(self, cid: str) -> None:
+        """The incident of this channel is over: its open investigations close (M04-09 retention)."""
+        for inv in store_investigations.list_investigations(self.store, self.org_id):
+            if inv.get("slack_channel_id") == cid and inv.get("closed_at") is None:
+                store_investigations.update_investigation(
+                    self.store, self.org_id, inv["id"], status="closed", closed_at=datetime.now(timezone.utc),
+                )
+
     def _transition_session(self, inv_id: str, next_status: str) -> None:
         with self.lock:
             sid = self.session_rows.get(inv_id)
@@ -1591,6 +1599,7 @@ class Flow:
         """The judge incident of this channel ended (judge.py; `reset`: the demo system was
         reset). Its pending fix proposals stop: the buttons go, and a late click runs nothing."""
         text = M.RESET_TEXT if reset else M.ENDED_TEXT
+        self.close_investigations(cid)
         with self.lock:
             self.ended_channels[cid] = text
             stale = [(pid, p) for pid, p in self.proposals.items() if p["channel"] == cid and p["state"] == "pending"]

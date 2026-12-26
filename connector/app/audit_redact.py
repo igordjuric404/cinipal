@@ -95,6 +95,11 @@ ACTIVITY_ALLOWLIST: dict[str, frozenset[str]] = {
     "action_click_refused": frozenset({"type", "approve", "source", "click_source"}),
     "action_proposed_after_end": frozenset({"type"}),
     "actions_ended": frozenset({"type", "reset", "pending_proposals"}),
+    # Retention runs (M04-09): counts only
+    "retention_run": frozenset({
+        "type", "events", "ledger_entries", "evidence", "step_runs", "hypothesis_test_runs",
+        "investigation_events", "volumes",
+    }),
     # Tool permission policy changes (M12-01, REQ-ADM-018)
     "tool_permissions_updated": frozenset({"type", "changes", "tool", "integration_key"}),
     "permission_checked": frozenset({"type", "stage", "decision", "permission", "tool", "source"}),

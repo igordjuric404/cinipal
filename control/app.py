@@ -19,6 +19,7 @@ from .api import actions, alert_connections, analytics, auth, connections, keys,
 from .api import events as events_api
 from .api import limits as limits_api
 from .api import sessions as sessions_api
+from .api import retention as retention_api
 from .api import usage as usage_api
 from .api import usage_settings as usage_settings_api
 from .audit import is_v1_api_path, record_api_request
@@ -169,6 +170,7 @@ def create_app(settings: Settings, store: AuthStore, org_id: str, *, oidc: OidcC
     app.include_router(events_api.router)
     app.include_router(usage_api.router)
     app.include_router(usage_settings_api.router)
+    app.include_router(retention_api.router)
     app.include_router(mcp.router)
     app.include_router(mcp.well_known_router)
     app.include_router(alert_connections.router)
