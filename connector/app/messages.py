@@ -417,13 +417,17 @@ def root_cause_message(
     which Slack shows as the exact log text."""
     rc = result.get("root_cause", {})
     esc = _esc
-    head = [
+    verification = result.get("verification") or {}
+    unverified = verification.get("verified") is False
+    head = [":mag: *no verified root cause*"] if unverified else [
         ":mag: *Root cause found*",
         esc(rc.get("summary", "n/a")),
         "",
         f"*Component*: `{esc(rc.get('component', '?'))}`",
         f"*Trigger*: `{esc(rc.get('trigger_component', '?'))}`",
     ]
+    if unverified and verification.get("reason"):
+        head.append(f"*Verification*: {esc(verification['reason'])}")
     if seen and isinstance(seen.get("count"), int):
         word = "time" if seen["count"] == 1 else "times"
         head.append(f"*Seen before*: {seen['count']} {word} (`{seen.get('source', '?')}`)")
@@ -490,7 +494,7 @@ def root_cause_message(
                 lines.append(f"• `{comp}`: {why}")
         blocks += [DIVIDER, _section("cinipal_root_cause_ruled_out", "\n".join(lines))]
     blocks.append(feedback_actions_block(investigation_id, session_id))
-    return f"Root cause: {esc(rc.get('summary', 'n/a'))}", blocks
+    return ("no verified root cause" if unverified else f"Root cause: {esc(rc.get('summary', 'n/a'))}"), blocks
 
 
 ISSUE_BLOCK_ID = "cinipal_issue"

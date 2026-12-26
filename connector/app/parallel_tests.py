@@ -13,6 +13,7 @@ from typing import Any, Callable, Iterable
 
 from . import agent as agent_mod
 from . import messages as M
+from .verify import redact_result
 from .roles import (
     ALL_DATA_SOURCES,
     AVAILABLE_DATA_SOURCES,
@@ -129,13 +130,13 @@ def normalize_test_result(
         available_sources=available_sources,
     )
 
-    return {
+    return redact_result({
         "hypothesis_id": str(payload.get("hypothesis_id") or hypothesis_id),
         "status": status,
         "evidence": evidence,
         "reason": reason.strip(),
         "data_sources": data_sources,
-    }
+    })
 
 
 def _record_test_evidence(
@@ -240,6 +241,8 @@ def run_parallel_hypothesis_tests(
             cname,
             timeout=timeout,
             role="investigator",
+            org_id=org_id,
+            investigation_id=parent_investigation_id,
         )
 
     exec_runner = runner or _default_runner
