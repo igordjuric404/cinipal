@@ -201,6 +201,8 @@ def ack_message() -> tuple[str, list]:
 SETTING_PROACTIVE_ACTION = "setting_proactive"
 SETTING_PIN_ACTION = "setting_pin"
 
+REINVESTIGATE_ACTION = "reinvestigate"
+REINVESTIGATE_BLOCK_ID = "cinipal_reinvestigate"
 FEEDBACK_UP_ACTION = "feedback_up"
 FEEDBACK_DOWN_ACTION = "feedback_down"
 FEEDBACK_BLOCK_ID = "cinipal_feedback"
@@ -263,6 +265,19 @@ def feedback_actions_block(
                 "value": val,
             },
         ],
+    }
+
+
+def reinvestigate_block(investigation_id: str) -> dict:
+    return {
+        "type": "actions",
+        "block_id": REINVESTIGATE_BLOCK_ID,
+        "elements": [{
+            "type": "button",
+            "action_id": REINVESTIGATE_ACTION,
+            "text": {"type": "plain_text", "text": "Reinvestigate"},
+            "value": investigation_id,
+        }],
     }
 
 
@@ -615,6 +630,8 @@ def root_cause_message(
     blocks.extend((evidence_blocks + head_blocks[1:])[:room])
     blocks.extend(ruled_blocks)
     blocks.append(feedback_actions_block(investigation_id, session_id))
+    if investigation_id:
+        blocks.append(reinvestigate_block(investigation_id))
     text = "no verified root cause" if unverified else f"Root cause: {esc(rc.get('summary', 'n/a'))}"
     return redact_all((_cut(text), blocks))
 

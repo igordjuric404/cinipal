@@ -5,6 +5,7 @@ import os
 import re
 import sys
 import uuid
+from datetime import datetime
 from functools import partial
 from threading import Event, Thread
 
@@ -259,6 +260,11 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
     def on_feedback_submit(ack, body, view):
         flow.feedback.on_submit(ack, body, view)
 
+    @app.action("reinvestigate")
+    def on_reinvestigate(ack, body):
+        ack()
+        flow.start(flow.reinvestigator.on_click, body)
+
     # M10-12: a new issue is created, and a link removed, only by a person's click.
     @app.action("issue_approve")
     def on_issue_approve(ack, body):
@@ -439,6 +445,18 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
         if not summary["events"]:
             raise HTTPException(status_code=404, detail="run not found")
         return summary
+
+    @api.get("/feedback")
+    def get_feedback_signals(
+        direction: str | None = None,
+        since: datetime | None = None,
+        until: datetime | None = None,
+    ):
+        try:
+            rows = store_feedback.list_feedback_signals(store, org_id, direction=direction, since=since, until=until)
+        except store_feedback.FeedbackValidationError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"feedback": rows}
 
     @api.get("/investigations/{investigation_id}/feedback")
     def get_investigation_feedback(
