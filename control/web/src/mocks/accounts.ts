@@ -8,6 +8,7 @@ const MEMBER: Permission[] = [
   "sessions.read",
   "knowledge.read",
   "knowledge.write",
+  "actions.approve",
   "keys.manage_own",
 ];
 const ADMIN: Permission[] = [

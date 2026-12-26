@@ -4,6 +4,7 @@ import os
 import uuid
 
 import pytest
+from findings_fakes import findings_turn, record_investigation_reads
 from app import flow as flow_mod
 from app import issue_match
 from app.actor import ActorResult
@@ -83,7 +84,10 @@ class Bench:
         }
 
         def fake_turn(channel_id, turn, input_obj, on_line, container, timeout):
-            return {"type": "cinipal_result", "ok": True, "session_id": "s", "result": result}
+            if turn == "verify-findings":
+                return findings_turn(self.flow, cid, input_obj)
+            body = record_investigation_reads(self.flow, cid, result)
+            return {"type": "cinipal_result", "ok": True, "session_id": "s", "result": body}
 
         self.monkeypatch.setattr(flow_mod, "run_turn", fake_turn)
         self.flow.run_incident(cid, "inc-0001-test")

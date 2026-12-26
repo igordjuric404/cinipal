@@ -53,6 +53,7 @@ TURN_TO_BILLABLE_ACTION: dict[str, str] = {
     "investigate": "investigation",
     "test": "investigation",
     "verifier": "investigation",
+    "verify-findings": "investigation",
     "communicator": "task",
     "ask": "chat",
     "verify": "incident",

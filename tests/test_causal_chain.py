@@ -14,6 +14,7 @@ from app.store import (
     ledger,
 )
 from conftest import ROOT
+from findings_fakes import findings_turn, record_investigation_reads
 
 SCHEMA = json.loads((ROOT / "agent" / "schema-investigate.json").read_text())
 
@@ -406,7 +407,10 @@ def test_flow_run_incident_applies_causal_consistency_and_flags_failures():
 
     # 1. Valid cascading chain keeps confidence=high and posts A -> B -> C.
     valid_body = _valid_cascading_result()
-    flow.agent_turn = lambda *args, **kwargs: {"ok": True, "result": valid_body}
+    flow.agent_turn = lambda cid, *_args, **_kwargs: {
+        "ok": True, "result": record_investigation_reads(flow, cid, valid_body),
+    }
+    flow.run_agent = lambda cid, _turn, make_input, *_args, **_kwargs: findings_turn(flow, cid, make_input())
     flow.run_incident("C-CAUSAL-OK", "inc-0010-staleprices")
 
     ok_events = [e for e in evlog.get("C-CAUSAL-OK") if e["type"] == "root_cause_posted"]
@@ -417,7 +421,9 @@ def test_flow_run_incident_applies_causal_consistency_and_flags_failures():
     # 2. Mismatched fix.target downgrades stored result confidence to low and flags in Slack.
     bad_body = _valid_cascading_result()
     bad_body["fix"]["target"] = "database"
-    flow.agent_turn = lambda *args, **kwargs: {"ok": True, "result": bad_body}
+    flow.agent_turn = lambda cid, *_args, **_kwargs: {
+        "ok": True, "result": record_investigation_reads(flow, cid, bad_body),
+    }
     flow.run_incident("C-CAUSAL-BAD", "inc-0011-staleprices")
 
     bad_inv_id = flow.investigations[("C-CAUSAL-BAD", "")]

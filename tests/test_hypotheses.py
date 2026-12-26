@@ -5,6 +5,7 @@ import re
 from unittest.mock import MagicMock
 
 import pytest
+from findings_fakes import findings_turn, record_investigation_reads
 from app.eventlog import EventLog
 from app.flow import Flow
 from app.store import (
@@ -433,7 +434,10 @@ def test_flow_run_incident_persists_hypotheses_and_supports_legacy_shape():
 
     flow = Flow(client, "UBOT", "BBOT", evlog, store=store)
     body = _sample_investigate_body()
-    flow.agent_turn = lambda *args, **kwargs: {"ok": True, "result": body}
+    flow.agent_turn = lambda cid, *_args, **_kwargs: {
+        "ok": True, "result": record_investigation_reads(flow, cid, body),
+    }
+    flow.run_agent = lambda cid, _turn, make_input, *_args, **_kwargs: findings_turn(flow, cid, make_input())
 
     flow.run_incident("C-INC-NEW", "inc-0001-staleprices")
 
@@ -449,7 +453,9 @@ def test_flow_run_incident_persists_hypotheses_and_supports_legacy_shape():
     # Legacy shape (no `hypotheses` key) still succeeds without error.
     legacy_body = _sample_investigate_body()
     del legacy_body["hypotheses"]
-    flow.agent_turn = lambda *args, **kwargs: {"ok": True, "result": legacy_body}
+    flow.agent_turn = lambda cid, *_args, **_kwargs: {
+        "ok": True, "result": record_investigation_reads(flow, cid, legacy_body),
+    }
     flow.run_incident("C-INC-OLD", "inc-0002-staleprices")
 
     legacy_inv_id = flow.investigations[("C-INC-OLD", "")]

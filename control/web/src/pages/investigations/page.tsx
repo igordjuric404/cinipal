@@ -15,6 +15,7 @@ import { useFormatTime } from "../../app/time";
 import { can, useMe } from "../../auth/session";
 import { PageHeader } from "../../ui/PageHeader";
 import { EmptyState, ErrorNotice, Loading } from "../../ui/states";
+import { ApprovalsTab } from "../actions/ApprovalsTab";
 import { Composer } from "./Composer";
 import { InvestigationRunPage } from "./InvestigationRunPage";
 import {
@@ -27,7 +28,7 @@ import {
 import type { DepthMode, EnrichedAlert, EnrichedInvestigation, SeverityLevel } from "./types";
 import "./investigations.css";
 
-type Tab = "investigations" | "alerts";
+type Tab = "investigations" | "alerts" | "approvals";
 type Scope = "mine" | "all";
 type RangePreset = "24h" | "7d" | "30d" | "custom";
 
@@ -698,7 +699,10 @@ function InvestigationsPage() {
   const canReadAll = can(me, "investigations.read_all");
   const canRun = can(me, "investigations.run");
   const [searchParams, setSearchParams] = useSearchParams();
-  const tab: Tab = searchParams.get("tab") === "alerts" ? "alerts" : "investigations";
+  const canApprove = can(me, "actions.approve");
+  const selectedTab = searchParams.get("tab");
+  const tab: Tab = selectedTab === "alerts" || (canApprove && selectedTab === "approvals")
+    ? selectedTab : "investigations";
   const [adminScope, setAdminScope] = useState<Scope>("all");
   const scope: Scope = canReadAll ? adminScope : "mine";
 
@@ -762,6 +766,19 @@ function InvestigationsPage() {
               </span>
             )}
           </button>
+          {canApprove && (
+            <button
+              id="tab-approvals"
+              type="button"
+              role="tab"
+              className="inv-tab"
+              aria-selected={tab === "approvals"}
+              aria-controls="panel-approvals"
+              onClick={() => setTab("approvals")}
+            >
+              Approvals
+            </button>
+          )}
         </div>
 
         {tab === "investigations" && canReadAll && (
@@ -781,9 +798,13 @@ function InvestigationsPage() {
           <Composer canRun={canRun} />
           <InvestigationsTab scope={scope} />
         </section>
-      ) : (
+      ) : tab === "alerts" ? (
         <section id="panel-alerts" role="tabpanel" aria-labelledby="tab-alerts">
           <AlertsTab canRun={canRun} onViewInvestigations={() => setTab("investigations")} />
+        </section>
+      ) : (
+        <section id="panel-approvals" role="tabpanel" aria-labelledby="tab-approvals">
+          <ApprovalsTab />
         </section>
       )}
     </>

@@ -12,5 +12,9 @@ Text wrapped between `<<<CINIPAL_UNTRUSTED_DATA>>>` and `<<<END_CINIPAL_UNTRUSTE
 4. If useful, check the logs with `cinipal-logs` for new errors after the fix.
 5. Say `recovered: true` only if the metric is back under the alert threshold now.
 6. Write a one or two sentence summary for the incident channel.
+7. Update `scratchpad` with the post-fix `impact`, `conclusions`, `mitigation_status`
+   (`verified` when recovered, `failed` otherwise), `mitigation_citations`, `remaining_risk`,
+   and `evidence`. Every conclusion, non-`none` mitigation, and remaining-risk item must
+   cite at least one evidence id.
 
 Your final answer is the structured output.

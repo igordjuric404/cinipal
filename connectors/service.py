@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Mapping
 
@@ -18,7 +19,9 @@ from .base import (
     validate_plugin_scope,
 )
 from .plugins import built_in_plugins, register_plugins
-from .store import ConnectionRecord, ConnectionStoreBase, normalize_environments
+from .store import (
+    ConnectionNotFoundError, ConnectionRecord, ConnectionStoreBase, normalize_environments, resolve_access_level,
+)
 
 
 class ConnectionValidationError(ValueError):
@@ -137,6 +140,10 @@ class ConnectionService:
         credentials: Mapping[str, str | bytes] | None = None,
         connection_id: str | None = None,
         write_enabled: bool | None = None,
+        access_level: str | None = None,
+        actor_role: str | None = None,
+        actor_id: str | None = None,
+        audit_access_change: Callable[[str, str, str], None] | None = None,
     ) -> ConnectionSaveResult:
         """Validate, persist, verify, then either mark healthy or roll credentials back.
 
@@ -144,6 +151,9 @@ class ConnectionService:
         deliberately committed as ``unverified`` before ``health()`` runs, so a plugin can
         observe the row and a crashed verification never looks like a verified save.
         """
+        level = resolve_access_level(access_level, write_enabled)
+        if level == "read_write" and actor_role != "admin":
+            raise PermissionError("Only admins can enable connection write access.")
         raw_config = config if config is not None else {}
         plugin_key = str(plugin_id or "").strip()
         clean_name, envs, plugin, secret_values = self.validate(
@@ -163,6 +173,7 @@ class ConnectionService:
             raise ConnectionValidationError("The connection credential service is unavailable.")
 
         created = connection_id is None
+        previous_level = "read_only"
         if created:
             connection = self.connections.create_connection(
                 org_id,
@@ -170,10 +181,16 @@ class ConnectionService:
                 plugin_key,
                 envs,
                 config,
-                write_enabled=bool(write_enabled) if write_enabled is not None else False,
+                access_level=level,
                 scope_text=plugin.scope_text,
+                created_by=actor_id,
             )
         else:
+            if level is not None:
+                previous = self.connections.get_connection(str(connection_id), org_id=org_id)
+                if previous is None:
+                    raise ConnectionNotFoundError(connection_id)
+                previous_level = previous.access_level
             connection = self.connections.update_connection(
                 str(connection_id),
                 org_id,
@@ -182,9 +199,11 @@ class ConnectionService:
                 environments=envs,
                 config=config,
                 status="unverified",
-                write_enabled=write_enabled,
+                access_level=level,
                 scope_text=plugin.scope_text,
             )
+        if level is not None and level != previous_level and audit_access_change is not None:
+            audit_access_change(connection.id, previous_level, level)
 
         previous_active = {
             purpose: self.secret_store.active_secret(connection.id, purpose, org=org_id)
@@ -196,7 +215,7 @@ class ConnectionService:
         plugin = plugin.with_secrets(self.secret_store, org_id, connection.id)
         started = time.monotonic()
         try:
-            health = plugin.health(config, secret_values)
+            health = plugin.health(config, {purpose: value for purpose, value in secret_values.items() if purpose != "write"})
         except Exception as exc:
             elapsed = int((time.monotonic() - started) * 1000)
             health = HealthResult(False, f"health check raised {type(exc).__name__}: {exc}", elapsed)
@@ -236,6 +255,22 @@ class ConnectionService:
         )
         connection = self.connections.get_connection(connection.id, org_id=org_id) or connection
         return ConnectionSaveResult(connection, False, health, error=detail, rolled_back=rolled_back, created=created)
+
+    def set_access_level(
+        self, org_id: str, connection_id: str, access_level: str, *, actor_role: str,
+        audit_access_change: Callable[[str, str, str], None] | None = None,
+    ) -> ConnectionRecord:
+        if actor_role != "admin":
+            raise PermissionError("Only admins can change connection access.")
+        row = self.connections.get_connection(connection_id, org_id=org_id)
+        if row is None:
+            raise ConnectionNotFoundError(connection_id)
+        if row.access_level == access_level:
+            return row
+        updated = self.connections.set_access_level(org_id, connection_id, access_level)
+        if audit_access_change is not None:
+            audit_access_change(connection_id, row.access_level, access_level)
+        return updated
 
     def check_health(self, org_id: str, connection_id: str) -> ConnectionSaveResult:
         """Re-run health using the active read credential and store healthy/unhealthy status.

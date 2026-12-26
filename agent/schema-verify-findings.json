@@ -1,0 +1,21 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["queries"],
+  "properties": {
+    "queries": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["evidence_id", "new_evidence_id", "result_sha256", "reproduced"],
+        "properties": {
+          "evidence_id": {"type": "string"},
+          "new_evidence_id": {"type": ["string", "null"]},
+          "result_sha256": {"type": ["string", "null"]},
+          "reproduced": {"type": "boolean"}
+        }
+      }
+    }
+  }
+}

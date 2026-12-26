@@ -15,7 +15,7 @@ from slack_bolt.adapter.socket_mode import SocketModeHandler
 from slack_bolt.request import BoltRequest
 from slack_sdk import WebClient
 
-from connectors.demo import ensure_builtin_connections_for_store
+from connectors.demo import DEFAULT_ORDERS_SYNC_URL, ensure_builtin_connections_for_store, execution_secret_store
 from connectors.health import check_connections, health_period_s, request_health_checks, run_health_checks
 from connectors.service import ConnectionService
 from connectors.store import PostgresConnectionStore
@@ -24,6 +24,7 @@ from tools.registry import registry_for_store, seed_builtin_tools
 
 from . import kb, legacy_import, metering, retention_schedule, workflow
 from .actor import actor_client_from_env
+from .approvals_api import router as approvals_router
 from .eventlog import EventLog
 from .flow import Flow
 from .judge import START_ACTION, JudgeButton
@@ -84,7 +85,8 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
     events = EventLog(event_log_path, store=store, org_id=org_id)
     sandbox = SandboxManager(events=events, store=store, org_id=org_id)
     tool_registry = registry_for_store(store)
-    ensure_builtin_connections_for_store(store, org_id)
+    write_secrets = execution_secret_store(store)
+    builtin_connections = ensure_builtin_connections_for_store(store, org_id, secret_store=write_secrets)
     seed_builtin_tools(tool_registry, org_id)
     policy_store = policy_store_for_store(store)
     seed_default_policies(policy_store, org_id, registry=tool_registry)
@@ -92,12 +94,17 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
         app.client, auth["user_id"], auth.get("bot_id", ""), events,
         store=store, org_id=org_id, actor_client=actor_client,
         tool_registry=tool_registry, policy_store=policy_store,
+        secret_store=write_secrets,
     )
     # Feature D2: the judge button in #incidents (connector/app/judge.py).
     # At every end of a judge incident, the fix buttons of its channel stop working; a failed
     # investigate turn ends the judge incident at once.
+    demo_url = next(
+        (row.config["base_url"] for row in builtin_connections if row.name == "orders-sync" and row.config.get("base_url")),
+        DEFAULT_ORDERS_SYNC_URL,
+    )
     judge = JudgeButton(app.client, auth["user_id"], auth.get("bot_id", ""), events, on_end=flow.on_judge_end,
-                        tasks=flow.tasks, channel_matcher=flow.channel_name_matches)
+                        orders_sync_url=demo_url, tasks=flow.tasks, channel_matcher=flow.channel_name_matches)
     flow.on_investigate_failed = judge.agent_failed
     flow.get_judge_starter = judge.starter_for_channel
     flow.tasks.on_judge_timer = judge.on_timer
@@ -250,6 +257,7 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
     kb.knowledge_search_token()
     handler = SocketModeHandler(app, os.environ["SLACK_APP_TOKEN"])
     api = FastAPI()
+    api.include_router(approvals_router(flow))
     api.include_router(skills_router(SkillStore(store, org_id)))
 
     @api.get("/healthz")
@@ -324,6 +332,20 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
         from .assessments import list_assessments
 
         return list_assessments(since=since)
+
+    @api.get("/incidents/{incident_id}/scratchpad")
+    def get_incident_scratchpad(incident_id: str, investigation_id: str | None = None):
+        from .scratchpad import read_scratchpad_with_citations
+
+        row = read_scratchpad_with_citations(
+            flow.store,
+            flow.org_id,
+            incident_id,
+            investigation_id=investigation_id,
+        )
+        if row is None:
+            raise HTTPException(status_code=404, detail="scratchpad not found")
+        return row
 
     @api.get("/runs/{run_id}/usage")
     def get_run_usage(run_id: str):

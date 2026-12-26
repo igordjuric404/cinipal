@@ -33,7 +33,7 @@ from app.audit_redact import load_redaction_patterns, redact_text
 from app.policy import org_policy_for_tool, policy_store_for_store
 from app.store.audit import insert_audit_events
 from app.store.investigations import get_investigation
-from app.store.ledger import add_evidence
+from app.store.ledger import add_evidence, list_evidence_by_investigation
 from connectors.base import ConnectorPlugin
 from connectors.orders_sync import ORDERS_HEALTH_TOOL
 from connectors.plugins import built_in_plugins, register_plugins, test_query_definition
@@ -524,13 +524,29 @@ class ToolServer:
         # 1. Authenticate per-turn token (bound to org_id + investigation_id).
         claims = self.authenticate(token, expected_investigation_id=expected_investigation_id)
 
+        args = dict(arguments or {})
+        replay_id = args.pop("replay_evidence_id", None)
+        original = None
+        if replay_id is not None or claims.turn == "verify-findings":
+            if claims.turn != "verify-findings" or not isinstance(replay_id, str) or args:
+                raise ToolValidationError("verify-findings requires a retained evidence ID")
+            original = next((
+                row for row in list_evidence_by_investigation(self._store, claims.org_id, claims.investigation_id)
+                if row["id"] == replay_id and row["source"] == connection and row["tool"] == tool
+            ), None)
+            if (not original or tool not in TELEMETRY_TOOLS or original["refused"]
+                    or not original["result_redacted"] or not original["range_start"] or not original["range_end"]):
+                raise ToolValidationError("retained query evidence is unavailable")
+            args = {"query": original["query_text"], **original["result"].get("query_options", {})}
+
         # 2. Look up tool and permission (M02-01); refuse blocked/unknown/non-read with no evidence row.
         tool_record = self._lookup_tool(claims.org_id, connection, tool)
         if tool_record is None or tool_record.name in SETUP_PATHS:
             raise ToolBlockedError(f"unknown tool {tool!r}")
         result = self._read(
-            claims.org_id, connection, tool_record, arguments,
+            claims.org_id, connection, tool_record, args,
             investigation_id=claims.investigation_id, task_id=self._task_id(claims),
+            original=original,
         )
         assert isinstance(result, (ReadResult, RefusedRead))
         return result
@@ -584,6 +600,7 @@ class ToolServer:
         arguments: Mapping[str, Any] | None,
         *, investigation_id: str | None = None, task_id: str | None = None,
         setup_url: str | None = None, setup_headers: Mapping[str, str] | None = None,
+        original: dict | None = None,
     ) -> ReadResult | RefusedRead | ConnectorReadOutput:
         tool = tool_record.name
         if tool_record.kind != ToolKind.READ:
@@ -610,6 +627,8 @@ class ToolServer:
             if not target_url:
                 raise ToolBlockedError("The connection has no target URL.")
             target_url = target_url.rstrip("/") + SETUP_PATHS.get(tool, "")
+        if original and connection_id != original["connection_id"]:
+            raise ToolValidationError("retained query connection has changed")
         telemetry_kind = (
             TELEMETRY_TOOLS.get(tool) or INSTANT_TOOLS.get(tool)
             or TELEMETRY_KINDS.get(plugin) or TELEMETRY_KINDS.get(connection)
@@ -626,9 +645,11 @@ class ToolServer:
 
         # 4. Apply limits before secret injection or connector dispatch.
         now = self._clock()
-        since_raw = str(args_dict.get("since") or "30m")
+        range_end = original["range_end"] if original else now
         try:
-            range_s = parse_since_seconds(since_raw)
+            range_s = (original["range_end"] - original["range_start"]).total_seconds() if original else (
+                parse_since_seconds(str(args_dict.get("since") or "30m"))
+            )
         except ValueError as exc:
             raise ToolValidationError(str(exc)) from exc
         if range_s <= 0:
@@ -652,8 +673,7 @@ class ToolServer:
         elif range_s > self._limits.max_range_s:
             range_s = self._limits.max_range_s
             args_dict["since"] = f"{range_s}s"
-        range_end = now
-        range_start = now - timedelta(seconds=range_s)
+        range_start = original["range_start"] if original else now - timedelta(seconds=range_s)
 
         if "limit" in args_dict:
             args_dict["limit"] = min(int(args_dict["limit"]), self._limits.max_limit)
@@ -721,6 +741,10 @@ class ToolServer:
                 "tool": tool,
                 "text": redacted,
                 "row_count": output.row_count,
+                **({"query_options": {
+                    key: args_dict[key] for key in ("limit", "direction", "step") if key in args_dict
+                }} if tool in TELEMETRY_TOOLS else {}),
+                **({"replay_of": original["id"]} if original else {}),
             },
             result_redacted=redacted,
             row_count=output.row_count,

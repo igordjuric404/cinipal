@@ -5,12 +5,14 @@ from __future__ import annotations
 import logging
 import uuid
 from functools import partial
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, Request, Response
 from pydantic import BaseModel, Field
 
 from api.errors import ApiError, ErrorCode
+from app.audit import tool_permissions_updated_event
+from app.store.audit import insert_audit_events
 from connectors.health import check_connections, health_badge, health_period_s
 from connectors.mcp import McpHostNotAllowedError, require_allowed_host
 from connectors.service import ConnectionValidationError
@@ -58,6 +60,7 @@ class ConnectionCreateRequest(BaseModel):
     config: dict[str, Any] = Field(default_factory=dict)
     credentials: dict[str, str] = Field(default_factory=dict)
     write_enabled: bool = False
+    access_level: Literal["read_only", "read_write"] | None = None
     # Compatibility with the integrations form: vendor/url/token map onto plugin/config/credentials.
     vendor: str | None = None
     url: str | None = None
@@ -69,6 +72,10 @@ class DestinationCreateRequest(BaseModel):
     host: str | None = None
     port: int | None = None
     scheme: str | None = None
+
+
+class AccessLevelRequest(BaseModel):
+    access_level: Literal["read_only", "read_write"]
 
 
 class RotateConnectionRequest(BaseModel):
@@ -112,7 +119,7 @@ def _serialize_connection(row: ConnectionRecord, health=None) -> dict[str, Any]:
         # Compatibility fields consumed by the existing integrations web client.
         "vendor": row.plugin,
         "url": row.config.get("base_url", ""),
-        "access": "read_write" if row.write_enabled else "read_only",
+        "access": row.access_level,
         "health": legacy_health,
         "last_checked_at": row.last_health_at.isoformat() if row.last_health_at else None,
         "last_error": last_error,
@@ -135,6 +142,17 @@ def _raise_save_error(result) -> None:
         raise ApiError(ErrorCode.invalid_argument, result.error or "The connection could not be verified.")
 
 
+def _access_audit(request: Request, user: User):
+    def record(connection_id: str, previous: str, current: str) -> None:
+        event = tool_permissions_updated_event(
+            user.org_id, user.id, [{"field": "access_level", "from": previous, "to": current}],
+            integration_key=connection_id,
+        )
+        if event is not None:
+            insert_audit_events(request.app.state.audit_store, [event.to_row()])
+    return record
+
+
 @router.post("")
 def create_connection(body: ConnectionCreateRequest, request: Request,
                       user: User = Depends(require("connections.manage"))):
@@ -151,6 +169,10 @@ def create_connection(body: ConnectionCreateRequest, request: Request,
             config=config,
             credentials=credentials,
             write_enabled=body.write_enabled,
+            access_level=body.access_level,
+            actor_role=user.role,
+            actor_id=user.id,
+            audit_access_change=_access_audit(request, user),
         )
     except ConnectionValidationError as exc:
         raise ApiError(ErrorCode.invalid_argument, str(exc)) from None
@@ -228,6 +250,24 @@ def _get_connection(store, org_id: str, connection_id: str) -> ConnectionRecord:
     if row is None:
         raise ApiError(ErrorCode.not_found, "Connection not found.")
     return row
+
+
+@router.patch("/{connection_id}/access")
+def set_connection_access(connection_id: str, body: AccessLevelRequest, request: Request,
+                          user: User = Depends(require("connections.manage"))):
+    store = _connection_store(request)
+    row = _get_connection(store, user.org_id, connection_id)
+    service = request.app.state.connection_service
+    if service is None:
+        raise ApiError(ErrorCode.unavailable, "The connection service is not configured.")
+    try:
+        updated = service.set_access_level(
+            user.org_id, row.id, body.access_level, actor_role=user.role,
+            audit_access_change=_access_audit(request, user),
+        )
+    except ConnectionNotFoundError:
+        raise ApiError(ErrorCode.not_found, "Connection not found.") from None
+    return _serialize_connection(updated, store.latest_health(user.org_id, updated.id))
 
 
 @router.get("/{connection_id}/health")
