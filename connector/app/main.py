@@ -30,7 +30,7 @@ from .eventlog import EventLog
 from .flow import Flow
 from .judge import START_ACTION, JudgeButton
 from .knowledge_proposals import GENERALISE_MODAL_CALLBACK
-from .messages import redact
+from .messages import CONFIRM_ROOT_CAUSE_ACTION, redact
 from .policy import policy_store_for_store, seed_default_policies
 from .sandbox import SandboxManager
 from .skills import SkillInvalid, SkillStore, validate_name
@@ -146,6 +146,11 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
         flow.on_mention(event or {}, body.get("_cinipal_event_source", "slack"))
 
     # ack() first, slow work in a thread. Never respond(): use chat.update.
+    @app.action(CONFIRM_ROOT_CAUSE_ACTION)
+    def on_root_cause_confirm(ack, body):
+        ack()
+        flow.start(flow.on_root_cause_confirm, body)
+
     @app.action("approve_fix")
     def on_approve(ack, body):
         ack()

@@ -101,7 +101,15 @@ Work in this order:
      but cannot lower, the tool's default risk.
    - Choose `none` if no action on the list removes the cause safely, for example when
      the cause is outside Acme. Then a person decides.
-8. Say how sure you are: `high`, `medium` or `low`.
+8. Fill the report and rate confidence by how complete the data is, not by certainty:
+   `high`, `medium` or `low`.
+   - `scope`: list `affected_components` and give the affected `time_range` in UTC.
+   - `impact`: describe the customer-visible effect in plain words and cite supporting
+     `evidence_refs`. Say what is unknown rather than guessing.
+   - `anomalies`: list unusual observations with `component`, `observed`, UTC `ts` and `evidence_refs`.
+   - `timeline`: order the key events by UTC `ts`, with `event`, `component` and `evidence_refs`.
+   - `missing_or_contradictory`: list the gaps or conflicting observations. Use empty lists
+     where no items are known; evidence refs must be IDs from the evidence list.
 9. Count how often this happened before, from the knowledge base. In `seen_before.source`,
    name the runbook file of this problem (`runbooks/<name>.md`), or the incident note you
    used when there is no runbook. If no runbook or note matches this problem, the count

@@ -1,4 +1,5 @@
 """connector/app/messages.py: the fix allowlist and token redaction."""
+import pytest
 from app import messages as M
 
 
@@ -6,6 +7,76 @@ def test_error_message_confirms_no_fix_only_for_a_definitely_unsent_action():
     for outcome, not_sent in ((None, False), ("unknown", False), ("not_applied", False)):
         assert "No fix was run" not in M.error_message("Failed", "detail", outcome=outcome, not_sent=not_sent)[0]
     assert "No fix was run" in M.error_message("Failed", "detail", outcome="not_applied", not_sent=True)[0]
+
+
+@pytest.mark.parametrize("confidence", ["low", "medium", "high"])
+def test_report_sections_and_confirmation(confidence):
+    secret = "xoxb-synthetic-report-test"
+    result = {
+        "confidence": confidence,
+        "scope": {"affected_components": ["orders-api"], "time_range": "14:00–14:02 UTC"},
+        "impact": {"description": "Checkout was delayed", "evidence_refs": ["ev-1"]},
+        "anomalies": [{"ts": "14:00 UTC", "component": "orders-api", "observed": "Timeout", "evidence_refs": ["ev-1"]}],
+        "timeline": [{"ts": "14:00 UTC", "component": "database", "event": "Pool exhausted", "evidence_refs": ["ev-1"]}],
+        "missing_or_contradictory": [f"Metrics missing for <!channel> {secret}"],
+        "hypotheses": [{"status": "confirmed", "statement": "Agent-only draft"}],
+    }
+    hypotheses = [
+        {"status": "confirmed", "candidate_component": "database", "statement": "Pool stuck",
+         "status_reason": "All connections busy"},
+        {"status": "ruled_out", "candidate_component": "order-queue", "statement": "Queue backed up",
+         "status_reason": "Queue depth stayed flat"},
+    ]
+    text, blocks = M.root_cause_message(result, investigation_id="inv-1", hypotheses=hypotheses)
+    by_id = {b["block_id"]: b for b in blocks if "block_id" in b}
+
+    def section(suffix):
+        return by_id[f"cinipal_root_cause_{suffix}"]["text"]["text"]
+
+    assert "orders-api" in section("scope") and "14:00–14:02 UTC" in section("scope")
+    assert "Checkout was delayed (evidence: ev-1)" in section("impact")
+    assert "14:00 UTC — orders-api: Timeout (evidence: ev-1)" in section("anomalies")
+    assert "14:00 UTC — database: Pool exhausted (evidence: ev-1)" in section("timeline")
+    assert "*Confirmed* — database: Pool stuck — All connections busy" in section("hypotheses")
+    assert "*Ruled out* — order-queue: Queue backed up — Queue depth stayed flat" in section("hypotheses")
+    assert "Agent-only draft" not in section("hypotheses")
+    assert "&lt;!channel&gt; [redacted]" in section("missing_or_contradictory")
+    assert secret not in str((text, blocks))
+
+    context = by_id["cinipal_root_cause_confidence_explanation"]
+    assert context["type"] == "context"
+    assert context["elements"][0]["text"] == "Confidence reflects how complete the data is, not certainty."
+    assert f"*Confidence*: {confidence.title()}" in blocks[0]["text"]["text"]
+    assert (":warning: Needs human confirmation" in blocks[0]["text"]["text"]) == (confidence == "low")
+    confirm = by_id.get("cinipal_root_cause_confirmation")
+    if confidence == "low":
+        assert confirm["elements"] == [{
+            "type": "button", "action_id": "confirm_root_cause",
+            "text": {"type": "plain_text", "text": "Confirm root cause"}, "value": "inv-1",
+        }]
+    else:
+        assert confirm is None
+
+
+def test_report_shows_empty_lists_and_bounds_long_messages():
+    _, empty = M.root_cause_message({})
+    for field in ("scope", "anomalies", "timeline", "hypotheses", "missing_or_contradictory"):
+        assert "none found" in next(
+            b["text"]["text"] for b in empty if b.get("block_id") == f"cinipal_root_cause_{field}"
+        )
+
+    secret = "xoxb-synthetic-report-test"
+    text, blocks = M.root_cause_message({
+        "confidence": "low",
+        "root_cause": {"summary": "x" * 2870 + secret * 10},
+        "timeline": [{"component": "database", "event": "T" * 4000}],
+        "evidence": [{"kind": "log", "excerpt": secret, "source_url": "https://grafana.test/" + "x" * 2600}] * 100,
+    }, investigation_id="inv-1")
+    _, with_issue = M.with_issue_block((text, blocks), M.issue_unlinked_block("U1"))
+    assert len(with_issue) <= 50 and len(text) <= 3000
+    assert all(len(b["text"]["text"]) <= 3000 for b in with_issue if b["type"] == "section")
+    assert next(b["text"]["text"] for b in blocks if b.get("block_id") == "cinipal_root_cause_timeline").endswith("...")
+    assert "xoxb-" not in str((text, blocks))
 
 
 def test_root_cause_keeps_seen_before_and_skill_attribution_with_long_summary():

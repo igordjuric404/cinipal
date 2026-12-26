@@ -8,9 +8,60 @@
     "ruled_out",
     "seen_before",
     "fix",
-    "confidence"
+    "confidence",
+    "scope",
+    "impact",
+    "anomalies",
+    "timeline",
+    "missing_or_contradictory"
   ],
   "properties": {
+    "scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["affected_components", "time_range"],
+      "properties": {
+        "affected_components": {"type": "array", "items": {"type": "string"}},
+        "time_range": {"type": "string", "description": "The affected time range in UTC, or unknown."}
+      }
+    },
+    "impact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["description", "evidence_refs"],
+      "properties": {
+        "description": {"type": "string", "description": "Customer-visible effect in plain words, or what is unknown."},
+        "evidence_refs": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "anomalies": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["component", "observed", "ts", "evidence_refs"],
+        "properties": {
+          "component": {"type": "string"},
+          "observed": {"type": "string"},
+          "ts": {"type": "string", "description": "UTC, ISO 8601."},
+          "evidence_refs": {"type": "array", "items": {"type": "string"}}
+        }
+      }
+    },
+    "timeline": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["ts", "event", "component", "evidence_refs"],
+        "properties": {
+          "ts": {"type": "string", "description": "UTC, ISO 8601."},
+          "event": {"type": "string"},
+          "component": {"type": "string"},
+          "evidence_refs": {"type": "array", "items": {"type": "string"}}
+        }
+      }
+    },
     "root_cause": {
       "type": "object",
       "additionalProperties": false,

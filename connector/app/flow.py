@@ -1694,6 +1694,7 @@ class Flow:
             rc_message = M.root_cause_message(
                 body, seen, investigation_id=inv_id, session_id=session_row_id,
                 skill_names=skill_names,
+                hypotheses=store_hypotheses.list_hypotheses(self.store, self.org_id, inv_id),
             )
             rc_ts = self.post_for_investigation(cid, inv_id, rc_message, proactive=True)
             self.events.add(
@@ -2199,6 +2200,20 @@ class Flow:
         if text and p["state"] in (ActionState.EXPIRED, ActionState.NEEDS_APPROVAL):
             return text
         return None
+
+    def on_root_cause_confirm(self, body: dict) -> None:
+        cid = (body.get("channel") or {}).get("id") or (body.get("container") or {}).get("channel_id")
+        user_id = (body.get("user") or {}).get("id")
+        value = (body.get("actions") or [{}])[0].get("value")
+        if not cid or not user_id or not isinstance(value, str):
+            return
+        try:
+            inv_id = str(uuid.UUID(value))
+        except ValueError:
+            return
+        investigation = store_investigations.get_investigation(self.store, self.org_id, inv_id)
+        if investigation and investigation["slack_channel_id"] == cid:
+            self.events.add(cid, "root_cause_confirmed", {"user_id": user_id}, investigation_id=inv_id)
 
     def on_click(self, body: dict, approve: bool, *, dismiss: bool = False) -> None:
         """Adapt a Slack interaction to a shared approval decision after ack()."""

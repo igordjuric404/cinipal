@@ -35,6 +35,11 @@ CREATE_ENUM_RE = re.compile(
 
 def _sample_investigate_body(*, winning_status: str = "confirmed", winning_component: str = "price-cache") -> dict:
     return {
+        "scope": {"affected_components": ["price-cache"], "time_range": "2026-11-29T14:01:00Z–14:02:00Z"},
+        "impact": {"description": "Customers saw stale prices.", "evidence_refs": ["ev-1"]},
+        "anomalies": [],
+        "timeline": [],
+        "missing_or_contradictory": [],
         "root_cause": {
             "summary": "The nightly price import reset the price cache.",
             "component": "price-cache",
@@ -180,10 +185,17 @@ def test_schema_validates_existing_replay_fixture_and_new_hypothesis_shape():
         **fixture_output,
         "fix": {**fixture_output["fix"], "params": fixture_output["fix"].get("params", {})},
     }
-    assert _check_against_schema(fixture_output_with_params, schema) == []
+    # Replay bypasses structured-output validation and predates the required report sections.
+    report_fields = {"scope", "impact", "anomalies", "timeline", "missing_or_contradictory"}
+    replay_schema = {**schema, "required": [key for key in schema["required"] if key not in report_fields]}
+    assert _check_against_schema(fixture_output_with_params, replay_schema) == []
 
     # New shape with hypotheses, evidence[].id, and ruled_out[].evidence_refs.
     assert _check_against_schema(_sample_investigate_body(), schema) == []
+    for field in report_fields:
+        assert _check_against_schema(
+            {key: value for key, value in _sample_investigate_body().items() if key != field}, schema
+        ) == [f"$: missing required key {field!r}"]
 
 
 # ---------- Validator tests ----------
