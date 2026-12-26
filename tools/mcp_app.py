@@ -16,6 +16,7 @@ import hashlib
 import os
 import re
 from collections.abc import Callable
+from threading import Event, Thread
 from typing import Any
 from uuid import UUID
 
@@ -31,6 +32,7 @@ from connector.app.store import DEFAULT_ORG_ID, MemoryStore, PostgresStore
 from connector.app.store.migrate import apply_migrations
 from connectors.store import ConnectionConflictError, PostgresConnectionStore, parse_destination_url
 from gateway.http import EgressConfig
+from tools.mcp_sync import McpSync
 from tools.policy_resolve import TaskOverride
 from tools.registry import ToolPermission, ToolRegistryBase, registry_for_store
 from tools.server import (
@@ -230,6 +232,9 @@ def create_default_app() -> Starlette:
         evidence_store=store,
         egress_config=_egress_config_from_env(),
     )
+    if dsn:
+        sync = McpSync(connections, registry, check_outbound=server.check_outbound_policy)
+        Thread(target=sync.run, args=(Event(),), daemon=True).start()
     return create_asgi_app(server, override_actor=(lambda header: _personal_key_actor(store, header)) if dsn else None)
 
 

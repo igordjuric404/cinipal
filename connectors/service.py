@@ -154,6 +154,11 @@ class ConnectionService:
             credentials=credentials,
         )
         config = dict(raw_config)
+        plugin = plugin.for_connection(self.connections, org_id)
+        try:
+            plugin.check_config(config)
+        except ConfigValidationError as exc:
+            raise ConnectionValidationError(str(exc)) from exc
         if self.secret_store is None:
             raise ConnectionValidationError("The connection credential service is unavailable.")
 
@@ -224,7 +229,7 @@ class ConnectionService:
             ok=False,
             detail_redacted=detail,
             latency_ms=health.latency_ms,
-            status=None,
+            status=plugin.failed_health_status,
         )
         connection = self.connections.get_connection(connection.id, org_id=org_id) or connection
         return ConnectionSaveResult(connection, False, health, error=detail, rolled_back=rolled_back, created=created)
@@ -240,7 +245,7 @@ class ConnectionService:
             raise KeyError(connection_id)
         if connection.status == "credentials_revoked":
             return ConnectionSaveResult(connection, False, error="Connection credentials are revoked.")
-        plugin = self.plugin_for(connection.plugin)
+        plugin = self.plugin_for(connection.plugin).for_connection(self.connections, org_id, connection.id)
         secret_values: dict[str, bytes] = {}
         started = time.monotonic()
         try:

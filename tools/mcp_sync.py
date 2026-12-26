@@ -1,0 +1,107 @@
+"""Keeps the tool registry and connection health in step with every ``mcp`` connection (M02-12)."""
+
+from __future__ import annotations
+
+import logging
+import time
+from collections.abc import Callable
+from threading import Event
+from typing import Any
+
+from connectors.mcp import require_allowed_host
+from connectors.store import ConnectionConflictError, ConnectionRecord, ConnectionStoreBase
+from secrets_store import redact_text
+
+from .mcp_client import McpClient, refresh_period_s
+from .registry import ToolRegistryBase, ToolSpec
+
+log = logging.getLogger(__name__)
+
+# How often new and changed connections are picked up.
+TICK_S = 5
+
+
+class McpSync:
+    """Lists each MCP server's tools on first connect and again every ``refresh_s`` seconds."""
+
+    def __init__(
+        self,
+        connections: ConnectionStoreBase,
+        registry: ToolRegistryBase,
+        *,
+        check_outbound: Callable[[str, str, str], None] | None = None,
+        refresh_s: float | None = None,
+        timeout_s: float = 30.0,
+        clock: Callable[[], float] = time.monotonic,
+    ):
+        self._connections = connections
+        self._registry = registry
+        self._check_outbound = check_outbound
+        self._refresh_s = refresh_period_s() if refresh_s is None else refresh_s
+        self._timeout_s = timeout_s
+        self._clock = clock
+        self._clients: dict[str, McpClient] = {}
+
+    def client(self, row: ConnectionRecord) -> McpClient:
+        url, transport = row.config["url"], row.config["transport"]
+        client = self._clients.get(row.id)
+        if client is not None and (client.url, client.transport) == (url, transport):
+            return client
+        if client is not None:
+            client.close()
+
+        def check_url(target: str) -> None:
+            require_allowed_host(self._connections, row.org_id, target)
+            self._connections.require_destination(row.org_id, row.id, target)
+            if self._check_outbound is not None:
+                self._check_outbound(row.org_id, row.id, target)
+
+        client = McpClient(url, transport, check_url=check_url, timeout_s=self._timeout_s,
+                           refresh_s=self._refresh_s, clock=self._clock)
+        self._clients[row.id] = client
+        return client
+
+    def run_due(self) -> None:
+        rows = [row for row in self._connections.connections_for_health() if row.plugin == "mcp"]
+        for stale in self._clients.keys() - {row.id for row in rows}:
+            self._clients.pop(stale).close()
+        for row in rows:
+            try:
+                client = self.client(row)
+                if client.due():
+                    self._refresh(row, client)
+            except ConnectionConflictError:
+                self._clients.pop(row.id).close()  # edited meanwhile: list again on the next tick
+            except Exception as exc:
+                log.warning("Could not refresh MCP connection %s: %s", row.id, type(exc).__name__)
+
+    def _refresh(self, row: ConnectionRecord, client: McpClient) -> None:
+        started = time.monotonic()
+        try:
+            tools = client.list_tools()
+            ok, detail = bool(tools), f"tools/list returned {len(tools)} tools"
+        except Exception as exc:
+            client.close()
+            tools, ok, detail = [], False, f"tools/list failed: {type(exc).__name__}: {exc}"
+        latency_ms = int((time.monotonic() - started) * 1000)
+        for tool in tools:
+            self._register(row, tool)
+        self._connections.record_health(
+            row.org_id, row.id, ok=ok, detail_redacted=redact_text(detail), latency_ms=latency_ms,
+            status="healthy" if ok else "unhealthy", expected_updated_at=row.updated_at,
+        )
+
+    def _register(self, row: ConnectionRecord, tool: dict[str, Any]) -> None:
+        # Every MCP tool is a write until M02-13 classifies it. A later listing keeps what is stored.
+        self._registry.register(ToolSpec(
+            org_id=row.org_id, connection_id=row.id, name=tool["name"], is_mcp=True,
+            input_schema=tool.get("inputSchema"),
+        ), if_absent=True)
+
+    def run(self, stop: Event) -> None:
+        while not stop.is_set():
+            try:
+                self.run_due()
+            except Exception as exc:
+                log.warning("Could not list MCP connections: %s", type(exc).__name__)
+            stop.wait(min(TICK_S, self._refresh_s))

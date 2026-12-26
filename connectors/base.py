@@ -61,6 +61,15 @@ class ConnectorPlugin(ABC):
     config_schema: Mapping[str, Any] = {"type": "object", "additionalProperties": False}
     # The exact scope or role the integration needs. Required when a tool writes.
     scope_text: str = ""
+    # Status a failed save leaves on the connection. None keeps it unverified.
+    failed_health_status: str | None = None
+
+    def for_connection(self, connections, org_id: str, connection_id: str | None = None) -> "ConnectorPlugin":
+        """The plugin to use for one org's connection. ``connection_id`` is None while it is saved."""
+        return self
+
+    def check_config(self, config: Mapping[str, Any]) -> None:
+        """Refuse a schema-valid config before it is saved, by raising ConfigValidationError."""
 
     @abstractmethod
     def health(self, config: Mapping[str, Any], secrets: SecretValues) -> HealthResult:

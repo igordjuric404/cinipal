@@ -15,6 +15,7 @@ from common.crypto import EnvelopeCrypto, LocalFileKekProvider
 from connectors import OrdersSyncPlugin, validate_json_schema, validate_schema_document
 from connectors.base import ConnectorPlugin, HealthResult, SecretValues, ToolDef
 from connectors.demo import ensure_builtin_connections, ensure_builtin_connections_for_store, ensure_demo_connections
+from connectors.plugins import built_in_plugins
 from connectors.service import ConnectionService, ConnectionValidationError
 from connectors.store import (
     DestinationNotApprovedError,
@@ -435,3 +436,36 @@ def test_connections_api_lists_status_and_health_without_secret_values(tmp_path,
     invalid = _post_json(admin, "/api/v1/connections", {**body, "name": "invalid", "config": {"unexpected": True}})
     assert invalid.status_code == 400
     assert [row.name for row in connections.list_connections(ORG)] == ["api-fake"]
+
+
+def test_mcp_allowlist_api_is_admin_only_and_gates_saving(tmp_path):
+    (tmp_path / "index.html").write_text("<title>Cinipal</title>")
+    service, connections, secrets, _plugin = make_service()
+    service.plugins = built_in_plugins()
+    auth_store = MemoryAuthStore()
+    auth_store.set_org_sign_in(ORG, local_sign_in_enabled=True)
+    settings = Settings(public_url="http://localhost:3100", dev_insecure_cookies=True, web_dist=tmp_path)
+    app = create_app(settings, auth_store, ORG, secret_store=secrets,
+                     connection_store=connections, connection_service=service)
+    assert check_route_permissions(app) == []
+    auth_store.create_local_user(ORG, "admin@example.test", hash_password("admin-pass-1234"), role="admin")
+    auth_store.create_local_user(ORG, "member@example.test", hash_password("member-pass-1234"), role="member")
+    admin = _signed_in_client(app, "admin@example.test", "admin-pass-1234")
+    member = _signed_in_client(app, "member@example.test", "member-pass-1234")
+    path = "/api/v1/connections/mcp-allowlist"
+
+    body = {"name": "ext", "plugin": "mcp",
+            "config": {"url": "https://mcp.example.test/mcp", "transport": "streamable_http"}}
+    refused = _post_json(admin, "/api/v1/connections", body)
+    assert refused.status_code == 400 and "allowlist" in refused.text
+    assert connections.list_connections(ORG) == []
+
+    assert _post_json(member, path, {"host": "mcp.example.test"}).status_code == 403
+    assert member.get(path).status_code == 403
+    assert _post_json(admin, path, {"host": "https://mcp.example.test"}).status_code == 400
+    added = _post_json(admin, path, {"host": "MCP.example.test."})
+    assert added.status_code == 200 and added.json()["host"] == "mcp.example.test"
+    assert [row["host"] for row in admin.get(path).json()["items"]] == ["mcp.example.test"]
+    csrf = {"X-CSRF-Token": admin.cookies.get("cinipal_csrf", "")}
+    assert admin.delete(f"{path}/mcp.example.test", headers=csrf).status_code == 200
+    assert admin.delete(f"{path}/mcp.example.test", headers=csrf).status_code == 404
