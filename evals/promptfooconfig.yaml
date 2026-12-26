@@ -1,0 +1,13 @@
+# Promptfoo matrix configuration for Cinipal repeated-run evals (M13-03 / D25).
+description: "Cinipal SRE causal-chain repeated-run evaluation matrix"
+
+providers:
+  - id: exec:python3 evals/run.py --provider-turn
+    label: cinipal-agent
+
+prompts:
+  - "Investigate incident case {{case_id}}"
+
+defaultTest:
+  options:
+    repeat: 5
