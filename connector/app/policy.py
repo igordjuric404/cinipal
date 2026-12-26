@@ -39,6 +39,7 @@ from tools.registry import (
 )
 
 from .actor import ALLOWED_SLACK_ROLES, ActorResult
+from .store.proposals import args_hash
 
 VALID_PERMISSIONS = frozenset(p.value for p in ToolPermission)
 _BUILTIN_FIX_ACTIONS = frozenset(demo_fix_action_view())
@@ -507,6 +508,8 @@ def _check_connection_state(
             conn = connection_store.get_connection(str(conn_id), org_id=org_id)
             if conn is None:
                 return "connection_not_found"
+        elif tool_kind is ToolKind.WRITE:
+            return "connection_not_found"
     if conn is None:
         return None
     conn_org = _row_field(conn, "org_id")
@@ -596,13 +599,16 @@ def check(
     connection_store: Any = None,
     stored_permission: ToolPermission | str | None = None,
     approved: bool | None = None,
+    action_args: Mapping[str, Any] | None = None,
+    approval_record: Mapping[str, Any] | None = None,
     event_sink: Callable[[dict[str, Any]], None] | None = None,
 ) -> CheckResult:
     """Single write-decision authority enforced at `request`, `approve`, and `run` (M03-03).
 
     Uses M03-02's `effective_permission`, M03-01's tool registry, current M04 actor identity
     and roles, and current M02 connection and credential state. No cached approval or
-    connection switch can override a denial.
+    connection switch can override a denial. With an `approval_record`, `action_args`
+    (`action`, `target`, `params`) must hash to the record's `args_hash`.
     """
     parsed_stage = validate_stage(stage)
     cleaned_org = str(org_id or "").strip()
@@ -679,6 +685,25 @@ def check(
                 CheckResult(
                     decision=PolicyDecision.DENY,
                     reason="stored_permission_blocked",
+                    stage=parsed_stage,
+                    tool_id=display_tool,
+                    org_id=cleaned_org,
+                    task_id=cleaned_task,
+                    permission=perm,
+                    tool_kind=tool_kind,
+                    actor_id=actor_id,
+                )
+            )
+
+    # The approval covers only the exact action filed (REQ-INT-048).
+    if approval_record is not None:
+        args = action_args or {}
+        sent = args_hash(args.get("action"), args.get("target"), args.get("params"))
+        if not action_args or approval_record.get("args_hash") != sent:
+            return _emit(
+                CheckResult(
+                    decision=PolicyDecision.DENY,
+                    reason="args_hash_mismatch",
                     stage=parsed_stage,
                     tool_id=display_tool,
                     org_id=cleaned_org,
@@ -986,6 +1011,8 @@ class PolicyStoreBase:
         connection_store: Any = None,
         stored_permission: ToolPermission | str | None = None,
         approved: bool | None = None,
+        action_args: Mapping[str, Any] | None = None,
+        approval_record: Mapping[str, Any] | None = None,
         event_sink: Callable[[dict[str, Any]], None] | None = None,
     ) -> CheckResult:
         return check(
@@ -1000,6 +1027,8 @@ class PolicyStoreBase:
             connection_store=connection_store,
             stored_permission=stored_permission,
             approved=approved,
+            action_args=action_args,
+            approval_record=approval_record,
             event_sink=event_sink,
         )
 

@@ -1,6 +1,8 @@
 # Cinipal MVP. The spec is in docs/build-spec.md.
 SHELL := /bin/bash
 DC := docker compose
+# Every make target runs the demo, so the demo connections get write access (D22).
+export CINIPAL_DEMO_PROFILE ?= 1
 
 # make e2e AGENT=real|replay CLICK=inject|wait
 AGENT ?= real

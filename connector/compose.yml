@@ -29,6 +29,8 @@ services:
       # Spec 4.3.1: per-run settings.
       AGENT_MODE: ${AGENT_MODE:-real}
       E2E_TEST_HOOKS: ${E2E_TEST_HOOKS:-0}
+      # D22: 1 (set by the Makefile and deploy/setup-vm.sh) grants the demo connections write access.
+      CINIPAL_DEMO_PROFILE: ${CINIPAL_DEMO_PROFILE:-0}
       E2E_TEST_TOKEN: ${E2E_TEST_TOKEN:-}
       CINIPAL_E2E_SEED_SLACK_USERS: ${CINIPAL_E2E_SEED_SLACK_USERS:-}
       CINIPAL_CONTROL_URL: ${CINIPAL_CONTROL_URL:-}
