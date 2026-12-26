@@ -3,11 +3,15 @@
 from unittest.mock import MagicMock
 
 import pytest
-from app import access
+from app import access, messages
 from app.eventlog import EventLog
 from app.flow import Flow
-from app.store import DEFAULT_ORG_ID, MemoryDatabase, MemoryStore, investigations, proposals
+from app.main import build
+from app.store import DEFAULT_ORG_ID, MemoryDatabase, MemoryStore, audit, events, investigations, proposals
 from conftest import enable_fix_writes
+from slack_bolt.request import BoltRequest
+from slack_sdk import WebClient
+from slack_sdk.web import SlackResponse
 
 APPROVER = "U_APPROVER"
 
@@ -81,3 +85,44 @@ def test_a_bot_cannot_approve_even_if_listed(clicked, bot):
     click, _slack, _events, executed = clicked
     assert click(bot)["state"] == "needs_approval"
     assert executed == []
+
+
+def test_root_cause_confirmation_dispatch_records_actor_without_touching_fix(monkeypatch):
+    monkeypatch.setenv("SLACK_BOT_TOKEN", "xoxb-unit-test")
+    monkeypatch.setenv("SLACK_APP_TOKEN", "xapp-unit-test")
+    def auth_test(self, **_kwargs):
+        return SlackResponse(client=self, http_verb="POST", api_url="https://slack.com/api/auth.test",
+                             req_args={}, data={"ok": True, "user_id": "UBOT", "team_id": "T1"},
+                             headers={}, status_code=200)
+
+    monkeypatch.setattr(WebClient, "auth_test", auth_test)
+    monkeypatch.setattr(Flow, "start", lambda _flow, target, *args: target(*args))
+    approval = MagicMock()
+    execute = MagicMock()
+    monkeypatch.setattr(Flow, "on_click", approval)
+    monkeypatch.setattr(Flow, "execute", execute)
+    store = MemoryStore()
+    inv = investigations.create_investigation(store, DEFAULT_ORG_ID, slack_channel_id="C1")
+    proposals.create_proposal(store, DEFAULT_ORG_ID, proposal_id="p1", investigation_id=inv["id"],
+                              slack_channel_id="C1", slack_ts="1.1", action="rebuild_price_cache",
+                              target="orders-sync", params={})
+    handler, _, _ = build({"user_id": "UBOT", "bot_id": "BBOT"}, store=store)
+
+    def click(channel, value):
+        return handler.app.dispatch(BoltRequest(mode="socket_mode", body={
+            "type": "block_actions", "channel": {"id": channel}, "user": {"id": "U1"}, "team": {"id": "T1"},
+            "actions": [{"type": "button", "action_id": messages.CONFIRM_ROOT_CAUSE_ACTION, "value": value}],
+        }))
+
+    assert click("C2", inv["id"]).status == 200
+    assert click("C1", "not-an-investigation-id").status == 200
+    assert click("C1", inv["id"]).status == 200
+    rows = events.list_events(store, DEFAULT_ORG_ID, event_type="root_cause_confirmed")
+    assert [(row["investigation_id"], row["incident_id"], row["data"]) for row in rows] == [
+        (inv["id"], "C1", {"user_id": "U1"}),
+    ]
+    recorded = audit.list_audit_events(store, DEFAULT_ORG_ID, activity_type="root_cause_confirmed")
+    assert [(row["actor_type"], row["actor_id"]) for row in recorded] == [("user", "U1")]
+    assert proposals.get_proposal(store, DEFAULT_ORG_ID, "p1")["state"] == "needs_approval"
+    approval.assert_not_called()
+    execute.assert_not_called()

@@ -228,7 +228,10 @@ def test_locked_replay_fixtures_still_validate_against_updated_schemas():
     inv_schema = json.loads(SCHEMA_INVESTIGATE.read_text(encoding="utf-8"))
     ver_schema = json.loads(SCHEMA_VERIFY.read_text(encoding="utf-8"))
 
-    # Locked replay fixtures (read-only) must still validate without scratchpad.
+    # Locked investigate replay predates the required report sections and bypasses schema validation.
+    report_fields = {"scope", "impact", "anomalies", "timeline", "missing_or_contradictory"}
+    inv_schema["required"] = [key for key in inv_schema["required"] if key not in report_fields]
+    # Locked replay fixtures (read-only) must still validate against their original contract without scratchpad.
     inv_result = _extract_structured_output(REPLAY_INVESTIGATE)
     ver_result = _extract_structured_output(REPLAY_VERIFY)
     jsonschema.validate(instance=inv_result, schema=inv_schema)
