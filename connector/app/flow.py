@@ -1078,6 +1078,23 @@ class Flow:
             "text": str(linked.get("text") or "")[:20000],
         }
 
+    def memory_input(self, *queries: str | None) -> list[dict]:
+        memories = {}
+        try:
+            for query in filter(None, queries):
+                for hit in store_knowledge.search_documents(self.store, self.org_id, query, kind="memory"):
+                    path = hit["path"]
+                    if path in memories:
+                        continue
+                    body = store_knowledge.get_published_document_body(self.store, self.org_id, path)
+                    if body:
+                        memories[path] = {"path": path, "title": hit["title"], "text": body[:4000]}
+                    if len(memories) == 5:
+                        return list(memories.values())
+        except Exception as e:
+            print(f"memory lookup failed: {M.redact(e)}", flush=True)
+        return list(memories.values())
+
     def run_incident(self, cid: str, name: str) -> None:
         judge_user = self.get_judge_starter(cid) if self.get_judge_starter else None
         actor = None
@@ -1365,10 +1382,14 @@ class Flow:
         linked_runbook = self.linked_runbook_input(alert_text)
         if linked_runbook:
             input_obj["linked_runbook"] = linked_runbook
+        memories = self.memory_input(alert_name)
+        if memories:
+            input_obj["memories"] = memories
         self.events.add(cid, "investigate_input", {
             "alert_rule": alert_name,
             "linked_runbook_path": linked_runbook.get("path") if linked_runbook else None,
             "linked_runbook_text": linked_runbook.get("text") if linked_runbook else "",
+            "memories": memories,
         }, investigation_id=inv_id)
         result = self.agent_turn(cid, "investigate", status_ts, input_obj,
                                  investigation_id=inv_id)
@@ -1524,7 +1545,8 @@ class Flow:
             )
             if body.get("memory_candidates"):
                 self.knowledge_proposals.propose_memories_from_investigation(
-                    cid, inv_id, body["memory_candidates"]
+                    cid, inv_id, body["memory_candidates"], root_cause_ts=rc_ts,
+                    alert_rule=self.alert_name_for_investigation(cid, inv_id),
                 )
             return {
                 "ok": True,
@@ -3077,6 +3099,9 @@ class Flow:
                 alert_name = self.alert_name_for_investigation(cid, investigation_id)
                 if alert_name:
                     input_obj["alert_name"] = alert_name
+                memories = self.memory_input(question, alert_name)
+                if memories:
+                    input_obj["memories"] = memories
                 return input_obj
 
             res = self.run_agent(

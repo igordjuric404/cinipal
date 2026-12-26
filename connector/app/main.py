@@ -191,7 +191,7 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
     def on_runbook_submit(ack, body, view):
         flow.runbooks.on_submit(ack, body, view)
 
-    # M10-03: generic knowledge proposals (doc_edit, guidance_edit, memory).
+    # M10-03: generic knowledge proposals (doc_edit, guidance_edit).
     @app.action("knowledge_proposal_approve")
     def on_knowledge_proposal_approve(ack, body):
         ack()
@@ -206,6 +206,21 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
     def on_knowledge_proposal_full_text(ack, body):
         ack()
         flow.start(flow.knowledge_proposals.on_click, body, "full_text")
+
+    @app.action("memory_approve")
+    def on_memory_approve(ack, body):
+        ack()
+        flow.start(flow.knowledge_proposals.on_click, body, "approve")
+
+    @app.action("memory_reject")
+    def on_memory_reject(ack, body):
+        ack()
+        flow.start(flow.knowledge_proposals.on_click, body, "reject")
+
+    @app.action("memory_download")
+    def on_memory_download(ack, body):
+        ack()
+        flow.start(flow.knowledge_proposals.on_click, body, "download")
 
     # M10-13: thumbs up / thumbs down feedback on investigation reports and chat answers.
     @app.action("feedback_up")
