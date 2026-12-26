@@ -8,6 +8,7 @@
 !control
 !db/migrations
 !docs/product/retention-statement.md
+!kb
 !gateway
 !secrets_store
 !tools

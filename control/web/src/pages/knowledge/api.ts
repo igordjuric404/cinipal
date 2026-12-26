@@ -216,10 +216,10 @@ export const addDashboardGuidance = (input: {
 export const updateDashboardGuidance = (id: string, input: { summary: string; key_panels?: string[] }) =>
   api.put<DashboardGuidanceItem>(`${BASE}/dashboards/${id}`, input);
 
-export const getWorldModelWiki = () => api.get<WorldModelWiki>(`${BASE}/wiki`);
-export const regenerateWorldModelWiki = () => api.post<WorldModelWiki>(`${BASE}/wiki/regenerate`);
+export const getWorldModelWiki = () => api.get<WorldModelWiki>(`${BASE}/world`);
+export const regenerateWorldModelWiki = () => api.post<WorldModelWiki>(`${BASE}/world/regenerate`);
 export const addWikiComment = (pageId: string, input: { body: string; quote?: string | null }) =>
-  api.post<WikiComment>(`${BASE}/wiki/${pageId}/comments`, input);
+  api.post<WikiComment>(`${BASE}/world/${pageId}/comments`, input);
 
 export const getSkillsData = () => api.get<SkillsPayload>(`${BASE}/skills`);
 export const createSkill = (input: {

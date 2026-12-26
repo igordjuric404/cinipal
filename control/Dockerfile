@@ -43,6 +43,7 @@ COPY connector/app/actor.py ./app/actor.py
 COPY connector/app/tool_permissions.py ./app/tool_permissions.py
 COPY db/migrations /opt/cinipal/migrations
 COPY docs/product/retention-statement.md ./docs/product/retention-statement.md
+COPY kb ./kb
 COPY analytics ./analytics
 COPY api ./api
 COPY common ./common

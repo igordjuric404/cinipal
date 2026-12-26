@@ -370,6 +370,38 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
     api.include_router(approvals_router(flow))
     api.include_router(skills_router(SkillStore(store, org_id)))
 
+    @api.post("/internal/knowledge/memories/{proposal_id}/{action}")
+    async def decide_memory_web(proposal_id: str, action: str, request: Request):
+        key = os.environ.get("CINIPAL_CONNECTOR_SERVICE_KEY", "").strip()
+        auth = request.headers.get("authorization", "")
+        token = auth.removeprefix("Bearer ").strip() if auth.startswith("Bearer ") else ""
+        if not key or not token or not hmac.compare_digest(token.encode(), key.encode()):
+            raise HTTPException(status_code=401, detail="Valid connector service key is required.")
+        if action not in ("approve", "reject"):
+            raise HTTPException(status_code=404, detail="unknown memory decision")
+        try:
+            body = await request.json()
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid JSON") from None
+        actor_id = str((body or {}).get("actor_id") or "").strip()
+        actor_role = str((body or {}).get("actor_role") or "").strip()
+        try:
+            if action == "approve":
+                prop = await run_in_threadpool(
+                    flow.knowledge_proposals.approve_and_publish_web,
+                    proposal_id, actor_id=actor_id, actor_role=actor_role,
+                )
+            else:
+                prop = await run_in_threadpool(
+                    flow.knowledge_proposals.reject_memory_web,
+                    proposal_id, actor_id=actor_id, actor_role=actor_role,
+                )
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return prop
+
     @api.post("/hooks/channel-join")
     async def channel_join(request: Request):
         parts = request.headers.get("authorization", "").split()

@@ -25,22 +25,26 @@ describe("knowledgeRights (M04-08)", () => {
 });
 
 describe("Knowledge page (M04-08 + Wave 1C parity)", () => {
-  it("is accessible to a Member with Write rights and shows all six tabs", async () => {
+  it("is accessible to a Member with Write rights and opens on the Wiki tab", async () => {
     renderApp("/knowledge", "member");
     expect(await screen.findByRole("heading", { name: "Knowledge" })).toBeVisible();
     expect(screen.getByText("Knowledge rights: Write")).toBeVisible();
 
     const tabs = screen.getAllByRole("tab");
     expect(tabs.map((tab) => tab.textContent)).toEqual([
+      "Wiki",
+      "Memories",
+      "Uploaded docs",
+      "Skills",
       "Files",
       "Guidance",
       "Proposals",
       "World Model",
-      "Skills",
       "Sources",
     ]);
     expect(tabs[0]).toHaveAttribute("aria-selected", "true");
-    expect(await screen.findByLabelText("1 pending")).toBeVisible();
+    expect(await screen.findByLabelText("Wiki")).toBeVisible();
+    expect((await screen.findAllByLabelText("1 pending")).length).toBeGreaterThanOrEqual(1);
 
     const nav = within(screen.getByRole("navigation", { name: "Main" }));
     expect(nav.getByRole("link", { name: "Knowledge" })).toBeVisible();
@@ -69,7 +73,7 @@ describe("Knowledge page (M04-08 + Wave 1C parity)", () => {
   });
 
   it("lists knowledge files, filters via folder tree/kind/search, edits markdown, creates, uploads .md, and links alert rules", async () => {
-    const { user } = renderApp("/knowledge", "member");
+    const { user } = renderApp("/knowledge?tab=files", "member");
     const table = await screen.findByRole("table");
     expect(within(table).getAllByRole("row").slice(1)).toHaveLength(db.files.length);
 
@@ -154,7 +158,9 @@ describe("Knowledge page (M04-08 + Wave 1C parity)", () => {
     const acceptButtons = screen.getAllByRole("button", { name: "Accept diff" });
     await user.click(acceptButtons[0]!);
     await waitFor(() =>
-      expect(screen.getByText(/On StalePrices alerts within 30m of a deploy|inspect.*cache warm-up logs/)).toBeVisible(),
+      expect(
+        screen.getAllByText(/On StalePrices alerts within 30m of a deploy|inspect.*cache warm-up logs/).length,
+      ).toBeGreaterThan(0),
     );
 
     // Edit Cinipal.md directly
@@ -232,7 +238,7 @@ describe("Knowledge page (M04-08 + Wave 1C parity)", () => {
   });
 
   it("renders Production World Model Wiki with topology map, Auto-created chip, comments, and Quote in comment", async () => {
-    const { user } = renderApp("/knowledge?tab=wiki", "member");
+    const { user } = renderApp("/knowledge?tab=world", "member");
     expect(await screen.findByText("Service Dependency Topology Map")).toBeVisible();
     expect(screen.getByText("+1 added")).toBeVisible();
     expect(screen.getByText("~4 updated")).toBeVisible();
@@ -345,12 +351,21 @@ describe("Knowledge page (M04-08 + Wave 1C parity)", () => {
         HttpResponse.json({ error: { code: "internal", message: "Knowledge store unavailable." } }, { status: 500 }),
       ),
     );
-    const { user } = renderApp("/knowledge", "member");
+    const { user } = renderApp("/knowledge?tab=files", "member");
     const retry = await screen.findByRole("button", { name: "Try again" }, { timeout: 4000 });
     expect(screen.getByRole("alert")).toHaveTextContent("Knowledge store unavailable.");
 
     server.use(http.get("/api/v1/knowledge/files", () => HttpResponse.json({ items: [], next_cursor: null })));
     await user.click(retry);
     expect(await screen.findByText("No knowledge files yet")).toBeVisible();
+  });
+
+  it("lets a Member approve a pending memory and shows the related investigation link", async () => {
+    const { user } = renderApp("/knowledge?tab=memories", "member");
+    expect(await screen.findByLabelText("Memories")).toBeVisible();
+    expect(await screen.findByRole("link", { name: "inv-1002" })).toHaveAttribute("href", "/investigations/inv-1002");
+    await user.click(screen.getAllByRole("button", { name: "Approve" })[0]!);
+    await waitFor(() => expect(db.proposals[0]?.status).toBe("approved"));
+    expect(await screen.findByRole("link", { name: "inv-1006" })).toHaveAttribute("href", "/investigations/inv-1006");
   });
 });

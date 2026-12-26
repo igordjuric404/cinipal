@@ -18,6 +18,7 @@ import type {
 } from "../../pages/knowledge/api";
 import { ACCOUNTS, person } from "../accounts";
 import { db, type MockDb, nextId } from "../db";
+import { http, HttpResponse } from "msw";
 import { all, find, invalid, notFound, route } from "../http";
 
 const BASE = "/api/v1/knowledge";
@@ -776,7 +777,78 @@ function buildGeneratedDashboardSummary(name: string, provider: "grafana" | "dat
   };
 }
 
+function toMemoryRow(proposal: MockDb["proposals"][number]) {
+  const approved = proposal.status === "approved";
+  return {
+    id: proposal.id,
+    title: proposal.text.slice(0, 48),
+    text: proposal.text,
+    path: `memories/${proposal.id}.md`,
+    status: proposal.status,
+    state: proposal.status === "approved" ? "published" : proposal.status === "rejected" ? "rejected" : "proposed",
+    investigation_id: proposal.investigation_id,
+    related_investigation: approved
+      ? { id: proposal.investigation_id, href: `/investigations/${proposal.investigation_id}` }
+      : null,
+    decided_by: proposal.reviewed_by?.id ?? null,
+    created_at: proposal.created_at,
+    published_at: approved ? proposal.created_at : null,
+  };
+}
+
 export const handlers = [
+  route("get", `${BASE}/pages`, { permission: "knowledge.read" }, () =>
+    all(
+      db.files.map((file) => ({
+        id: file.id,
+        path: file.path,
+        kind: file.kind,
+        title: file.title,
+        summary: file.title,
+        updated_at: file.updated_at,
+        source: "kb",
+      })),
+    ),
+  ),
+  http.get(/\/api\/v1\/knowledge\/pages\/.+/, ({ request }) => {
+    const id = decodeURIComponent(new URL(request.url).pathname.replace("/api/v1/knowledge/pages/", ""));
+    const file = db.files.find((row) => row.id === id || row.path === id);
+    if (!file) return HttpResponse.json({ error: { code: "not_found", message: "This wiki page does not exist." } }, { status: 404 });
+    const detail = toFileDetail(file);
+    return HttpResponse.json({
+      id: file.id,
+      path: file.path,
+      kind: file.kind,
+      title: file.title,
+      summary: file.title,
+      updated_at: file.updated_at,
+      content: detail.content,
+      read_only: true,
+    });
+  }),
+  route("get", `${BASE}/memories`, { permission: "knowledge.read" }, () => all(db.proposals.map(toMemoryRow))),
+  route("post", `${BASE}/memories/:id/approve`, { permission: "knowledge.write" }, ({ me, params }) => {
+    const row = find(db.proposals, params.id, "memory");
+    Object.assign(row, { status: "approved", reviewed_by: person(me) });
+    return toMemoryRow(row);
+  }),
+  route("post", `${BASE}/memories/:id/reject`, { permission: "knowledge.write" }, ({ me, params }) => {
+    const row = find(db.proposals, params.id, "memory");
+    Object.assign(row, { status: "rejected", reviewed_by: person(me) });
+    return toMemoryRow(row);
+  }),
+  http.get("/api/v1/knowledge/memories/:id/download", ({ params }) => {
+    const row = db.proposals.find((proposal) => proposal.id === params.id);
+    if (!row) return HttpResponse.json({ error: { code: "not_found", message: "This memory does not exist." } }, { status: 404 });
+    return new HttpResponse(row.text, {
+      headers: {
+        "Content-Type": "text/markdown; charset=utf-8",
+        "Content-Disposition": `attachment; filename="${row.id}.md"`,
+      },
+    });
+  }),
+  route("get", `${BASE}/uploads`, { permission: "knowledge.read" }, () => all([])),
+
   // Files & Document Editor
   route("get", `${BASE}/files`, { permission: "knowledge.read" }, () => all(db.files.map(toFileDetail))),
   route("get", `${BASE}/alert-rules`, { permission: "knowledge.read" }, () => all(getExtra().alertRules)),
@@ -920,8 +992,8 @@ export const handlers = [
   }),
 
   // Production World Model / Wiki
-  route("get", `${BASE}/wiki`, { permission: "knowledge.read" }, () => getExtra().wiki),
-  route("post", `${BASE}/wiki/regenerate`, { permission: "knowledge.write" }, () => {
+  route("get", `${BASE}/world`, { permission: "knowledge.read" }, () => getExtra().wiki),
+  route("post", `${BASE}/world/regenerate`, { permission: "knowledge.write" }, () => {
     const wiki = getExtra().wiki;
     wiki.regeneration = {
       last_run_at: new Date().toISOString(),
@@ -933,7 +1005,7 @@ export const handlers = [
     };
     return wiki;
   }),
-  route("post", `${BASE}/wiki/:id/comments`, { permission: "knowledge.write", status: 201 }, async ({ me, params, body }) => {
+  route("post", `${BASE}/world/:id/comments`, { permission: "knowledge.write", status: 201 }, async ({ me, params, body }) => {
     const page = find(getExtra().wiki.pages, params.id, "wiki page");
     const input = await body<{ body: string; quote?: string | null }>();
     const text = input.body?.trim();

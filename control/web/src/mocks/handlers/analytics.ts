@@ -823,6 +823,36 @@ export const handlers = [
   route("get", "/admin/analytics/sessions", { permission: "analytics.read" }, ({ query }) =>
     buildSessionsList(query),
   ),
+  route("get", "/api/v1/analytics/feedback", { permission: "analytics.read" }, ({ query }) => {
+    const direction = query.get("direction");
+    const items = [
+      {
+        id: "fb-1",
+        investigation_id: "inv-1006",
+        investigation_href: "/investigations/inv-1006",
+        direction: "down" as const,
+        description: "Wrong component named as the cause.",
+        user_id: "user-grace",
+        source: "web",
+        created_at: "2026-12-20T12:00:00Z",
+        alert_name: "StalePrices",
+        investigation_status: "open",
+      },
+      {
+        id: "fb-2",
+        investigation_id: "inv-1002",
+        investigation_href: "/investigations/inv-1002",
+        direction: "up" as const,
+        description: null,
+        user_id: "user-ada",
+        source: "slack_button",
+        created_at: "2026-12-19T09:00:00Z",
+        alert_name: "PaymentWebhookFailures",
+        investigation_status: "closed",
+      },
+    ].filter((row) => !direction || row.direction === direction);
+    return { items, next_cursor: null };
+  }),
   route("get", "/api/v1/analytics/overview", { permission: "analytics.read" }, ({ query }) => {
     const rawRange = query.get("range") ?? "30d";
     const range: AnalyticsRangePreset = (VALID_RANGES as string[]).includes(rawRange)

@@ -14,6 +14,7 @@ import {
 } from "./api";
 import { ActivityHeatmap, BurndownChart, TrendChart } from "./charts";
 import { exportAnalyticsCsv, exportAnalyticsPng } from "./export";
+import { AnalyticsFeedbackPage } from "./FeedbackPage";
 import { AnalyticsSessionsPage } from "./SessionsListPage";
 import "./analytics.css";
 
@@ -773,7 +774,10 @@ function AnalyticsDashboard() {
                   <div className="analytics-panel-head">
                     <div>
                       <h2 id="feedback-heading">Feedback analytics</h2>
-                      <p className="muted analytics-panel-sub">Operator thumbs up/down accuracy and top notes</p>
+                      <p className="muted analytics-panel-sub">
+                        Operator thumbs up/down accuracy and top notes.{" "}
+                        <Link to="/analytics/feedback">Open the feedback list</Link>
+                      </p>
                     </div>
                     <span className="analytics-delta-pill analytics-delta-positive">
                       {overview.feedback.accuracy_pct}% positive ({overview.feedback.delta_pct})
@@ -881,5 +885,6 @@ export const page: PageModule = {
   children: [
     { index: true, element: <AnalyticsDashboard /> },
     { path: "sessions", element: <AnalyticsSessionsPage /> },
+    { path: "feedback", element: <AnalyticsFeedbackPage /> },
   ],
 };
