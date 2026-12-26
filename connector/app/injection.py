@@ -17,6 +17,7 @@ UNTRUSTED_CLOSE = "<<<END_CINIPAL_UNTRUSTED_DATA>>>"
 UNTRUSTED_KEYS: frozenset[str] = frozenset(
     {
         "question",
+        "skill_input",
         "channel_text",
         "alert",
         "alert_text",

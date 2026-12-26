@@ -405,12 +405,34 @@ def _ruled_out_entries(result: dict) -> list[dict]:
     return entries
 
 
+def _skill_sections(block_id: str, text: str, names, *, tail: str = "") -> list[dict]:
+    lines = [f"*Skill*: `{_esc(name)}`" for name in dict.fromkeys(names)]
+    separator = "\n" if tail else ""
+    if not lines:
+        return [_section(block_id, text + separator + tail)]
+    attribution = "\n".join(lines)
+    head_room = MAX_SECTION - len(tail) - len(separator) - 1
+    if head_room - len(attribution) >= 3:
+        text = f"{_cut(text, head_room - len(attribution))}{separator}{tail}\n{attribution}"
+        return [_section(block_id, text)]
+    blocks = [_section(block_id, _cut(text, head_room + 1) + separator + tail)]
+    chunk = ""
+    for line in lines:
+        if len(chunk) + len(line) + 1 > MAX_SECTION:
+            blocks.append(_section(f"{block_id}_skills_{len(blocks)}", chunk))
+            chunk = ""
+        chunk = f"{chunk}\n{line}" if chunk else line
+    blocks.append(_section(f"{block_id}_skills_{len(blocks)}", chunk))
+    return blocks
+
+
 def root_cause_message(
     result: dict,
     seen: dict | None = None,
     *,
     investigation_id: str | None = None,
     session_id: str | None = None,
+    skill_names=(),
 ) -> tuple[str, list]:
     """`seen`: kb.seen_before() of the runbook the agent cites (the count is plain code), or None.
     The agent's text is escaped (a `<!channel>` in it pings nobody); the evidence block too,
@@ -428,12 +450,13 @@ def root_cause_message(
     ]
     if unverified and verification.get("reason"):
         head.append(f"*Verification*: {esc(verification['reason'])}")
+    tail = []
     if seen and isinstance(seen.get("count"), int):
         word = "time" if seen["count"] == 1 else "times"
-        head.append(f"*Seen before*: {seen['count']} {word} (`{seen.get('source', '?')}`)")
-    head.append(f"*Confidence*: {esc(str(result.get('confidence', '?')).capitalize())}")
-    head.append(f"*Dashboard*: <{GRAFANA_PUBLIC_URL}{DASHBOARD_PATH}|Acme dashboard in Grafana>")
-    blocks = [_section("cinipal_root_cause", "\n".join(head))]
+        tail.append(f"*Seen before*: {seen['count']} {word} (`{seen.get('source', '?')}`)")
+    tail.append(f"*Confidence*: {esc(str(result.get('confidence', '?')).capitalize())}")
+    tail.append(f"*Dashboard*: <{GRAFANA_PUBLIC_URL}{DASHBOARD_PATH}|Acme dashboard in Grafana>")
+    blocks = _skill_sections("cinipal_root_cause", "\n".join(head), skill_names, tail="\n".join(tail))
 
     raw_chain = [c for c in (result.get("causal_chain") or []) if isinstance(c, dict)]
     if raw_chain:
@@ -706,12 +729,13 @@ def ask_answer_message(
     *,
     investigation_id: str | None = None,
     session_id: str | None = None,
+    skill_names=(),
 ) -> tuple[str, list]:
     """The answer to a question: block `cinipal_answer`, then log lines in `cinipal_answer_evidence`
     (one per line, in backticks), then metric points in `cinipal_answer_metrics`."""
     answer = _cut_words(redact(str(result.get("answer") or "").strip()), ASK_MAX_WORDS) or "I have no answer."
     answer = _slack_escape(answer)
-    blocks = [_section("cinipal_answer", answer)]
+    blocks = _skill_sections("cinipal_answer", answer, skill_names)
     evidence = [e for e in result.get("evidence") or [] if isinstance(e, dict)][:ASK_MAX_EVIDENCE]
     logs = [e for e in evidence if e.get("kind") == "log" and str(e.get("excerpt") or "").strip()]
     metrics = [e for e in evidence if e.get("kind") == "metric"]

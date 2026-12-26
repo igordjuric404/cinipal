@@ -59,6 +59,12 @@ def skills_router(skills: SkillStore) -> APIRouter:
         return await answer(request, lambda _: {
             "skills": [{"name": name, "description": description} for name, description in skills.discovery()]})
 
+    @router.get("/slack/skill-commands")
+    async def list_skill_commands(request: Request):
+        return await answer(request, lambda _: {
+            "skills": [{"name": name, "description": description}
+                       for name, description in skills.published_commands()]})
+
     @router.get("/skills/{name}")
     async def get_skill(name: str, request: Request):
         def call(_):
