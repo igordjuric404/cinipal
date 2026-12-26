@@ -26,6 +26,7 @@ from .errors import ApiError, ErrorCode, register_error_handlers
 from .investigations import InMemoryInvestigationRepository
 from .knowledge_files import InMemoryKnowledgeFileStore
 from .mcp import build_mcp_tool_registry, handle_mcp_jsonrpc
+from .sessions import SessionRepository
 
 # The event log under /api/v0 is the legacy surface and is marked beta with this header.
 BETA_HEADER = "X-Cinipal-Beta"
@@ -49,6 +50,15 @@ class CreateChatRequest(BaseModel):
     origin: str = "web"
 
 
+class CreateSessionRequest(BaseModel):
+    input: str | None = None
+    idempotency_key: str | None = None
+    title: str | None = None
+    time: dict | None = None
+    thinking_mode: str | None = None
+    follow_up_session_id: str | None = None
+
+
 def create_app(
     events=None,
     *,
@@ -56,6 +66,8 @@ def create_app(
     investigation_repo: InMemoryInvestigationRepository | None = None,
     knowledge_store: InMemoryKnowledgeFileStore | None = None,
     chat_repo: InMemoryChatRepository | None = None,
+    session_repo: SessionRepository | None = None,
+    session_agent_runner: Callable[[dict], object] | None = None,
     org_id: str = "00000000-0000-0000-0000-000000000001",
     clock: Callable[[], datetime] | None = None,
 ) -> FastAPI:
@@ -240,6 +252,32 @@ def create_app(
                 investigation_repo=inv_repo,
                 now=clock() if clock else None,
             )
+
+        sess_repo = session_repo or SessionRepository()
+
+        @app.post("/api/v1/sessions")
+        def create_session(body: CreateSessionRequest, principal=Depends(rest_dep)):
+            status_code, payload = sess_repo.create_or_continue(
+                org_id,
+                created_by_key_id=principal.key_id,
+                input_text=body.input,
+                idempotency_key=body.idempotency_key,
+                title=body.title,
+                time_window=body.time,
+                thinking_mode=body.thinking_mode,
+                follow_up_session_id=body.follow_up_session_id,
+                agent_runner=session_agent_runner,
+                now=clock() if clock else None,
+            )
+            return JSONResponse(payload, status_code=status_code)
+
+        @app.get("/api/v1/sessions")
+        def list_sessions(principal=Depends(rest_dep)):
+            return {"items": sess_repo.list_sessions(org_id)}
+
+        @app.get("/api/v1/sessions/{session_id}")
+        def get_session(session_id: str, principal=Depends(rest_dep)):
+            return sess_repo.get_session(org_id, session_id)
 
         @app.get("/mcp/v2/ping")
         def mcp_ping(principal=Depends(mcp_dep)):
