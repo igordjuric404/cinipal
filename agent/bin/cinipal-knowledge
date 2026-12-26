@@ -6,6 +6,8 @@
 # Skill output: only the SKILL.md body. Supporting files of the skill folder are never read.
 set -euo pipefail
 
+[[ ",${CINIPAL_BLOCKED_READS:-}," != *",cinipal-knowledge,"* ]] || { echo "refused: cinipal-knowledge is blocked by an admin" >&2; exit 2; }
+
 usage() {
   echo "usage: cinipal-knowledge search '<query>' [--limit 5] | cinipal-knowledge skill <name>" >&2
   exit 2

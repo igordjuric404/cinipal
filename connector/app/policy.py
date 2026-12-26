@@ -145,6 +145,8 @@ class PolicyRecord:
     set_at: datetime
     reason: str = ""
     worker_id: str | None = None
+    reviewed_by: str | None = None
+    reviewed_at: datetime | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -158,6 +160,8 @@ class PolicyRecord:
             "set_by": self.set_by,
             "set_at": self.set_at,
             "reason": self.reason,
+            "reviewed_by": self.reviewed_by,
+            "reviewed_at": self.reviewed_at,
         }
 
 
@@ -1180,6 +1184,8 @@ class InMemoryPolicyStore(PolicyStoreBase):
             set_by=row.get("set_by"),
             set_at=row["set_at"],
             reason=str(row.get("reason") or ""),
+            reviewed_by=row.get("reviewed_by"),
+            reviewed_at=row.get("reviewed_at"),
         )
 
     def set_policy(
@@ -1215,9 +1221,16 @@ class InMemoryPolicyStore(PolicyStoreBase):
                 "set_by": set_by,
                 "set_at": timestamp,
                 "reason": str(reason or ""),
+                "reviewed_by": existing.get("reviewed_by") if existing else None,
+                "reviewed_at": existing.get("reviewed_at") if existing else None,
             }
             self._rows[key] = row
             return self._record(row)
+
+    def mark_reviewed(self, org_id: str, tool_id: str, reviewed_by: str, reviewed_at: datetime) -> None:
+        with self._lock:
+            row = self._rows[(org_id, tool_id, PolicyScope.ORG.value, None)]
+            row.update(reviewed_by=reviewed_by, reviewed_at=reviewed_at)
 
     def ensure_default_policy(
         self,
@@ -1361,6 +1374,8 @@ class PostgresPolicyStore(PolicyStoreBase):
             set_by=row.get("set_by"),
             set_at=row["set_at"],
             reason=str(row.get("reason") or ""),
+            reviewed_by=row.get("reviewed_by"),
+            reviewed_at=row.get("reviewed_at"),
         )
 
     def set_policy(
@@ -1398,7 +1413,7 @@ class PostgresPolicyStore(PolicyStoreBase):
                     set_at = EXCLUDED.set_at,
                     reason = EXCLUDED.reason
                 RETURNING id, org_id, tool_id, scope, scope_id, permission,
-                          worker_id, set_by, set_at, reason
+                          worker_id, set_by, set_at, reason, reviewed_by, reviewed_at
                 """,
                 (
                     cleaned_org,
@@ -1413,6 +1428,16 @@ class PostgresPolicyStore(PolicyStoreBase):
                 ),
             ).fetchone()
         return self._record(row)
+
+    def mark_reviewed(self, org_id: str, tool_id: str, reviewed_by: str, reviewed_at: datetime) -> None:
+        with self.store.connection() as conn:
+            conn.execute(
+                """
+                UPDATE tool_policy SET reviewed_by = %s, reviewed_at = %s
+                WHERE org_id = %s AND tool_id = %s AND scope = 'org' AND scope_id IS NULL
+                """,
+                (reviewed_by, reviewed_at, org_id, tool_id),
+            )
 
     def ensure_default_policy(
         self,
@@ -1440,7 +1465,7 @@ class PostgresPolicyStore(PolicyStoreBase):
             row = conn.execute(
                 """
                 SELECT id, org_id, tool_id, scope, scope_id, permission,
-                       worker_id, set_by, set_at, reason
+                       worker_id, set_by, set_at, reason, reviewed_by, reviewed_at
                 FROM tool_policy
                 WHERE org_id = %s AND tool_id = %s AND scope = 'org' AND scope_id IS NULL
                 """,
@@ -1464,7 +1489,7 @@ class PostgresPolicyStore(PolicyStoreBase):
                 row = conn.execute(
                     """
                     SELECT id, org_id, tool_id, scope, scope_id, permission,
-                           worker_id, set_by, set_at, reason
+                           worker_id, set_by, set_at, reason, reviewed_by, reviewed_at
                     FROM tool_policy
                     WHERE org_id = %s AND tool_id = %s AND scope = %s AND scope_id IS NULL
                     """,
@@ -1474,7 +1499,7 @@ class PostgresPolicyStore(PolicyStoreBase):
                 row = conn.execute(
                     """
                     SELECT id, org_id, tool_id, scope, scope_id, permission,
-                           worker_id, set_by, set_at, reason
+                           worker_id, set_by, set_at, reason, reviewed_by, reviewed_at
                     FROM tool_policy
                     WHERE org_id = %s AND tool_id = %s AND scope = %s AND scope_id = %s
                     """,
@@ -1504,7 +1529,7 @@ class PostgresPolicyStore(PolicyStoreBase):
             params.append(scope_id)
         sql = (
             "SELECT id, org_id, tool_id, scope, scope_id, permission, "
-            "worker_id, set_by, set_at, reason FROM tool_policy WHERE "
+            "worker_id, set_by, set_at, reason, reviewed_by, reviewed_at FROM tool_policy WHERE "
             + " AND ".join(clauses)
             + " ORDER BY tool_id, scope, COALESCE(scope_id, '')"
         )
