@@ -65,6 +65,7 @@ ROUTE_PREFIX_PERMISSIONS: tuple[tuple[str, str], ...] = (
     ("/admin/activity.csv", "actions.policy"),
     ("/api/v1/connections", "connections.manage"),
     ("/api/v1/alert-connections", "connections.manage"),
+    ("/api/v1/alert-filters", "connections.manage"),
     ("/api/v1/keys", "keys.manage_own"),
     ("/service-accounts", "service_accounts.manage"),
     ("/api/v1/triggers", "triggers.manage"),

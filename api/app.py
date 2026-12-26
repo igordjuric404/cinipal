@@ -21,6 +21,7 @@ from .auth import (
     require_key,
     revoke_api_key,
 )
+from .chats import InMemoryChatRepository
 from .errors import ApiError, ErrorCode, register_error_handlers
 from .investigations import InMemoryInvestigationRepository
 from .knowledge_files import InMemoryKnowledgeFileStore
@@ -42,12 +43,19 @@ class StartInvestigationRequest(BaseModel):
     labels: dict[str, str] | None = None
 
 
+class CreateChatRequest(BaseModel):
+    owner_type: str = "me"
+    title: str = ""
+    origin: str = "web"
+
+
 def create_app(
     events=None,
     *,
     auth_store=None,
     investigation_repo: InMemoryInvestigationRepository | None = None,
     knowledge_store: InMemoryKnowledgeFileStore | None = None,
+    chat_repo: InMemoryChatRepository | None = None,
     org_id: str = "00000000-0000-0000-0000-000000000001",
     clock: Callable[[], datetime] | None = None,
 ) -> FastAPI:
@@ -114,9 +122,22 @@ def create_app(
             return out
 
         @app.get("/api/v1/knowledge/files/{file_path:path}/content")
-        def download_knowledge_file(file_path: str, principal=Depends(kb_dep)):
+        def download_knowledge_file(file_path: str, request: Request, principal=Depends(kb_dep)):
             rec = kb_store.get_content(org_id, file_path)
-            return Response(content=rec.content, media_type=rec.content_type)
+            if (request.headers.get("if-none-match") or "").strip() == rec.etag:
+                return Response(status_code=304, headers={"ETag": rec.etag})
+            basename = rec.path.rsplit("/", 1)[-1]
+            return Response(
+                content=rec.content,
+                media_type=rec.content_type,
+                headers={
+                    "Content-Disposition": f'attachment; filename="{basename}"',
+                    "Content-Length": str(rec.size_bytes),
+                    "ETag": rec.etag,
+                    "Cache-Control": "private, no-cache, must-revalidate",
+                    "X-Content-Type-Options": "nosniff",
+                },
+            )
 
         @app.get("/api/v1/knowledge/files/{file_path:path}")
         def get_knowledge_file_metadata(file_path: str, principal=Depends(kb_dep)):
@@ -127,19 +148,26 @@ def create_app(
             cl_raw = request.headers.get("content-length")
             cl = int(cl_raw) if cl_raw and cl_raw.isdigit() else None
             body = await request.body()
-            return kb_store.put_file(
+            status_code, meta, etag = kb_store.put_file_conditional(
                 org_id,
                 file_path,
                 body=body,
                 content_type=request.headers.get("content-type"),
                 content_encoding=request.headers.get("content-encoding"),
                 content_length=cl,
+                if_none_match=request.headers.get("if-none-match"),
+                if_match=request.headers.get("if-match"),
                 now=clock() if clock else None,
             )
+            headers = {"ETag": etag}
+            if status_code == 201:
+                headers["Location"] = f"/api/v1/knowledge/files/{meta['path']}"
+            return JSONResponse(meta, status_code=status_code, headers=headers)
 
         @app.delete("/api/v1/knowledge/files/{file_path:path}")
-        def delete_knowledge_file(file_path: str, principal=Depends(kb_dep)):
-            return kb_store.delete_file(org_id, file_path)
+        def delete_knowledge_file(file_path: str, request: Request, principal=Depends(kb_dep)):
+            kb_store.delete_file(org_id, file_path, if_match=request.headers.get("if-match"))
+            return Response(status_code=204)
 
         inv_repo = investigation_repo or InMemoryInvestigationRepository()
 
@@ -181,6 +209,37 @@ def create_app(
         @app.get("/api/v1/investigations/{canvas_id}")
         def get_investigation(canvas_id: str, principal=Depends(rest_dep)):
             return inv_repo.get_investigation(org_id, canvas_id)
+
+        chats = chat_repo or InMemoryChatRepository()
+
+        @app.post("/api/v1/chats", status_code=201)
+        def create_chat(body: CreateChatRequest, principal=Depends(rest_dep)):
+            return chats.create_chat(
+                org_id,
+                owner_type=body.owner_type,
+                owner_user_id=principal.user.id,
+                title=body.title,
+                origin=body.origin,
+                now=clock() if clock else None,
+            )
+
+        @app.get("/api/v1/chats/shared/{share_token}")
+        def get_shared_chat(share_token: str, principal=Depends(rest_dep)):
+            return chats.get_by_share_token(org_id, share_token)
+
+        @app.get("/api/v1/chats/{chat_id}")
+        def get_chat(chat_id: str, principal=Depends(rest_dep)):
+            return chats.get_chat(org_id, chat_id, actor_user_id=principal.user.id)
+
+        @app.post("/api/v1/chats/{chat_id}/escalate")
+        def escalate_chat(chat_id: str, principal=Depends(rest_dep)):
+            return chats.escalate_chat(
+                org_id,
+                chat_id,
+                actor_user_id=principal.user.id,
+                investigation_repo=inv_repo,
+                now=clock() if clock else None,
+            )
 
         @app.get("/mcp/v2/ping")
         def mcp_ping(principal=Depends(mcp_dep)):

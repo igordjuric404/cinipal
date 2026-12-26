@@ -466,6 +466,7 @@ def dbos_investigate_agent_step(
     status_ts: str,
     workflow_id: str,
     lease_epoch: int | None,
+    alert_route: dict | None = None,
 ) -> dict:
     runtime = get_runtime(runtime_id)
     return runtime._step_investigate_agent(
@@ -477,6 +478,7 @@ def dbos_investigate_agent_step(
         status_ts=status_ts,
         workflow_id=workflow_id,
         lease_epoch=lease_epoch,
+        alert_route=alert_route,
     )
 
 
@@ -540,6 +542,7 @@ def investigate_workflow(
     alert_text: str,
     status_ts: str,
     session_row_id: str,
+    alert_route: dict | None = None,
 ) -> dict:
     runtime = get_runtime(runtime_id)
     wf_id = DBOS.workflow_id or f"investigate-{investigation_id}"
@@ -548,7 +551,8 @@ def investigate_workflow(
     try:
         with workflow_partition_context(investigation_id):
             inv_res = dbos_investigate_agent_step(
-                runtime_id, org_id, investigation_id, cid, channel_name, alert_text, status_ts, wf_id, lease_epoch
+                runtime_id, org_id, investigation_id, cid, channel_name, alert_text, status_ts, wf_id, lease_epoch,
+                alert_route,
             )
             if not inv_res.get("ok"):
                 return inv_res
@@ -935,6 +939,7 @@ class WorkflowRuntime:
         status_ts: str,
         session_row_id: str,
         workflow_id: str | None = None,
+        alert_route: dict | None = None,
     ) -> LocalWorkflowHandle | DBOSHandleAdapter:
         wf_id = workflow_id or f"investigate-{investigation_id}"
         if self.use_dbos:
@@ -952,6 +957,7 @@ class WorkflowRuntime:
                     alert_text,
                     status_ts,
                     session_row_id,
+                    alert_route,
                 )
             return DBOSHandleAdapter(handle)
 
@@ -965,6 +971,7 @@ class WorkflowRuntime:
             status_ts,
             session_row_id,
             wf_id,
+            alert_route,
         )
         return LocalWorkflowHandle(wf_id, fut)
 
@@ -978,6 +985,7 @@ class WorkflowRuntime:
         status_ts: str,
         session_row_id: str,
         wf_id: str,
+        alert_route: dict | None = None,
     ) -> dict:
         lease = self.acquire_lease(org_id, investigation_id, workflow_id=wf_id)
         lease_epoch = lease["lease_epoch"] if lease else None
@@ -992,6 +1000,7 @@ class WorkflowRuntime:
                     status_ts=status_ts,
                     workflow_id=wf_id,
                     lease_epoch=lease_epoch,
+                    alert_route=alert_route,
                 )
                 if not inv_res.get("ok"):
                     return inv_res
@@ -1065,6 +1074,7 @@ class WorkflowRuntime:
         status_ts: str,
         workflow_id: str,
         lease_epoch: int | None,
+        alert_route: dict | None = None,
     ) -> dict:
         if self.flow is None:
             raise RuntimeError("WorkflowRuntime has no Flow bound")
@@ -1075,7 +1085,7 @@ class WorkflowRuntime:
             workflow_id=workflow_id,
             step_name="investigate_agent",
             fn=lambda sr: self.flow._run_investigate_step(
-                cid, channel_name, alert_text, status_ts, investigation_id, sr
+                cid, channel_name, alert_text, status_ts, investigation_id, sr, alert_route
             ),
             worker_id=self.worker_id,
             is_safe=True,

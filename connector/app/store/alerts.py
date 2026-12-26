@@ -52,25 +52,25 @@ def _memory_filters(store, org_id: str) -> list[dict]:
     return rows
 
 
-def list_channel_patterns(store, org_id: str) -> list[str]:
-    """All non-empty Slack channel patterns from alert filters, in rule order."""
+def list_channel_patterns(store, org_id: str, *, default_pattern: str) -> list[str]:
+    """Slack channel patterns in rule order, retaining the prefix for condition-based routing."""
     if store.is_memory:
-        return [
-            str(r.get("slack_channel_pattern") or "")
-            for r in _memory_filters(store, org_id)
-            if str(r.get("slack_channel_pattern") or "").strip()
-        ]
-    with store.connection() as conn:
-        rows = conn.execute(
-            """
-            SELECT slack_channel_pattern
-            FROM alert_filters
-            WHERE org_id = %s
-            ORDER BY position ASC, created_at ASC, id ASC
-            """,
-            (org_id,),
-        ).fetchall()
-    return [str(r["slack_channel_pattern"]) for r in rows if str(r.get("slack_channel_pattern") or "").strip()]
+        rows = _memory_filters(store, org_id)
+    else:
+        with store.connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT slack_channel_pattern, conditions
+                FROM alert_filters
+                WHERE org_id = %s
+                ORDER BY position ASC, created_at ASC, id ASC
+                """,
+                (org_id,),
+            ).fetchall()
+    patterns = [str(r["slack_channel_pattern"]) for r in rows if str(r.get("slack_channel_pattern") or "").strip()]
+    if not patterns or (default_pattern not in patterns and any(r.get("conditions") is not None for r in rows)):
+        patterns.append(default_pattern)
+    return patterns
 
 
 def put_memory_alert(store, row: dict[str, Any]) -> dict[str, Any]:

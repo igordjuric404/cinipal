@@ -12,6 +12,7 @@ import re
 from tools.registry import demo_fix_action_view
 
 MAX_SECTION = 2900  # Slack limit for a section text is 3000 characters.
+MAX_MESSAGE_BLOCKS = 50
 
 # The fixed list of fix actions, generated as a view of the canonical demo tool
 # records in tools.registry. The agent only picks a name and a parameter value;
@@ -206,6 +207,8 @@ FEEDBACK_BLOCK_ID = "cinipal_feedback"
 FEEDBACK_MODAL_CALLBACK = "feedback_modal"
 FEEDBACK_DESC_BLOCK = "feedback_description_block"
 FEEDBACK_DESC_ACTION = "feedback_description"
+CONFIRM_ROOT_CAUSE_ACTION = "confirm_root_cause"
+CONFIDENCE_EXPLANATION = "Confidence reflects how complete the data is, not certainty."
 
 
 def feedback_value(investigation_id: str | None = None, session_id: str | None = None) -> str:
@@ -427,6 +430,47 @@ def _skill_sections(block_id: str, text: str, names, *, tail: str = "") -> list[
     return blocks
 
 
+def _report_section(block_id: str, title: str, lines) -> dict:
+    return _section(f"cinipal_root_cause_{block_id}", f"*{title}*\n" + ("\n".join(lines) or "none found"))
+
+
+def _report_refs(item: dict) -> str:
+    refs = ", ".join(_esc(ref) for ref in item.get("evidence_refs") or [])
+    return f" (evidence: {refs})" if refs else ""
+
+
+def _report_sections(result: dict, hypotheses) -> list[dict]:
+    scope = result.get("scope") or {}
+    impact = result.get("impact") or {}
+    components = ", ".join(_esc(component) for component in scope.get("affected_components") or [])
+    labels = {"confirmed": "Confirmed", "ruled_out": "Ruled out", "traced_downstream": "Traced downstream"}
+    return [
+        _report_section("scope", "Scope", [
+            f"*Affected components*: {components or 'none found'}",
+            f"*Time range*: {_esc(scope.get('time_range') or 'unknown')}",
+        ]),
+        _report_section("impact", "Impact", [_esc(impact.get("description") or "unknown") + _report_refs(impact)]),
+        _report_section("anomalies", "Anomalies", [
+            f"• {_esc(row.get('ts'))} — {_esc(row.get('component'))}: "
+            f"{_esc(row.get('observed'))}{_report_refs(row)}"
+            for row in result.get("anomalies") or []
+        ]),
+        _report_section("timeline", "Timeline", [
+            f"• {_esc(row.get('ts'))} — {_esc(row.get('component'))}: "
+            f"{_esc(row.get('event'))}{_report_refs(row)}"
+            for row in result.get("timeline") or []
+        ]),
+        _report_section("hypotheses", "Hypotheses", [
+            f"• *{labels[row['status']]}* — {_esc(row.get('candidate_component') or row.get('component'))}: "
+            f"{_esc(row.get('statement'))} — {_esc(row.get('status_reason') or row.get('reason'))}{_report_refs(row)}"
+            for row in hypotheses if row.get("status") in labels
+        ]),
+        _report_section("missing_or_contradictory", "Missing or contradictory evidence", [
+            f"• {_esc(reason)}" for reason in result.get("missing_or_contradictory") or []
+        ]),
+    ]
+
+
 def root_cause_message(
     result: dict,
     seen: dict | None = None,
@@ -434,10 +478,16 @@ def root_cause_message(
     investigation_id: str | None = None,
     session_id: str | None = None,
     skill_names=(),
+    hypotheses: list[dict] | None = None,
 ) -> tuple[str, list]:
     """`seen`: kb.seen_before() of the runbook the agent cites (the count is plain code), or None.
     The agent's text is escaped (a `<!channel>` in it pings nobody); the evidence block too,
     which Slack shows as the exact log text."""
+    result = redact_all(result)
+    if hypotheses is None:
+        hypotheses = result.get("hypotheses") or []
+    else:
+        hypotheses = redact_all(hypotheses)
     rc = result.get("root_cause", {})
     esc = _esc
     verification = result.get("verification") or {}
@@ -451,6 +501,9 @@ def root_cause_message(
     ]
     if unverified and verification.get("reason"):
         head.append(f"*Verification*: {esc(verification['reason'])}")
+    low = result.get("confidence") == "low"
+    if low:
+        head.insert(1, ":warning: Needs human confirmation")
     tail = []
     if seen and isinstance(seen.get("count"), int):
         word = "time" if seen["count"] == 1 else "times"
@@ -462,7 +515,24 @@ def root_cause_message(
         tail.append(f"*Investigation*: <{_slack_escape(web_app_url)}/investigations/{_slack_escape(investigation_id)}|Open in Cinipal>")
     tail_text = "\n".join(tail)
     head_text = _cut("\n".join(head), MAX_SECTION - len(tail_text) - 1)
-    blocks = _skill_sections("cinipal_root_cause", head_text, skill_names, tail=tail_text)
+    head_blocks = _skill_sections("cinipal_root_cause", head_text, redact_all(list(skill_names)), tail=tail_text)
+    blocks = [head_blocks[0], {
+        "type": "context",
+        "block_id": "cinipal_root_cause_confidence_explanation",
+        "elements": [{"type": "mrkdwn", "text": CONFIDENCE_EXPLANATION}],
+    }]
+    if low and investigation_id:
+        blocks.append({
+            "type": "actions",
+            "block_id": "cinipal_root_cause_confirmation",
+            "elements": [{
+                "type": "button",
+                "action_id": CONFIRM_ROOT_CAUSE_ACTION,
+                "text": {"type": "plain_text", "text": "Confirm root cause"},
+                "value": investigation_id,
+            }],
+        })
+    blocks.extend(_report_sections(result, hypotheses))
 
     raw_chain = [c for c in (result.get("causal_chain") or []) if isinstance(c, dict)]
     if raw_chain:
@@ -502,29 +572,32 @@ def root_cause_message(
         kind = ev.get("kind")
         label = "Loki query" if kind == "log" else "Prometheus query" if kind == "metric" else "Source"
         link = f"  <{_slack_escape(ev['source_url'])}|{label}>" if ev.get("source_url") else ""
+        ref = f"  (ref: {esc(ev['id'])})" if ev.get("id") else ""
         if kind == "log":
             excerpt = _slack_escape(_cut(str(ev.get("excerpt", "")), 300).replace("`", "'"))
-            ev_lines.append(f"• {_time(ev.get('ts'))}  `{excerpt}`{link}")
+            ev_lines.append(f"• {_time(ev.get('ts'))}  `{excerpt}`{ref}{link}")
         elif kind == "metric":
             query = _slack_escape(_cut(str(ev.get("query", "")), 300).replace("`", "'"))
-            ev_lines.append(f"• {_time(ev.get('ts'))}  metric `{query}` = *{_num(ev.get('value'))}*{link}")
+            ev_lines.append(f"• {_time(ev.get('ts'))}  metric `{query}` = *{_num(ev.get('value'))}*{ref}{link}")
         else:
             excerpt = _slack_escape(_cut(str(ev.get("excerpt", "")), 300))
             unavailable = " (unavailable)" if ev.get("status") == "unavailable" else ""
-            ev_lines.append(f"• {_slack_escape(kind or 'citation')}: {excerpt}{unavailable}{link}")
+            ev_lines.append(f"• {_slack_escape(kind or 'citation')}: {excerpt}{unavailable}{ref}{link}")
+    evidence_blocks = []
     if ev_lines:
         # verbatim: Slack keeps the log lines exact (no auto links), so they still match Loki.
-        blocks.append(DIVIDER)
+        evidence_blocks.append(DIVIDER)
         chunk = "*Evidence*"
         block_id = "cinipal_root_cause_evidence"
         for line in ev_lines:
             if len(chunk) + len(line) + 1 > MAX_SECTION:
-                blocks.append(_section(block_id, chunk, verbatim=True))
-                chunk, block_id = "", f"cinipal_root_cause_evidence_{len(blocks)}"
+                evidence_blocks.append(_section(block_id, chunk, verbatim=True))
+                chunk, block_id = "", f"cinipal_root_cause_evidence_{len(evidence_blocks)}"
             chunk = f"{chunk}\n{line}" if chunk else line
-        blocks.append(_section(block_id, chunk, verbatim=True))
+        evidence_blocks.append(_section(block_id, chunk, verbatim=True))
 
     ruled = _ruled_out_entries(result)
+    ruled_blocks = []
     if ruled:
         lines = ["*Ruled out*"]
         for r in ruled:
@@ -536,9 +609,14 @@ def root_cause_message(
                 lines.append(f"• `{comp}`: {why} (evidence: {refs_text})")
             else:
                 lines.append(f"• `{comp}`: {why}")
-        blocks += [DIVIDER, _section("cinipal_root_cause_ruled_out", "\n".join(lines))]
+        ruled_blocks = [DIVIDER, _section("cinipal_root_cause_ruled_out", "\n".join(lines))]
+    # Reserve space for the issue link, feedback, and the legacy ruled-out block.
+    room = MAX_MESSAGE_BLOCKS - len(blocks) - len(ruled_blocks) - 2
+    blocks.extend((evidence_blocks + head_blocks[1:])[:room])
+    blocks.extend(ruled_blocks)
     blocks.append(feedback_actions_block(investigation_id, session_id))
-    return ("no verified root cause" if unverified else f"Root cause: {esc(rc.get('summary', 'n/a'))}"), blocks
+    text = "no verified root cause" if unverified else f"Root cause: {esc(rc.get('summary', 'n/a'))}"
+    return redact_all((_cut(text), blocks))
 
 
 ISSUE_BLOCK_ID = "cinipal_issue"
@@ -615,7 +693,7 @@ def fix_proposal_message(
     # The agent's action (when not on the list), target and reason are escaped.
     action = _esc(fix.get("action") or "not given")
     target = _esc(plan["service"] or fix.get("target") or "not given")
-    lines = [":wrench: *Proposed fix* (suggestion)", f"*Action*: `{action}`"]
+    lines = [":wrench: *Suggested fix*", f"*Action*: `{action}`"]
     if plan["params"]:
         lines.append(f"*Parameter*: {_param_text(plan)}")
     revertible = fix.get("revertible")
@@ -635,13 +713,13 @@ def fix_proposal_message(
         lines.append(f":warning: *Target mismatch*: {_esc(target_warning)}")
     if write_refusal and (refusal := write_refusal_text(write_refusal)):
         lines.append(refusal)
-        return f"Proposed fix: {action} (recommendation only)", [
+        return f"Suggested fix: {action} (recommendation only)", [
             _section("cinipal_fix_proposal", "\n".join(lines)),
         ]
     if not plan["runnable"]:
         lines.append(f"_Routed to normal review: {_esc(plan['why_not'])} This is a suggestion only and needs a person: "
                      f"I will not run anything. A person must decide what to do._")
-        return f"Proposed fix: {action} (needs a person)", [_section("cinipal_fix_proposal", "\n".join(lines))]
+        return f"Suggested fix: {action} (needs a person)", [_section("cinipal_fix_proposal", "\n".join(lines))]
     lines.append("*Runs as*: the person who clicks Approve. Nothing runs before that.")
     blocks = [_section("cinipal_fix_proposal_text", "\n".join(lines))]
     evidence = fix.get("evidence") or []
@@ -682,7 +760,7 @@ def fix_proposal_message(
         })
     else:
         blocks.append(_section("cinipal_fix_proposal", decision))
-    return f"Proposed fix: {action} on {target}", blocks
+    return f"Suggested fix: {action} on {target}", blocks
 
 
 # The fake incident of the judge button ended (judge.py). Its fix proposals stop working.

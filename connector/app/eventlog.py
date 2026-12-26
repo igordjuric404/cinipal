@@ -30,6 +30,7 @@ class EventLog:
         action_request: dict | None = None,
         action_outcome: str | None = None,
         action_reasoning: str = "",
+        time=None,
     ) -> dict:
         """Record an event, its audit event and any action history update in one transaction."""
         if action_request is not None:
@@ -37,7 +38,7 @@ class EventLog:
                 raise ValueError("an action history update requires an outcome")
             data = {**(data or {}), "proposal_id": action_request["id"]}
         audit_event = audit.build_event(
-            self.store, self.org_id, incident_id, type_, data, investigation_id=investigation_id
+            self.store, self.org_id, incident_id, type_, data, investigation_id=investigation_id, time=time,
         )
         audit_row = audit_event.to_row()
         if action_request is not None:

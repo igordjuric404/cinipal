@@ -191,6 +191,7 @@ def gate(store, org_id: str, inv_id: str, body: dict, recorded: dict, rerun, *, 
             "root_cause": {"summary": NO_ROOT_CAUSE},
             "confidence": "low",
             "ruled_out": ruled_out,
+            "missing_or_contradictory": body.get("missing_or_contradictory") or [],
             "verification": {"verified": False, "reason": reason or "not verified"},
         }, metadata
     return {

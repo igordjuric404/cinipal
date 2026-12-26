@@ -540,5 +540,5 @@ def test_recommendation_is_labelled_as_suggestion():
     fix = {"action": "rebuild_price_cache", "target": "orders-sync", "params": {}, "reason": "stale"}
     _text, blocks = M.fix_proposal_message(fix, "prop-sugg-1")
     rendered = json.dumps(blocks).lower()
-    assert "suggestion" in rendered
+    assert "suggested fix" in rendered
     assert "approve_fix" in rendered

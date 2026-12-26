@@ -475,9 +475,10 @@ async def ingest_alert_webhook(connection_id: str, request: Request) -> Response
         duplicate_count = 0
         results: list[dict[str, Any]] = []
 
+        filters = alert_store.list_filters(org_id, conn.id)
         for item in alerts:
             decision = evaluate_alert_filters(
-                alert_store.list_filters(org_id, conn.id),
+                filters,
                 conn,
                 labels=item.labels,
                 source_id=item.source_id,
@@ -493,6 +494,8 @@ async def ingest_alert_webhook(connection_id: str, request: Request) -> Response
                 annotations=item.annotations,
                 raw=item.raw,
                 investigable=decision.investigable,
+                matched_filter_ids=decision.matched_ids,
+                dropped=decision.level == "off" and item.action != "resolve",
             )
             if created and record is not None:
                 stored_count += 1
@@ -520,6 +523,8 @@ async def ingest_alert_webhook(connection_id: str, request: Request) -> Response
                     "auto_investigate": decision.auto_investigate,
                     "filter_matched": decision.matched,
                     "filter_id": decision.filter.id if decision.filter is not None else None,
+                    "filter_level": decision.level,
+                    "dropped": record.dropped if record is not None else False,
                     "slack_channel_pattern": decision.slack_channel_pattern,
                     "duplicate": not created,
                 }

@@ -21,7 +21,7 @@ from urllib.parse import urlencode
 
 from slack_sdk import WebClient
 
-from common.alert_filters import channel_pattern_matches, default_channel_pattern
+from common.alert_filters import FILTER_ROUTE_BLOCK, channel_pattern_matches, default_channel_pattern
 from connectors.demo import DEFAULT_ORDERS_SYNC_URL, ensure_builtin_connections_for_store
 from connectors.store import ConnectionRecord, DestinationNotApprovedError, PostgresConnectionStore
 from secrets_store import SecretStore
@@ -42,8 +42,8 @@ from tools.registry import (
 )
 
 from . import (
-    access, actions, agent, approvals, audit, budget, calls, caps, causal, instructions, kb, limits, metering, parallel_tests,
-    retention, scratchpad, verify,
+    access, actions, agent, approvals, audit, budget, calls, caps, causal, instructions, kb, limits, metering,
+    parallel_tests, postmortem, retention, scratchpad, verify,
 )
 from . import agent as agent_mod
 from . import messages as M
@@ -1046,7 +1046,7 @@ class Flow:
                             self.store,
                             self.org_id,
                             step_run_id,
-                            result=verify.redact_result(res) if turn == verify.TURN else res,
+                            result=verify.redact_result(res) if turn in (verify.TURN, postmortem.TURN) else res,
                             worker_id=worker_id,
                             lease_epoch=lease_epoch,
                         )
@@ -1159,7 +1159,7 @@ class Flow:
 
     # ---------- points 2 to 5: investigate ----------
 
-    def wait_for_alert(self, cid: str) -> str:
+    def wait_for_alert(self, cid: str) -> tuple[str, dict]:
         """Point 2: wait up to 20 s for the first message of the incident tool."""
         deadline = time.time() + ALERT_WAIT_SECONDS
         while time.time() < deadline:
@@ -1169,9 +1169,22 @@ class Flow:
                     continue
                 if m.get("user") == self.bot_user_id:
                     continue
-                return m.get("text", "")
+                for block in m.get("blocks") or ():
+                    key, _, route = block.get("block_id", "").partition(":")
+                    if key != FILTER_ROUTE_BLOCK:
+                        continue
+                    fid, _, level = route.partition(":")
+                    if level in ("investigate", "handle_pages"):
+                        try:
+                            fid = str(uuid.UUID(fid))
+                        except ValueError:
+                            continue
+                        return m.get("text", ""), {
+                            "filter_id": fid, "filter_level": level, "deep_path": level == "handle_pages",
+                        }
+                return m.get("text", ""), {}
             time.sleep(2)
-        return ""
+        return "", {}
 
     def linked_runbook_input(self, alert_text: str) -> dict | None:
         """The alert-linked runbook for an investigate input, capped per file at 20,000 chars."""
@@ -1419,9 +1432,10 @@ class Flow:
         try:
             self.join(cid)
             self.post(cid, M.ack_message(), proactive=True)
-            alert_text = self.wait_for_alert(cid) or f"(no alert message found in {ALERT_WAIT_SECONDS} s) channel {name}"
+            alert_text, alert_route = self.wait_for_alert(cid)
+            alert_text = alert_text or f"(no alert message found in {ALERT_WAIT_SECONDS} s) channel {name}"
             store_ledger.append_ledger_entry(
-                self.store, self.org_id, inv_id, "message", {"role": "alert", "text": alert_text}
+                self.store, self.org_id, inv_id, "message", {"role": "alert", "text": alert_text, **alert_route}
             )
             status_ts = self.ensure_summary(cid, "Starting the investigation...", investigation_id=inv_id)
         except Exception as e:
@@ -1449,6 +1463,7 @@ class Flow:
             alert_text=alert_text,
             status_ts=status_ts,
             session_row_id=sess["id"],
+            alert_route=alert_route,
         ).get_result()
 
     def _run_investigate_step(
@@ -1459,6 +1474,7 @@ class Flow:
         status_ts: str,
         inv_id: str,
         step_run: dict,
+        alert_route: dict | None = None,
     ) -> dict:
         if step_run.get("attempt", 1) > 1:
             agent.remove_volume_agents(agent.state_volume(cid))
@@ -1484,6 +1500,7 @@ class Flow:
             "available_actions": available_actions,
             "available_skills": self.skill_discovery_block(),
             "instruction_layers": self.instruction_layers(cid, inv_id),
+            **(alert_route or {}),
         }
         alert_name = kb.alert_rule_from_text(alert_text)
         if alert_name:
@@ -1499,6 +1516,7 @@ class Flow:
             "linked_runbook_path": linked_runbook.get("path") if linked_runbook else None,
             "linked_runbook_text": linked_runbook.get("text") if linked_runbook else "",
             "memories": memories,
+            **(alert_route or {}),
             "instruction_layers": [
                 {"layer": block["layer"], "sha256": store_knowledge.sha256_text(block["body"])}
                 for block in input_obj["instruction_layers"]
@@ -1699,6 +1717,7 @@ class Flow:
             rc_message = M.root_cause_message(
                 body, seen, investigation_id=inv_id, session_id=session_row_id,
                 skill_names=skill_names,
+                hypotheses=store_hypotheses.list_hypotheses(self.store, self.org_id, inv_id),
             )
             rc_ts = self.post_for_investigation(cid, inv_id, rc_message, proactive=True)
             self.events.add(
@@ -1706,6 +1725,7 @@ class Flow:
                 "root_cause_posted",
                 {
                     "message_ts": rc_ts,
+                    "analysis": body,
                     "seen_before": seen,
                     "fix_action": (body.get("fix") or {}).get("action"),
                     "turn_id": turn_id,
@@ -1876,11 +1896,11 @@ class Flow:
                 self.events.add(cid, "fix_proposed", {
                     **self._action_audit_context(cid, inv_id),
                     **({"permission": frozen_perm.value, "identity": req_check.identity} if frozen_perm else {}),
-                    "proposal_id": proposal_id, "action": fix.get("action"),
+                    "proposal_id": proposal_id, "action_id": proposal_id, "action": fix.get("action"),
                     "target": plan["service"] or fix.get("target"), "params": plan["params"],
                     "allowed": plan["runnable"], "message_ts": ts,
                 }, investigation_id=inv_id, action_request=row, action_outcome="requested",
-                    action_reasoning=reasoning)
+                    action_reasoning=reasoning, time=self._action_clock())
             late = None
             if plan["runnable"] and ts:
                 with self.lock:
@@ -2208,6 +2228,20 @@ class Flow:
             return text
         return None
 
+    def on_root_cause_confirm(self, body: dict) -> None:
+        cid = (body.get("channel") or {}).get("id") or (body.get("container") or {}).get("channel_id")
+        user_id = (body.get("user") or {}).get("id")
+        value = (body.get("actions") or [{}])[0].get("value")
+        if not cid or not user_id or not isinstance(value, str):
+            return
+        try:
+            inv_id = str(uuid.UUID(value))
+        except ValueError:
+            return
+        investigation = store_investigations.get_investigation(self.store, self.org_id, inv_id)
+        if investigation and investigation["slack_channel_id"] == cid:
+            self.events.add(cid, "root_cause_confirmed", {"user_id": user_id}, investigation_id=inv_id)
+
     def on_click(self, body: dict, approve: bool, *, dismiss: bool = False) -> None:
         """Adapt a Slack interaction to a shared approval decision after ack()."""
         action = (body.get("actions") or [{}])[0]
@@ -2436,6 +2470,14 @@ class Flow:
 
         history_result = {}
 
+        def record_start() -> None:
+            self.events.add(
+                cid, "action_started", {
+                    **exec_ctx, "proposal_id": proposal_id, "action_id": proposal_id,
+                    "tool": plan["action"], "target": plan["service"],
+                }, investigation_id=inv_id, time=self._action_clock(),
+            )
+
         def send() -> dict:
             try:
                 response = executor.execute(
@@ -2453,6 +2495,7 @@ class Flow:
                     incident_id=cid,
                     investigation_id=inv_id,
                     result_limit=MAX_RESULT_BYTES,
+                    before_send=record_start,
                 )
             except Exception as exc:
                 history_result.update(http_status=None, error=M.redact(exc)[:500])
@@ -2532,7 +2575,11 @@ class Flow:
         row = store_proposals.get_proposal(self.store, self.org_id, proposal_id)
         if row is None or row["state"] != ActionState.RUNNING:
             return
-        result = {"http_status": info["http_status"], "response_hash": info["response_hash"], "outcome": outcome}
+        status = info["http_status"]
+        call_outcome = outcome if audit.failed_action_call(status) else "applied"
+        result = {"http_status": status, "response_hash": info["response_hash"], "outcome": call_outcome}
+        if call_outcome != outcome:
+            result["workflow_outcome"] = outcome
         state = ActionState.EXECUTED if outcome in ("applied", "no_op") else ActionState.FAILED
         updated = self._action_transition(row, state, None, outcome, data={
             **info["audit_context"], **result, "action": plan["action"], "target": plan["target"],
@@ -2611,6 +2658,16 @@ class Flow:
                 investigation_id=inv_id,
             )
             return None
+
+    def draft_postmortem(self, cid: str, *, template_skill: str | None = None, description: str = "") -> dict:
+        """M10-10: a postmortem draft for the caller to show. Posts nothing."""
+        def run(input_obj, inv_id):
+            return self.run_agent(cid, postmortem.TURN, lambda: input_obj, lambda *_: None, investigation_id=inv_id)
+
+        return postmortem.generate(
+            self.store, self.org_id, cid, run_turn=run, template_skill=template_skill,
+            description=description, channel_name=self.channel_name(cid),
+        )
 
     def _verify_fix(self, cid: str, inv_id: str | None, info: dict, session_id: str, verify_name: str) -> dict:
         """Resume the agent session to check the fix, and post what it found."""
@@ -2696,13 +2753,12 @@ class Flow:
         return default_channel_pattern(PREFIX)
 
     def slack_channel_patterns(self) -> list[str]:
-        """Configured alert-filter channel patterns, falling back to the legacy prefix pattern."""
+        default = self.default_slack_channel_pattern()
         try:
-            patterns = store_alerts.list_channel_patterns(self.store, self.org_id)
+            return store_alerts.list_channel_patterns(self.store, self.org_id, default_pattern=default)
         except Exception as e:
             print(f"alert-filter channel pattern lookup failed: {M.redact(e)}", flush=True)
-            patterns = []
-        return patterns or [self.default_slack_channel_pattern()]
+            return [default]
 
     def matching_channel_pattern(self, name: str) -> str | None:
         for pattern in self.slack_channel_patterns():

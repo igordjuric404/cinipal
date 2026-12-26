@@ -6,6 +6,8 @@ import re
 from typing import Any
 
 DEFAULT_CHANNEL_PATTERN = "inc-*"
+FILTER_ROUTE_BLOCK = "cinipal_alert_filter"
+FILTER_LEVELS = frozenset({"off", "investigate", "handle_pages"})
 
 
 def wildcard_to_regex(pattern: str) -> str:
@@ -87,3 +89,13 @@ def filter_matches(
             return False
 
     return True
+
+
+def conditions_match(conditions: dict[str, Any], *, labels: dict[str, Any], name: str = "") -> bool:
+    """Match an explicit condition set without allowing a vacuous match."""
+    if not conditions or conditions.keys() - {"name", "labels", "severity"}:
+        return False
+    if "labels" in conditions and not isinstance(conditions["labels"], dict):
+        return False
+    active = {key: value for key, value in conditions.items() if value is not None and value != {}}
+    return bool(active) and filter_matches(active, labels=labels, name=name)

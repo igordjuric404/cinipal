@@ -159,6 +159,11 @@ def _valid_cascading_result() -> dict:
             "reason": "Rebuild the price cache from today's prices.",
         },
         "confidence": "high",
+        "scope": {"affected_components": ["price-cache", "orders-api"], "time_range": "2026-11-29T14:00:00Z"},
+        "impact": {"description": "Customers saw stale prices.", "evidence_refs": ["ev-2"]},
+        "anomalies": [],
+        "timeline": [],
+        "missing_or_contradictory": [],
     }
 
 
@@ -187,6 +192,11 @@ def _single_component_result() -> dict:
             "reason": "Release stuck database connections.",
         },
         "confidence": "high",
+        "scope": {"affected_components": ["database"], "time_range": "2026-11-29T14:03:00Z"},
+        "impact": {"description": "Checkout was delayed.", "evidence_refs": ["ev-1"]},
+        "anomalies": [],
+        "timeline": [],
+        "missing_or_contradictory": [],
     }
 
 
@@ -234,6 +244,7 @@ def test_schema_rejects_unknown_component_in_chain_or_symptoms():
 
 def test_consistency_valid_chain_passes():
     result = _valid_cascading_result()
+    del result["missing_or_contradictory"]
     updated, check = causal.apply_causal_consistency(result)
     assert check.ok is True
     assert check.reasons == []
@@ -449,3 +460,9 @@ def test_flow_run_incident_applies_causal_consistency_and_flags_failures():
     )
     assert "Fix target mismatch" in flat_text
     assert "Target mismatch" in flat_text
+    assert ":warning: Needs human confirmation" in flat_text
+    assert any(
+        button["action_id"] == M.CONFIRM_ROOT_CAUSE_ACTION and button["value"] == bad_inv_id
+        for blocks in posted_blocks for block in blocks if block["type"] == "actions"
+        for button in block["elements"]
+    )

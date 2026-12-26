@@ -41,6 +41,7 @@ _KIND_LABELS = {
     "doc_edit": "Doc edit proposal",
     "guidance_edit": "Guidance edit proposal",
     "memory": "Memory proposal",
+    "postmortem": "Postmortem draft",
 }
 
 

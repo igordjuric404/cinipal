@@ -13,6 +13,10 @@ from typing import Any, Protocol
 
 from psycopg.types.json import Jsonb
 
+from app.audit import AuditEvent
+from app.store import audit
+from common.alert_filters import FILTER_LEVELS
+
 VALID_CONNECTION_KINDS = frozenset({"generic", "sentry", "grafana", "cloudwatch", "poller", "channel"})
 VALID_ALERT_ACTIONS = frozenset({"fire", "warn", "resolve"})
 VALID_MIN_SEVERITIES = frozenset({"critical", "warning", "info"})
@@ -105,6 +109,7 @@ class AlertRecord:
     investigation_id: str | None = None
     investigable: bool = False
     created_at: datetime | None = None
+    dropped: bool = False
 
 
 @dataclass(frozen=True)
@@ -117,6 +122,12 @@ class AlertFilter:
     auto_investigate: bool
     slack_channel_pattern: str
     created_at: datetime | None = None
+    level: str = "investigate"
+    pending_level: str | None = None
+    name: str = "Alert filter"
+    conditions: dict[str, Any] | None = None
+    created_by: str | None = None
+    updated_at: datetime | None = None
 
 
 class AlertStore(Protocol):
@@ -204,9 +215,26 @@ class AlertStore(Protocol):
         auto_investigate: bool = True,
         slack_channel_pattern: str = "inc-*",
         filter_id: str | None = None,
+        level: str | None = None,
+        name: str = "Alert filter",
+        conditions: dict[str, Any] | None = None,
+        created_by: str | None = None,
+        audit_store=None,
     ) -> AlertFilter: ...
 
     def list_filters(self, org_id: str, connection_id: str) -> list[AlertFilter]: ...
+
+    def get_filter(self, org_id: str, filter_id: str) -> AlertFilter | None: ...
+
+    def count_filter_matches(
+        self, org_id: str, connection_id: str, *, since: datetime, until: datetime,
+    ) -> dict[str, int]: ...
+
+    def change_filter(
+        self, org_id: str, filter_id: str, *, actor_id: str, audit_store,
+        updates: dict[str, Any] | None = None, delete: bool = False,
+        apply_revision: datetime | None = None,
+    ) -> AlertFilter | None: ...
 
     def find_alert(self, org_id: str, reference: str) -> AlertRecord | None: ...
 
@@ -225,6 +253,8 @@ class AlertStore(Protocol):
         investigation_id: str | None = None,
         investigable: bool = False,
         alert_id: str | None = None,
+        matched_filter_ids: tuple[str, ...] = (),
+        dropped: bool = False,
     ) -> tuple[AlertRecord | None, bool]: ...
 
     def set_investigation_id(
@@ -289,6 +319,7 @@ def _row_to_alert(row: dict[str, Any]) -> AlertRecord:
         investigation_id=str(row["investigation_id"]) if row.get("investigation_id") is not None else None,
         investigable=bool(row.get("investigable", False)),
         created_at=row.get("created_at"),
+        dropped=bool(row.get("dropped", False)),
     )
 
 
@@ -302,7 +333,83 @@ def _row_to_filter(row: dict[str, Any]) -> AlertFilter:
         auto_investigate=bool(row.get("auto_investigate", True)),
         slack_channel_pattern=str(row.get("slack_channel_pattern") or "inc-*"),
         created_at=row.get("created_at"),
+        level=row["level"],
+        pending_level=row["pending_level"],
+        name=row["name"],
+        conditions=row["conditions"],
+        created_by=str(row["created_by"]) if row["created_by"] is not None else None,
+        updated_at=row["updated_at"],
     )
+
+
+def _level_change(effective: str, requested: str) -> tuple[str, str | None]:
+    if requested not in FILTER_LEVELS:
+        raise ValueError("Invalid alert filter level.")
+    if requested != effective and "handle_pages" in (effective, requested):
+        return effective, requested
+    return requested, None
+
+
+def _new_filter(org_id, connection_id, position, match, auto_investigate, slack_channel_pattern,
+                filter_id, level, name, conditions, created_by) -> AlertFilter:
+    pattern = str(slack_channel_pattern or "").strip()
+    if not pattern:
+        raise ValueError("slack_channel_pattern must be non-empty")
+    if match is not None and not isinstance(match, dict):
+        raise ValueError("match must be an object")
+    if level == "handle_pages" and conditions is None:
+        raise FilterConflict("Set explicit conditions before requesting Handle pages.")
+    effective = "investigate" if auto_investigate else "off"
+    effective, pending = _level_change(effective, level if level is not None else effective)
+    now = _utc_now()
+    return AlertFilter(
+        id=filter_id or str(uuid.uuid4()), org_id=org_id, connection_id=connection_id, position=int(position),
+        match=dict(match or {}), auto_investigate=effective != "off", slack_channel_pattern=pattern,
+        created_at=now, level=effective, pending_level=pending, name=name, conditions=conditions,
+        created_by=created_by, updated_at=now,
+    )
+
+
+def _filter_values(row: AlertFilter) -> tuple:
+    return (row.position, Jsonb(row.match), row.auto_investigate, row.slack_channel_pattern, row.level,
+            row.pending_level, row.name, Jsonb(row.conditions) if row.conditions is not None else None,
+            row.updated_at)
+
+
+class FilterConflict(ValueError):
+    pass
+
+
+def _change_filter(row: AlertFilter, updates: dict[str, Any] | None, delete: bool,
+                   apply_revision: datetime | None) -> tuple[AlertFilter | None, str]:
+    if delete:
+        if row.level == "handle_pages":
+            raise FilterConflict("Review and apply a change out of Handle pages before deleting this filter.")
+        return None, "deleted"
+    if apply_revision is not None:
+        if row.pending_level is None or row.updated_at != apply_revision:
+            raise FilterConflict("The pending change was modified. Review it again before applying.")
+        return replace(row, level=row.pending_level, auto_investigate=row.pending_level != "off",
+                       pending_level=None, updated_at=_utc_now()), "applied"
+    changes = dict(updates or {})
+    if "level" in changes:
+        requested = changes.pop("level")
+        if requested == "handle_pages" and changes.get("conditions", row.conditions) is None:
+            raise FilterConflict("Set explicit conditions before requesting Handle pages.")
+        level, pending = _level_change(row.level, requested)
+        changes.update(level=level, pending_level=pending, auto_investigate=level != "off")
+    return replace(row, **changes, updated_at=_utc_now()), "updated"
+
+
+def _filter_audit(row: AlertFilter, actor_id: str, operation: str, before: AlertFilter | None = None) -> dict:
+    return AuditEvent(
+        org_id=row.org_id, category="policy", activity_type=f"alert_filter_{operation}",
+        actor_type="user", actor_id=actor_id, actor_surface="web", outcome="applied",
+        integration_key=row.connection_id,
+        payload={"filter_id": row.id, "level": row.level, "pending_level": row.pending_level,
+                 "previous_level": before.level if before else None,
+                 "previous_pending_level": before.pending_level if before else None},
+    ).to_row()
 
 
 class MemoryAlertStore:
@@ -313,6 +420,7 @@ class MemoryAlertStore:
         self._connections: dict[str, AlertConnection] = {}
         self._alerts: dict[str, AlertRecord] = {}
         self._filters: dict[str, AlertFilter] = {}
+        self._filter_matches: dict[tuple[str, str], datetime] = {}
         self._dedupe: dict[tuple[str, str, str, str, datetime], str] = {}
 
     def create_connection(
@@ -494,28 +602,21 @@ class MemoryAlertStore:
         auto_investigate: bool = True,
         slack_channel_pattern: str = "inc-*",
         filter_id: str | None = None,
+        level: str | None = None,
+        name: str = "Alert filter",
+        conditions: dict[str, Any] | None = None,
+        created_by: str | None = None,
+        audit_store=None,
     ) -> AlertFilter:
-        pattern = str(slack_channel_pattern or "").strip()
-        if not pattern:
-            raise ValueError("slack_channel_pattern must be non-empty")
-        if match is not None and not isinstance(match, dict):
-            raise ValueError("match must be an object")
-        fid = filter_id or str(uuid.uuid4())
-        row = AlertFilter(
-            id=fid,
-            org_id=org_id,
-            connection_id=connection_id,
-            position=int(position),
-            match=dict(match or {}),
-            auto_investigate=bool(auto_investigate),
-            slack_channel_pattern=pattern,
-            created_at=_utc_now(),
-        )
+        row = _new_filter(org_id, connection_id, position, match, auto_investigate, slack_channel_pattern,
+                          filter_id, level, name, conditions, created_by)
         with self._lock:
             conn = self._connections.get(connection_id)
             if conn is None or conn.org_id != org_id:
                 raise ValueError("alert connection not found")
-            self._filters[fid] = row
+            if created_by is not None:
+                audit.insert_audit_events(audit_store, [_filter_audit(row, created_by, "created")])
+            self._filters[row.id] = row
         return row
 
     def list_filters(self, org_id: str, connection_id: str) -> list[AlertFilter]:
@@ -527,6 +628,40 @@ class MemoryAlertStore:
             ]
         rows.sort(key=lambda f: (f.position, f.created_at or _utc_now(), f.id))
         return rows
+
+    def get_filter(self, org_id: str, filter_id: str) -> AlertFilter | None:
+        with self._lock:
+            row = self._filters.get(filter_id)
+            return row if row and row.org_id == org_id else None
+
+    def count_filter_matches(
+        self, org_id: str, connection_id: str, *, since: datetime, until: datetime,
+    ) -> dict[str, int]:
+        counts: dict[str, int] = {}
+        with self._lock:
+            for (fid, _), ts in self._filter_matches.items():
+                row = self._filters[fid]
+                if row.org_id == org_id and row.connection_id == connection_id and since <= ts <= until:
+                    counts[fid] = counts.get(fid, 0) + 1
+        return counts
+
+    def change_filter(
+        self, org_id: str, filter_id: str, *, actor_id: str, audit_store,
+        updates: dict[str, Any] | None = None, delete: bool = False,
+        apply_revision: datetime | None = None,
+    ) -> AlertFilter | None:
+        with self._lock:
+            row = self._filters.get(filter_id)
+            if row is None or row.org_id != org_id:
+                return None
+            changed, operation = _change_filter(row, updates, delete, apply_revision)
+            audit.insert_audit_events(audit_store, [_filter_audit(changed or row, actor_id, operation, row)])
+            if changed is None:
+                del self._filters[filter_id]
+                self._filter_matches = {key: ts for key, ts in self._filter_matches.items() if key[0] != filter_id}
+            else:
+                self._filters[filter_id] = changed
+            return changed or row
 
     def find_alert(self, org_id: str, reference: str) -> AlertRecord | None:
         ref = str(reference or "").strip()
@@ -574,6 +709,8 @@ class MemoryAlertStore:
         investigation_id: str | None = None,
         investigable: bool = False,
         alert_id: str | None = None,
+        matched_filter_ids: tuple[str, ...] = (),
+        dropped: bool = False,
     ) -> tuple[AlertRecord | None, bool]:
         if action not in VALID_ALERT_ACTIONS:
             raise ValueError(f"invalid alert action: {action!r}")
@@ -583,6 +720,7 @@ class MemoryAlertStore:
             if dedupe_key in self._dedupe:
                 return self._alerts[self._dedupe[dedupe_key]], False
             aid = alert_id or str(uuid.uuid4())
+            now = _utc_now()
             rec = AlertRecord(
                 id=aid,
                 org_id=org_id,
@@ -596,10 +734,15 @@ class MemoryAlertStore:
                 raw=dict(raw),
                 investigation_id=investigation_id,
                 investigable=bool(investigable),
-                created_at=_utc_now(),
+                created_at=now,
+                dropped=dropped,
             )
             self._alerts[aid] = rec
             self._dedupe[dedupe_key] = aid
+            for fid in matched_filter_ids:
+                filt = self._filters.get(fid)
+                if filt and filt.org_id == org_id and filt.connection_id == connection_id:
+                    self._filter_matches[fid, aid] = now
             return rec, True
 
     def set_investigation_id(
@@ -661,16 +804,17 @@ _CONNECTION_COLUMNS = (
 
 _ALERT_COLUMNS = (
     "id, org_id, connection_id, source_id, fingerprint, action, alert_time, labels, "
-    "annotations, raw, investigation_id, investigable, created_at"
+    "annotations, raw, investigation_id, investigable, created_at, dropped"
 )
 
 _FILTER_COLUMNS = (
-    "id, org_id, connection_id, position, match, auto_investigate, slack_channel_pattern, created_at"
+    "id, org_id, connection_id, position, match, auto_investigate, slack_channel_pattern, created_at, "
+    "level, pending_level, name, conditions, created_by, updated_at"
 )
 
 
 class PostgresAlertStore:
-    """Postgres-backed store for alert connections, filters, and alerts (migrations 0501-0503)."""
+    """Postgres-backed store for alert connections, filters, and alerts."""
 
     def __init__(self, db) -> None:
         self.db = db
@@ -905,27 +1049,31 @@ class PostgresAlertStore:
         auto_investigate: bool = True,
         slack_channel_pattern: str = "inc-*",
         filter_id: str | None = None,
+        level: str | None = None,
+        name: str = "Alert filter",
+        conditions: dict[str, Any] | None = None,
+        created_by: str | None = None,
+        audit_store=None,
     ) -> AlertFilter:
-        pattern = str(slack_channel_pattern or "").strip()
-        if not pattern:
-            raise ValueError("slack_channel_pattern must be non-empty")
-        if match is not None and not isinstance(match, dict):
-            raise ValueError("match must be an object")
         cid = _valid_uuid(connection_id)
         if cid is None or self.get_connection(org_id, cid) is None:
             raise ValueError("alert connection not found")
-        fid = filter_id or str(uuid.uuid4())
+        filt = _new_filter(org_id, cid, position, match, auto_investigate, slack_channel_pattern,
+                           filter_id, level, name, conditions, created_by)
         with self.db.connection() as conn:
             row = conn.execute(
                 f"""
                 INSERT INTO alert_filters (
-                    id, org_id, connection_id, position, match, auto_investigate, slack_channel_pattern
+                    id, org_id, connection_id, position, match, auto_investigate, slack_channel_pattern,
+                    level, pending_level, name, conditions, updated_at, created_by, created_at
                 )
-                VALUES (%s, %s, %s, %s, %s, %s, %s)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 RETURNING {_FILTER_COLUMNS}
                 """,
-                (fid, org_id, cid, int(position), Jsonb(dict(match or {})), bool(auto_investigate), pattern),
+                (filt.id, org_id, cid, *_filter_values(filt), created_by, filt.created_at),
             ).fetchone()
+            if created_by is not None:
+                audit.insert_in_transaction(conn, [_filter_audit(filt, created_by, "created")])
         return _row_to_filter(row)
 
     def list_filters(self, org_id: str, connection_id: str) -> list[AlertFilter]:
@@ -943,6 +1091,67 @@ class PostgresAlertStore:
                 (org_id, cid),
             ).fetchall()
         return [_row_to_filter(r) for r in rows]
+
+    def get_filter(self, org_id: str, filter_id: str) -> AlertFilter | None:
+        fid = _valid_uuid(filter_id)
+        if fid is None:
+            return None
+        with self.db.connection() as conn:
+            row = conn.execute(
+                f"SELECT {_FILTER_COLUMNS} FROM alert_filters WHERE org_id = %s AND id = %s", (org_id, fid),
+            ).fetchone()
+        return _row_to_filter(row) if row else None
+
+    def count_filter_matches(
+        self, org_id: str, connection_id: str, *, since: datetime, until: datetime,
+    ) -> dict[str, int]:
+        cid = _valid_uuid(connection_id)
+        if cid is None:
+            return {}
+        with self.db.connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT f.id, count(*) AS count
+                FROM alert_filter_matches m JOIN alert_filters f ON f.id = m.filter_id
+                WHERE m.org_id = %s AND f.org_id = m.org_id
+                    AND f.connection_id = %s AND m.matched_at BETWEEN %s AND %s
+                GROUP BY f.id
+                """,
+                (org_id, cid, since, until),
+            ).fetchall()
+        return {str(row["id"]): row["count"] for row in rows}
+
+    def change_filter(
+        self, org_id: str, filter_id: str, *, actor_id: str, audit_store,
+        updates: dict[str, Any] | None = None, delete: bool = False,
+        apply_revision: datetime | None = None,
+    ) -> AlertFilter | None:
+        fid = _valid_uuid(filter_id)
+        if fid is None:
+            return None
+        with self.db.connection() as conn:
+            row = conn.execute(
+                f"SELECT {_FILTER_COLUMNS} FROM alert_filters WHERE org_id = %s AND id = %s FOR UPDATE",
+                (org_id, fid),
+            ).fetchone()
+            if row is None:
+                return None
+            before = _row_to_filter(row)
+            changed, operation = _change_filter(before, updates, delete, apply_revision)
+            if changed is None:
+                conn.execute("DELETE FROM alert_filters WHERE org_id = %s AND id = %s", (org_id, fid))
+            else:
+                conn.execute(
+                    """
+                    UPDATE alert_filters
+                    SET position = %s, match = %s, auto_investigate = %s, slack_channel_pattern = %s,
+                        level = %s, pending_level = %s, name = %s, conditions = %s, updated_at = %s
+                    WHERE org_id = %s AND id = %s
+                    """,
+                    (*_filter_values(changed), org_id, fid),
+                )
+            audit.insert_in_transaction(conn, [_filter_audit(changed or before, actor_id, operation, before)])
+            return changed or before
 
     def find_alert(self, org_id: str, reference: str) -> AlertRecord | None:
         ref = str(reference or "").strip()
@@ -1009,6 +1218,8 @@ class PostgresAlertStore:
         investigation_id: str | None = None,
         investigable: bool = False,
         alert_id: str | None = None,
+        matched_filter_ids: tuple[str, ...] = (),
+        dropped: bool = False,
     ) -> tuple[AlertRecord | None, bool]:
         if action not in VALID_ALERT_ACTIONS:
             raise ValueError(f"invalid alert action: {action!r}")
@@ -1016,15 +1227,14 @@ class PostgresAlertStore:
         ts = _as_utc(alert_time)
         with self.db.connection() as conn:
             row = conn.execute(
-                """
+                f"""
                 INSERT INTO alerts (
                     id, org_id, connection_id, source_id, fingerprint, action,
-                    alert_time, labels, annotations, raw, investigation_id, investigable
+                    alert_time, labels, annotations, raw, investigation_id, investigable, dropped
                 )
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 ON CONFLICT (org_id, connection_id, fingerprint, action, alert_time) DO NOTHING
-                RETURNING id, org_id, connection_id, source_id, fingerprint, action,
-                          alert_time, labels, annotations, raw, investigation_id, investigable, created_at
+                RETURNING {_ALERT_COLUMNS}
                 """,
                 (
                     aid,
@@ -1039,14 +1249,23 @@ class PostgresAlertStore:
                     Jsonb(dict(raw)),
                     investigation_id,
                     bool(investigable),
+                    dropped,
                 ),
             ).fetchone()
             if row is not None:
+                if matched_filter_ids:
+                    conn.execute(
+                        """
+                        INSERT INTO alert_filter_matches (org_id, filter_id, alert_id, matched_at)
+                        SELECT org_id, id, %s, %s FROM alert_filters
+                        WHERE org_id = %s AND connection_id = %s AND id = ANY(%s::uuid[])
+                        """,
+                        (aid, row["created_at"], org_id, connection_id, list(matched_filter_ids)),
+                    )
                 return _row_to_alert(row), True
             existing = conn.execute(
-                """
-                SELECT id, org_id, connection_id, source_id, fingerprint, action,
-                       alert_time, labels, annotations, raw, investigation_id, investigable, created_at
+                f"""
+                SELECT {_ALERT_COLUMNS}
                 FROM alerts
                 WHERE org_id = %s
                   AND connection_id = %s
@@ -1066,12 +1285,11 @@ class PostgresAlertStore:
     ) -> AlertRecord | None:
         with self.db.connection() as conn:
             row = conn.execute(
-                """
+                f"""
                 UPDATE alerts
                 SET investigation_id = %s
                 WHERE org_id = %s AND id = %s
-                RETURNING id, org_id, connection_id, source_id, fingerprint, action,
-                          alert_time, labels, annotations, raw, investigation_id, investigable, created_at
+                RETURNING {_ALERT_COLUMNS}
                 """,
                 (investigation_id, org_id, alert_id),
             ).fetchone()
@@ -1112,9 +1330,8 @@ class PostgresAlertStore:
                 if cid is None:
                     return []
                 rows = conn.execute(
-                    """
-                    SELECT id, org_id, connection_id, source_id, fingerprint, action,
-                           alert_time, labels, annotations, raw, investigation_id, investigable, created_at
+                    f"""
+                    SELECT {_ALERT_COLUMNS}
                     FROM alerts
                     WHERE org_id = %s AND connection_id = %s
                     ORDER BY alert_time DESC, created_at DESC
@@ -1124,9 +1341,8 @@ class PostgresAlertStore:
                 ).fetchall()
             else:
                 rows = conn.execute(
-                    """
-                    SELECT id, org_id, connection_id, source_id, fingerprint, action,
-                           alert_time, labels, annotations, raw, investigation_id, investigable, created_at
+                    f"""
+                    SELECT {_ALERT_COLUMNS}
                     FROM alerts
                     WHERE org_id = %s
                     ORDER BY alert_time DESC, created_at DESC

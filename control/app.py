@@ -19,7 +19,7 @@ from tools.mcp_oauth import PendingFlows
 from tools.overrides import overrides_for_store
 from tools.registry import registry_for_store
 
-from .api import actions, alert_connections, analytics, approvals, auth, connections, keys, mcp, slack_actor, users
+from .api import actions, alert_connections, alert_filters, analytics, approvals, auth, connections, keys, mcp, slack_actor, users
 from .api import events as events_api
 from .api import evidence as evidence_api
 from .api import instructions as instructions_api
@@ -202,6 +202,7 @@ def create_app(settings: Settings, store: AuthStore, org_id: str, *, oidc: OidcC
     app.include_router(mcp.router)
     app.include_router(mcp.well_known_router)
     app.include_router(alert_connections.router)
+    app.include_router(alert_filters.router)
     app.include_router(alerts_ingest.router)
     app.include_router(channels_ingest.router)
     for router in routers:

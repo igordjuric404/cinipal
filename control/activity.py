@@ -68,8 +68,11 @@ M03_TO_ACTIVITY_STATUS: dict[str, str] = {
 
 _AUDIT_ACTIVITY_TO_STATUS: dict[str, str] = {
     "action_proposed": "needs_approval",
+    "action_requested": "needs_approval",
     "action_approved": "running",
+    "action_started": "running",
     "action_executed": "executed",
+    "action_result": "executed",
     "action_failed": "failed",
     "action_unknown": "failed",
     "action_blocked": "blocked",
@@ -157,7 +160,7 @@ def map_to_activity_status(
     if act_norm == "action_expired" or status_norm in ("expired", "ended"):
         return "expired"
 
-    if act_norm == "action_executed" or status_norm == "executed":
+    if act_norm in ("action_result", "action_executed") or status_norm == "executed":
         if outcome_norm in ("failed", "not_applied", "unknown"):
             return "failed"
         return "executed"
