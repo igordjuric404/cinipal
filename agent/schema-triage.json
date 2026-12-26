@@ -1,0 +1,110 @@
+{
+  "title": "Cinipal triage result",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "verdict",
+    "impact",
+    "fixes",
+    "matched_finding",
+    "root_cause_key"
+  ],
+  "properties": {
+    "verdict": {
+      "type": "string",
+      "enum": [
+        "address_now",
+        "address_soon",
+        "alert_needs_update"
+      ],
+      "description": "Triage urgency verdict for the alert."
+    },
+    "impact": {
+      "type": "string",
+      "description": "Customer-visible effect in one or two plain sentences. Say what is unknown rather than guessing."
+    },
+    "fixes": {
+      "type": "array",
+      "description": "Recommended fixes, empty when none is known. The first item is the primary fix.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "action",
+          "target",
+          "reason"
+        ],
+        "properties": {
+          "action": {
+            "type": "string",
+            "description": "A registered fix action, or none when a person must decide.",
+            "enum": [
+              "rebuild_price_cache",
+              "lower_sync_rate",
+              "restart_worker_pool",
+              "disable_flag",
+              "restart_consumer",
+              "reload_signing_key",
+              "none",
+              "restart_service"
+            ]
+          },
+          "target": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "params": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "supplier": {
+                "type": "string"
+              },
+              "pool": {
+                "type": "string"
+              },
+              "flag": {
+                "type": "string"
+              },
+              "consumer": {
+                "type": "string"
+              },
+              "key_id": {
+                "type": "string"
+              }
+            }
+          },
+          "expected_outcome": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "matched_finding": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "investigation_id or kb_entry_id from earlier_findings when its root cause is the same, otherwise null."
+    },
+    "root_cause_key": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Stable key for the likely root cause, normally '<component>:<primary fix action>'. Use the same key as the earlier finding when it is the same root cause."
+    },
+    "confidence": {
+      "type": "string",
+      "enum": [
+        "high",
+        "medium",
+        "low"
+      ]
+    },
+    "summary": {
+      "type": "string",
+      "description": "One short sentence about the likely cause."
+    }
+  }
+}

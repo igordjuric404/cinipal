@@ -114,6 +114,10 @@ Work in this order:
    name the runbook file of this problem (`runbooks/<name>.md`), or the incident note you
    used when there is no runbook. If no runbook or note matches this problem, the count
    is 0 and the source is `none`.
+   Also return `root_cause_key` as a stable lowercase key for this root cause, normally
+   `<root_cause.component>:<fix.action>`, with no timestamps, fingerprints or incident ids.
+   When `matched_finding` names an earlier finding with the same root cause, copy its key
+   exactly; otherwise keep `matched_finding` null. `verdict` may be omitted in a deep report.
 10. Optional `memory_candidates`: if the investigation uncovered a durable, non-obvious
     system fact worth keeping for future incidents, include it in `memory_candidates`
     (`title`, `body`, `evidence_refs`) so a person can review and approve it. Leave it

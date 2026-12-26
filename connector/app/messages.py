@@ -204,6 +204,14 @@ def ack_message() -> tuple[str, list]:
 SETTING_PROACTIVE_ACTION = "setting_proactive"
 SETTING_PIN_ACTION = "setting_pin"
 
+TRIAGE_ESCALATE_ACTION = "escalate_investigation"
+TRIAGE_BLOCK_ID = "cinipal_triage"
+TRIAGE_VERDICT_LABELS = {
+    "address_now": "Address Now",
+    "address_soon": "Address Soon",
+    "alert_needs_update": "Alert Needs Update",
+}
+
 REINVESTIGATE_ACTION = "reinvestigate"
 REINVESTIGATE_BLOCK_ID = "cinipal_reinvestigate"
 FEEDBACK_UP_ACTION = "feedback_up"
@@ -282,6 +290,77 @@ def reinvestigate_block(investigation_id: str) -> dict:
             "value": investigation_id,
         }],
     }
+
+
+def _triage_impact_text(value) -> str:
+    if isinstance(value, dict):
+        return str(value.get("description") or "Impact unknown.")
+    return str(value or "Impact unknown.")
+
+
+def _triage_fix_line(fix: dict) -> str:
+    action = _esc(fix.get("action") or "none")
+    target = _esc(fix.get("target") or "")
+    reason = _esc(fix.get("reason") or "")
+    target_part = f" on `{target}`" if target else ""
+    reason_part = f" — {reason}" if reason else ""
+    return f"• `{action}`{target_part}{reason_part}"
+
+
+def _triage_finding_link(finding: dict) -> str:
+    label = str(
+        finding.get("label")
+        or finding.get("investigation_id")
+        or finding.get("id")
+        or "earlier investigation"
+    )
+    raw_link = str(finding.get("link") or finding.get("url") or "")
+    if raw_link.startswith("<") and raw_link.endswith(">"):
+        return raw_link
+    if raw_link:
+        return f"<{_esc(raw_link)}|{_esc(label)}>"
+    return _esc(label)
+
+
+def triage_message(
+    result: dict,
+    investigation_id: str,
+    *,
+    reused_finding: dict | None = None,
+) -> tuple[str, list]:
+    """One alert-thread verdict reply with impact, fixes and the escalation button."""
+    result = redact_all(dict(result or {}))
+    reused_finding = redact_all(dict(reused_finding)) if reused_finding is not None else None
+    verdict = str(result.get("verdict") or "")
+    verdict_label = TRIAGE_VERDICT_LABELS.get(verdict, verdict or "Unknown")
+    impact = _triage_impact_text(result.get("impact"))
+    fixes = result.get("fixes") or []
+    if reused_finding is not None:
+        fixes = reused_finding.get("fixes") or []
+    fix_lines = [_triage_fix_line(fix) for fix in fixes if isinstance(fix, dict)]
+    lines = [
+        f"*Verdict:* {_esc(verdict_label)}",
+        f"*Impact:* {_esc(impact)}",
+        "*Fixes:*",
+        *(fix_lines or ["• None identified yet."]),
+    ]
+    if reused_finding is not None:
+        date = _esc(str(reused_finding.get("date") or reused_finding.get("created_at") or "unknown date")[:10])
+        lines.append(f"Same root cause as {_triage_finding_link(reused_finding)} ({date})")
+    if result.get("summary"):
+        lines.append(_esc(result["summary"]))
+    text = "\n".join(lines)
+    blocks = [_section(TRIAGE_BLOCK_ID, text), {
+        "type": "actions",
+        "block_id": "cinipal_triage_actions",
+        "elements": [{
+            "type": "button",
+            "action_id": TRIAGE_ESCALATE_ACTION,
+            "text": {"type": "plain_text", "text": "Continue Investigation"},
+            "value": investigation_id,
+        }],
+    }]
+    return redact_all((text, blocks))
 
 
 def feedback_modal_view(

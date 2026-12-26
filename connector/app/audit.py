@@ -148,6 +148,13 @@ EVENT_MAP: dict[str, tuple[str, str, str]] = {
     "feedback_recorded": ("feedback", "feedback_recorded", "user"),
     "feedback_modal_opened": ("feedback", "feedback_modal_opened", "user"),
     "feedback_click_ignored": ("feedback", "feedback_click_ignored", "user"),
+    # Triage-first alert intake (M05-04)
+    "triage_input": ("investigation", "triage_input", "system"),
+    "triage_posted": ("investigation", "triage_posted", "agent"),
+    "triage_failed": ("investigation", "triage_failed", "system"),
+    "triage_refused": ("investigation", "triage_refused", "system"),
+    "triage_escalation_started": ("investigation", "triage_escalation_started", "user"),
+    "triage_escalation_refused": ("investigation", "triage_escalation_refused", "system"),
 }
 
 # Audit rows cannot be scrubbed later, so the payload takes only references and codes. Results,

@@ -45,7 +45,7 @@ def create_rule(store, *, pattern="ops-*", channel_type="alert", action="investi
 
 
 @pytest.mark.parametrize(("channel_type", "action", "auto_deploy", "target"), [
-    ("alert", "investigate", True, "run_incident"),
+    ("alert", "investigate", True, "run_triage"),
     ("alert", "none", True, "join"),
     ("change_event", "investigate", True, "join"),
     ("general", "investigate", True, "join"),
@@ -54,8 +54,8 @@ def create_rule(store, *, pattern="ops-*", channel_type="alert", action="investi
 def test_channel_created_dispatches_only_auto_deploy_rules(flow, channel_type, action, auto_deploy, target):
     create_rule(flow.store, channel_type=channel_type, action=action, auto_deploy=auto_deploy)
     flow.on_channel_created({"id": "COPS", "name": "ops-123"})
-    if target == "run_incident":
-        flow.start.assert_called_once_with(flow.run_incident, "COPS", "ops-123")
+    if target == "run_triage":
+        flow.start.assert_called_once_with(flow.run_triage_incident, "COPS", "ops-123")
     elif target == "join":
         flow.start.assert_called_once_with(flow.join, "COPS")
     else:
@@ -95,14 +95,14 @@ def test_bot_invite_investigates_once_without_joining_again(flow, auto_deploy):
     flow.on_member_joined_channel(event)
     flow.on_member_joined_channel(event)
     flow.on_channel_created({"id": "COPS", "name": "ops-123"})
-    flow.start.assert_called_once_with(flow.run_incident, "COPS", "ops-123", True)
+    flow.start.assert_called_once_with(flow.run_triage_incident, "COPS", "ops-123", True)
 
 
 def test_auto_deploy_deduplicates_bot_join_event(flow):
     create_rule(flow.store)
     flow.on_channel_created({"id": "COPS", "name": "ops-123"})
     flow.on_member_joined_channel({"channel": "COPS", "user": "UBOT"})
-    flow.start.assert_called_once_with(flow.run_incident, "COPS", "ops-123")
+    flow.start.assert_called_once_with(flow.run_triage_incident, "COPS", "ops-123")
 
 
 @pytest.mark.parametrize(("user", "channel_type", "action", "name"), [

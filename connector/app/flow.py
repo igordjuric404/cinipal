@@ -47,7 +47,7 @@ from tools.registry import (
 
 from . import (
     access, actions, agent, approvals, audit, budget, calls, caps, causal, instructions, kb, limits, metering,
-    parallel_tests, postmortem, retention, scratchpad, setup_checklist, verify,
+    parallel_tests, postmortem, retention, scratchpad, setup_checklist, triage, verify,
 )
 from . import agent as agent_mod
 from . import messages as M
@@ -181,6 +181,7 @@ class Flow:
         self.asked: set[tuple[str, str]] = set()  # (channel id, message ts) of mentions already handled
         self.asking: set[tuple[str, str]] = set()  # mentions being handled now (no reply posted yet)
         self.rca_starting: set[str] = set()  # alert ids whose on-demand investigation is being created
+        self.triage_escalating: set[str] = set()  # investigation ids with a Continue Investigation run starting
         self.channel_settings: dict[str, dict] = {}  # channel id -> {proactive_posting, pin_summary, ...}
         self.summary_ts: dict[str, str] = {}  # channel id -> ts of the single agent summary message
         self.summary_lines: dict[str, str] = {}  # channel id -> latest text shown in the summary message
@@ -1248,10 +1249,42 @@ class Flow:
             self.seen_channels.add(cid)
             return True
 
+    def matching_alert_filter(self, name: str) -> dict | None:
+        """First configured alert filter whose Slack channel pattern owns this channel."""
+        try:
+            rows = store_alerts.list_filters(self.store, self.org_id)
+        except Exception as e:
+            print(f"alert filter lookup failed: {M.redact(e)}", flush=True)
+            return None
+        for row in rows:
+            pattern = str(row.get("slack_channel_pattern") or "").strip()
+            if pattern and channel_pattern_matches(pattern, name):
+                return row
+        return None
+
+    def uses_triage_for_channel(self, name: str) -> bool:
+        """Watched alert channels triage first; unfiltered legacy incident channels stay deep.
+
+        The locked legacy demo opens `inc-*` channels before alert-filter ingestion is
+        configured. Those keep the old always-deep path. A channel outside the legacy
+        prefix reached this point only through an explicit watched pattern or auto-join,
+        so it is an alert channel. Once a filter explicitly owns even the legacy pattern,
+        that filter opts the channel into triage; `handle_pages` remains the deep path.
+        """
+        row = self.matching_alert_filter(name)
+        if row is not None:
+            return row.get("level") == "investigate" and bool(row.get("auto_investigate", True))
+        return not name.startswith(PREFIX)
+
     def _start_channel_investigation(self, cid: str, name: str, *, already_joined: bool = False) -> None:
         if not name.startswith(PREFIX + "preflight-") and self._setup_gate_open(cid):
             return
-        target = self.run_preflight if name.startswith(PREFIX + "preflight-") else self.run_incident
+        if name.startswith(PREFIX + "preflight-"):
+            target = self.run_preflight
+        elif self.uses_triage_for_channel(name):
+            target = self.run_triage_incident
+        else:
+            target = self.run_incident
         if already_joined:
             self.start(target, cid, name, True)
         else:
@@ -1345,8 +1378,9 @@ class Flow:
                             continue
                         return m.get("text", ""), {
                             "filter_id": fid, "filter_level": level, "deep_path": level == "handle_pages",
+                            "alert_message_ts": m.get("ts") or "",
                         }
-                return m.get("text", ""), {}
+                return m.get("text", ""), {"alert_message_ts": m.get("ts") or ""}
             time.sleep(2)
         return "", {}
 
@@ -1386,12 +1420,284 @@ class Flow:
             print(f"memory lookup failed: {M.redact(e)}", flush=True)
         return list(memories.values())
 
-    def run_incident(self, cid: str, name: str, already_joined: bool = False, *, rerun: dict | None = None) -> None:
-        """`rerun` (M10-14): a Reinvestigate click, {parent_id, alert_text, user_id, actor}."""
-        judge_user = self.get_judge_starter(cid) if self.get_judge_starter and not rerun else None
-        requester = rerun["user_id"] if rerun else judge_user
+    # ---------- alert triage, verdicts and reuse (M05-04) ----------
+
+    def _iso_datetime(self, value) -> str:
+        return value.isoformat() if hasattr(value, "isoformat") else str(value or "")
+
+    def _investigation_permalink(self, row: dict) -> str:
+        cid = str(row.get("slack_channel_id") or "")
+        thread_ts = str(row.get("thread_ts") or "")
+        if cid and not thread_ts and row.get("id"):
+            try:
+                posted = store_events.list_events(
+                    self.store, self.org_id, investigation_id=row["id"], event_type="root_cause_posted"
+                )
+                if posted:
+                    thread_ts = str((posted[-1].get("data") or {}).get("message_ts") or "")
+            except Exception as e:
+                print(f"root-cause link lookup failed: {M.redact(e)}", flush=True)
+        if cid and thread_ts:
+            return f"https://app.slack.com/archives/{cid}/p{thread_ts.replace('.', '')}"
+        base = os.environ.get("WEB_APP_URL", "").strip().rstrip("/")
+        if base and row.get("id"):
+            return f"{base}/investigations/{row['id']}"
+        return ""
+
+    def _latest_analysis_result(self, investigation_id: str) -> tuple[dict | None, str]:
+        entries = store_ledger.list_ledger_entries(
+            self.store, self.org_id, investigation_id, kind="analysis"
+        )
+        for entry in reversed(entries):
+            payload = entry.get("payload") or {}
+            result = triage.result_from_analysis_payload(payload)
+            if result is not None:
+                return result, str(payload.get("turn") or "")
+        return None, ""
+
+    def _finding_for_investigation(self, row: dict) -> dict | None:
+        result, turn = self._latest_analysis_result(row["id"])
+        key = triage.reusable_root_cause_key(row.get("root_cause_key"))
+        if not key and result is not None:
+            key = triage.reusable_root_cause_key(triage.root_cause_key(result))
+        kb_id = triage.kb_entry_id(result)
+        if not key and not kb_id:
+            return None
+        created = self._iso_datetime(row.get("created_at"))
+        label = str(row.get("name") or f"investigation {row['id'][:8]}")
+        return {
+            **row,
+            "investigation_id": row["id"],
+            "root_cause_key": key,
+            "created_at": created,
+            "date": created[:10],
+            "label": label,
+            "link": self._investigation_permalink(row),
+            "fixes": triage.fixes_of_result(result),
+            "summary": str((result or {}).get("summary") or ((result or {}).get("root_cause") or {}).get("summary") or ""),
+            "kb_entry_id": kb_id,
+            "analysis_turn": turn,
+        }
+
+    def earlier_findings(self, *, exclude_id: str | None = None, limit: int = 50) -> list[dict]:
+        """Reusable earlier findings for the triage model, keyed by stored investigation ids."""
+        try:
+            rows = store_investigations.list_root_cause_candidates(self.store, self.org_id, limit=limit)
+        except Exception as e:
+            print(f"root-cause candidate lookup failed: {M.redact(e)}", flush=True)
+            return []
+        findings = []
+        for row in rows:
+            if row["id"] == exclude_id:
+                continue
+            finding = self._finding_for_investigation(row)
+            if finding is not None:
+                findings.append(finding)
+        return findings
+
+    def _triage_input(
+        self,
+        cid: str,
+        name: str,
+        alert_text: str,
+        inv_id: str,
+        alert_route: dict,
+        findings: list[dict],
+    ) -> dict:
+        available_actions = [
+            row.name
+            for row in agent_visible_tools(
+                self.org_id,
+                task_id=inv_id,
+                policies=self.policy_store,
+                registry=self.tool_registry,
+                kind=ToolKind.WRITE,
+                override_task_id=cid,
+                override_lookup=self.tool_overrides.get,
+                connection_store=self.connection_store,
+                has_write_credential=self._has_write_credential,
+            )
+        ]
+        input_obj = {
+            "incident_id": cid,
+            "channel_name": name,
+            "alert_text": alert_text,
+            "started_at": now_iso(),
+            "available_actions": available_actions,
+            "available_skills": self.skill_discovery_block(),
+            "instruction_layers": self.instruction_layers(cid, inv_id),
+            "earlier_findings": [
+                {
+                    "investigation_id": finding["investigation_id"],
+                    "root_cause_key": finding["root_cause_key"],
+                    "created_at": finding["created_at"],
+                    "fixes": finding["fixes"],
+                    "summary": finding["summary"],
+                    "kb_entry_id": finding["kb_entry_id"],
+                }
+                for finding in findings
+            ],
+            **(alert_route or {}),
+        }
+        alert_name = kb.alert_rule_from_text(alert_text)
+        if alert_name:
+            input_obj["alert_name"] = alert_name
+        linked_runbook = self.linked_runbook_input(alert_text)
+        if linked_runbook:
+            input_obj["linked_runbook"] = linked_runbook
+        memories = self.memory_input(alert_name)
+        if memories:
+            input_obj["memories"] = memories
+        return input_obj
+
+    def run_triage_incident(self, cid: str, name: str, already_joined: bool = False) -> None:
+        """Run the cheap read-only triage turn and post exactly one verdict in the alert thread."""
+        try:
+            if not already_joined:
+                self.join(cid)
+            alert_text, alert_route = self.wait_for_alert(cid)
+        except Exception as e:
+            self.fail(cid, "I could not start triage on this alert.", str(e))
+            return
+        if alert_route.get("deep_path"):
+            self.run_incident(cid, name, True, prefetched_alert=(alert_text, alert_route))
+            return
+        thread_ts = str(alert_route.get("alert_message_ts") or "")
+        if not alert_text or not thread_ts:
+            self.events.add(cid, "triage_failed", {"reason": "no_alert_message"})
+            return
+
+        inv_id = self.ensure_investigation(
+            cid,
+            thread_ts,
+            trigger_class="auto",
+            trigger_source="alert",
+            origin="slack",
+            name=name,
+        )
+        if store_events.list_events(self.store, self.org_id, investigation_id=inv_id, event_type="triage_posted"):
+            return
+
+        budget_res = self._check_budget("triage")
+        if budget_res.refused:
+            self.events.add(cid, "triage_refused", {
+                "reason": "budget_exceeded",
+                "budget_class": budget_res.budget_class,
+                "window": budget_res.window,
+                "limit": budget_res.limit,
+                "count": budget_res.count,
+                "resets_at": budget_res.to_dict()["resets_at"],
+            }, investigation_id=inv_id)
+            try:
+                self.reply(cid, thread_ts, M.budget_refused_message(
+                    budget_class=budget_res.budget_class,
+                    window=budget_res.window or "hour",
+                    limit=budget_res.limit or 0,
+                    resets_at_iso=budget_res.to_dict()["resets_at"],
+                ))
+            except Exception as e:
+                print(f"could not post triage budget refusal: {M.redact(e)}", flush=True)
+            return
+
+        volume_name = f"cinipal-agent-state-{cid}"
+        store_investigations.assign_sandbox(self.store, self.org_id, inv_id, volume_name)
+        store_ledger.append_ledger_entry(
+            self.store, self.org_id, inv_id, "sandbox", {"volume_name": volume_name}
+        )
+        store_ledger.append_ledger_entry(
+            self.store, self.org_id, inv_id, "message", {"role": "alert", "text": alert_text, **alert_route}
+        )
+        sess = store_sessions.create_session(
+            self.store,
+            self.org_id,
+            inv_id,
+            status="running",
+            started_by="alert",
+        )
+        with self.lock:
+            self.session_rows[inv_id] = sess["id"]
+
+        findings = self.earlier_findings(exclude_id=inv_id)
+        input_obj = self._triage_input(cid, name, alert_text, inv_id, alert_route, findings)
+        self.events.add(cid, "triage_input", {
+            "alert_rule": kb.alert_rule_from_text(alert_text),
+            "earlier_finding_ids": [finding["investigation_id"] for finding in findings],
+            **(alert_route or {}),
+        }, investigation_id=inv_id)
+        result = self.agent_turn(cid, "triage", "", input_obj, investigation_id=inv_id)
+        if result is None:
+            self._transition_session(inv_id, "failed")
+            self.events.add(cid, "triage_failed", {"reason": "agent_turn_failed"}, investigation_id=inv_id)
+            return
+        self._transition_session(inv_id, "idle")
+        body = result.get("result") or {}
+        verdict = str(body.get("verdict") or "")
+        if verdict not in triage.VERDICTS:
+            self.events.add(cid, "triage_failed", {"reason": "invalid_verdict", "verdict": verdict}, investigation_id=inv_id)
+            return
+
+        key = triage.clean_root_cause_key(triage.root_cause_key(body))
+        reuse_key = triage.reusable_root_cause_key(key)
+        if key:
+            store_investigations.update_investigation(self.store, self.org_id, inv_id, root_cause_key=key)
+        candidates = list(findings)
+        candidate_ids = {finding["investigation_id"] for finding in candidates}
+        if reuse_key:
+            try:
+                for row in store_investigations.list_by_root_cause_key(self.store, self.org_id, reuse_key):
+                    if row["id"] == inv_id or row["id"] in candidate_ids:
+                        continue
+                    finding = self._finding_for_investigation(row)
+                    if finding is not None:
+                        candidates.append(finding)
+                        candidate_ids.add(row["id"])
+            except Exception as e:
+                print(f"exact root-cause lookup failed: {M.redact(e)}", flush=True)
+        reused = triage.find_reuse(candidates, reuse_key, body.get("matched_finding"), exclude_id=inv_id)
+
+        store_ledger.append_ledger_entry(
+            self.store,
+            self.org_id,
+            inv_id,
+            "analysis",
+            {"turn": "triage", "result": body},
+        )
+        text, blocks = M.triage_message(body, inv_id, reused_finding=reused)
+        try:
+            message_ts = self.reply(cid, thread_ts, (text, blocks))
+        except Exception as e:
+            self.fail(cid, "I could not post the triage verdict.", str(e))
+            return
+        self.events.add(cid, "triage_posted", {
+            "message_ts": message_ts,
+            "thread_ts": thread_ts,
+            "verdict": verdict,
+            "root_cause_key": key,
+            "matched_finding": body.get("matched_finding"),
+            "reused_investigation_id": (reused or {}).get("investigation_id"),
+        }, investigation_id=inv_id)
+
+    def run_incident(
+        self,
+        cid: str,
+        name: str,
+        already_joined: bool = False,
+        *,
+        rerun: dict | None = None,
+        escalation: dict | None = None,
+        prefetched_alert: tuple[str, dict] | None = None,
+    ) -> None:
+        """`rerun` is a Reinvestigate click; `escalation` continues one triage investigation."""
+        judge_user = self.get_judge_starter(cid) if self.get_judge_starter and not rerun and not escalation else None
+        requester = (rerun or escalation or {}).get("user_id") or judge_user
         actor = None
-        if rerun:
+        if escalation:
+            actor = escalation["actor"]
+            trigger_source = "slack_mention"
+            trigger_class = metering.classify_trigger(trigger_source, actor)
+            starter_id = metering.resolve_starter_id(trigger_class, actor, fallback_starter_id=requester)
+            principal = actor if actor is not None else starter_id
+        elif rerun:
             actor = rerun["actor"]
             trigger_source = "slack_mention"
             trigger_class = metering.classify_trigger(trigger_source, actor)
@@ -1456,7 +1762,9 @@ class Flow:
                 )
             return
 
-        if rerun:
+        if escalation:
+            inv_id = escalation["investigation_id"]
+        elif rerun:
             # A channel has one (cid, "") investigation; a re-run has no thread, so it posts in the channel.
             inv_id = store_investigations.create_investigation(
                 self.store,
@@ -1624,19 +1932,30 @@ class Flow:
             with self.lock:
                 self.investigations[(cid, "")] = inv_id
         try:
-            if not already_joined:
+            if not already_joined and not escalation:
                 self.join(cid)
-            self.post(cid, M.ack_message(), proactive=True)
-            if rerun:
+            if not escalation:
+                self.post(cid, M.ack_message(), proactive=True)
+            if escalation:
+                alert_text = escalation["alert_text"]
+                alert_route = escalation.get("alert_route") or {}
+            elif rerun:
                 alert_text = rerun["alert_text"]
                 alert_route = {}
+            elif prefetched_alert is not None:
+                alert_text, alert_route = prefetched_alert
+                alert_text = alert_text or f"(no alert message found in {ALERT_WAIT_SECONDS} s) channel {name}"
             else:
                 alert_text, alert_route = self.wait_for_alert(cid)
                 alert_text = alert_text or f"(no alert message found in {ALERT_WAIT_SECONDS} s) channel {name}"
-            store_ledger.append_ledger_entry(
-                self.store, self.org_id, inv_id, "message", {"role": "alert", "text": alert_text, **alert_route}
+            if not escalation:
+                store_ledger.append_ledger_entry(
+                    self.store, self.org_id, inv_id, "message", {"role": "alert", "text": alert_text, **alert_route}
+                )
+            status_ts = (
+                escalation["status_ts"] if escalation
+                else self.ensure_summary(cid, "Starting the investigation...", investigation_id=inv_id)
             )
-            status_ts = self.ensure_summary(cid, "Starting the investigation...", investigation_id=inv_id)
         except Exception as e:
             self.fail(cid, "I could not start on this incident.", str(e))
             return
@@ -1856,6 +2175,11 @@ class Flow:
                 org_id=self.org_id,
                 investigation_id=inv_id,
             )
+            root_key = triage.clean_root_cause_key(triage.root_cause_key(body))
+            if root_key:
+                store_investigations.update_investigation(
+                    self.store, self.org_id, inv_id, root_cause_key=root_key
+                )
             turn_id = turn_id or _step_run.get("id") or str(uuid.uuid4())
             evidence = body.get("evidence") or []
             if os.environ.get("AGENT_MODE") == "replay":
@@ -1930,6 +2254,7 @@ class Flow:
                     "analysis": body,
                     "seen_before": seen,
                     "fix_action": (body.get("fix") or {}).get("action"),
+                    "root_cause_key": root_key,
                     "turn_id": turn_id,
                     "trail_id": trail_id,
                     "evidence_ids": evidence_ids,
@@ -2234,6 +2559,143 @@ class Flow:
             self.update(cid, ts, msg)
         except Exception as e:
             print(f"status update failed: {M.redact(e)}", flush=True)
+
+    # ---------- Continue Investigation on a triage verdict ----------
+
+    def _refuse_triage_escalation(self, cid: str, user_id: str, inv_id: str, text: str, reason: str) -> None:
+        self.events.add(cid, "triage_escalation_refused", {
+            "user_id": user_id,
+            "investigation_id": inv_id,
+            "reason": reason,
+        }, investigation_id=inv_id or None)
+        if cid and user_id:
+            self.ephemeral(cid, user_id, text)
+
+    def _deep_investigation_completed(self, inv_id: str) -> bool:
+        if store_events.list_events(
+            self.store, self.org_id, investigation_id=inv_id, event_type="root_cause_posted"
+        ):
+            return True
+        for entry in store_ledger.list_ledger_entries(self.store, self.org_id, inv_id, kind="analysis"):
+            if (entry.get("payload") or {}).get("turn") == "investigate":
+                return True
+        return False
+
+    def on_triage_escalate_click(self, body: dict) -> None:
+        """Handle one Continue Investigation click; main.py invokes this in a thread."""
+        action = (body.get("actions") or [{}])[0]
+        inv_id = str(action.get("value") or "")
+        click_id = str(body.get("trigger_id") or action.get("action_ts") or "")
+        cid = (body.get("channel") or {}).get("id") or (body.get("container") or {}).get("channel_id") or ""
+        user = body.get("user") or {}
+        user_id = user.get("id", "")
+        team_id = (body.get("team") or {}).get("id") or user.get("team_id") or ""
+
+        profile, actor, why = self.resolve_slack_actor(user_id, team_id=team_id)
+        if profile is None or (actor is not None and actor.is_bot):
+            print(f"triage escalation click ignored: {why or 'the user is a bot'}", flush=True)
+            return
+        if actor is not None and not (actor.mapped and actor.has_role()):
+            return self._refuse_triage_escalation(
+                cid,
+                user_id,
+                inv_id,
+                self._refusal_message(actor, action="continue an investigation"),
+                "access_denied",
+            )
+
+        inv = store_investigations.get_investigation(self.store, self.org_id, inv_id) if inv_id else None
+        if inv is None or inv.get("slack_channel_id") != cid:
+            return self._refuse_triage_escalation(
+                cid, user_id, inv_id, "I could not find the triage result of that investigation.", "unknown_investigation"
+            )
+        if inv.get("closed_at") is not None or cid in self.ended_channels:
+            return self._refuse_triage_escalation(
+                cid, user_id, inv_id, "This incident has ended.", "ended"
+            )
+
+        started = store_events.list_events(
+            self.store, self.org_id, investigation_id=inv_id, event_type="triage_escalation_started"
+        )
+        if click_id and any(row["data"].get("click_id") == click_id for row in started):
+            return
+        if started or self._deep_investigation_completed(inv_id):
+            return self._refuse_triage_escalation(
+                cid, user_id, inv_id, "The investigation was already continued.", "already_started"
+            )
+        session = store_sessions.get_latest_session(self.store, self.org_id, inv_id)
+        if session and session["status"] in ("running", "follow_up_running"):
+            return self._refuse_triage_escalation(
+                cid, user_id, inv_id, "An investigation of this alert is already running.", "running"
+            )
+
+        with self.lock:
+            if inv_id in self.triage_escalating:
+                busy = True
+            else:
+                busy = False
+                self.triage_escalating.add(inv_id)
+        if busy:
+            return self._refuse_triage_escalation(
+                cid, user_id, inv_id, "An investigation of this alert is already running.", "running"
+            )
+        try:
+            alert_payload = next(
+                (
+                    entry["payload"]
+                    for entry in store_ledger.list_ledger_entries(self.store, self.org_id, inv_id, kind="message")
+                    if entry["payload"].get("role") == "alert"
+                ),
+                {},
+            )
+            alert_text = alert_payload.get("text")
+            if not alert_text:
+                return self._refuse_triage_escalation(
+                    cid, user_id, inv_id, "I could not find the alert of that investigation.", "missing_alert"
+                )
+            alert_route = {
+                key: alert_payload[key]
+                for key in ("filter_id", "filter_level", "deep_path", "alert_message_ts")
+                if key in alert_payload
+            }
+            thread_ts = str(inv.get("thread_ts") or "")
+            if not thread_ts:
+                return self._refuse_triage_escalation(
+                    cid, user_id, inv_id, "I could not find the alert thread of that investigation.", "missing_thread"
+                )
+            status_ts = self.reply(cid, thread_ts, M.status_message("Continuing the investigation..."))
+            self.events.add(cid, "triage_escalation_started", {
+                "click_id": click_id,
+                "user_id": user_id,
+                "thread_ts": thread_ts,
+                "status_ts": status_ts,
+            }, investigation_id=inv_id)
+            try:
+                channel_name = self.channel_name(cid)
+            except Exception:
+                channel_name = str(inv.get("name") or cid)
+            self.run_incident(
+                cid,
+                channel_name,
+                True,
+                escalation={
+                    "investigation_id": inv_id,
+                    "alert_text": alert_text,
+                    "alert_route": alert_route,
+                    "status_ts": status_ts,
+                    "user_id": user_id,
+                    "actor": actor,
+                },
+            )
+        except Exception as e:
+            self.fail(cid, "I could not continue the investigation.", str(e))
+        finally:
+            with self.lock:
+                self.triage_escalating.discard(inv_id)
+
+    def on_escalate_investigation_click(self, body: dict) -> None:
+        """Alias kept close to the Slack action id for tests and callers."""
+        self.on_triage_escalate_click(body)
 
     # ---------- points 6 to 8: the click ----------
 

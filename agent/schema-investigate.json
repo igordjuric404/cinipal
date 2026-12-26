@@ -569,6 +569,19 @@
           "items": { "type": "string", "minLength": 1 }
         }
       }
+    },
+    "verdict": {
+      "type": "string",
+      "enum": ["address_now", "address_soon", "alert_needs_update"],
+      "description": "Triage urgency verdict for the alert."
+    },
+    "matched_finding": {
+      "type": ["string", "null"],
+      "description": "Id of an earlier investigation or knowledge-base entry with the same root cause, or null."
+    },
+    "root_cause_key": {
+      "type": "string",
+      "description": "Stable key for this root cause, normally '<root_cause.component>:<fix.action>'. Code compares this value with stored investigations."
     }
   }
 }

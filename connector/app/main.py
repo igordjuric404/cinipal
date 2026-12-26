@@ -37,7 +37,7 @@ from .eventlog import EventLog
 from .flow import Flow
 from .judge import START_ACTION, JudgeButton
 from .knowledge_proposals import GENERALISE_MODAL_CALLBACK
-from .messages import CONFIRM_ROOT_CAUSE_ACTION, redact
+from .messages import CONFIRM_ROOT_CAUSE_ACTION, TRIAGE_ESCALATE_ACTION, redact
 from .policy import policy_store_for_store, seed_default_policies
 from .sandbox import SandboxManager
 from .skills import SkillInvalid, SkillStore, validate_name
@@ -309,6 +309,11 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
     @app.view("feedback_modal")
     def on_feedback_submit(ack, body, view):
         flow.feedback.on_submit(ack, body, view)
+
+    @app.action(TRIAGE_ESCALATE_ACTION)
+    def on_triage_escalate(ack, body):
+        ack()
+        flow.start(flow.on_triage_escalate_click, body)
 
     @app.action("reinvestigate")
     def on_reinvestigate(ack, body):

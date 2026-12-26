@@ -208,7 +208,7 @@ def test_standin_routes_firing_alert_and_passes_filter_to_connector(world, tmp_p
 
     slack.conversations_create.assert_called_once()
     incident = standin.load()[0]
-    post = slack.chat_postMessage.call_args_list[0].kwargs
+    post = {**slack.chat_postMessage.call_args_list[0].kwargs, "ts": "10.01"}
     slack.conversations_history.return_value = {"messages": [post]}
     events = EventLog(store=app.state.audit_store, org_id=ORG)
     flow = Flow(slack, "UBOT", "BBOT", events, store=app.state.audit_store, org_id=ORG)
@@ -217,7 +217,14 @@ def test_standin_routes_firing_alert_and_passes_filter_to_connector(world, tmp_p
     assert flow.channel_name_matches(incident["channel_name"])
     _, route = flow.wait_for_alert("C-ALERT")
     if level:
-        assert route == {"filter_id": row["id"], "filter_level": level, "deep_path": level == "handle_pages"}
-        assert all(incident[key] == value for key, value in route.items())
+        expected = {
+            "filter_id": row["id"],
+            "filter_level": level,
+            "deep_path": level == "handle_pages",
+            "alert_message_ts": "10.01",
+        }
+        assert route == expected
+        for key in ("filter_id", "filter_level", "deep_path"):
+            assert incident[key] == route[key]
     else:
-        assert not route and "filter_id" not in incident
+        assert route == {"alert_message_ts": "10.01"} and "filter_id" not in incident

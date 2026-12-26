@@ -21,7 +21,7 @@ _INV_COLS = (
     "id, org_id, owner_id, status, slack_channel_id, thread_ts, "
     "alert_record_id, trigger_class, trigger_source, starter_id, "
     "parent_investigation_id, metered, origin, name, started_at, "
-    "created_at, updated_at, closed_at"
+    "root_cause_key, created_at, updated_at, closed_at"
 )
 
 
@@ -70,6 +70,7 @@ def _norm_investigation(row: dict) -> dict:
         "origin": row.get("origin") or "slack",
         "name": row.get("name") or "",
         "started_at": row.get("started_at") or row["created_at"],
+        "root_cause_key": row.get("root_cause_key"),
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
         "closed_at": row["closed_at"],
@@ -103,6 +104,7 @@ def create_investigation(
     origin: str = "slack",
     name: str = "",
     started_at=None,
+    root_cause_key: str | None = None,
 ) -> dict:
     _validate_classification(trigger_class, trigger_source, starter_id)
     _validate_origin(origin)
@@ -139,6 +141,7 @@ def create_investigation(
                 "origin": origin,
                 "name": name,
                 "started_at": effective_started_at,
+                "root_cause_key": root_cause_key,
                 "created_at": now,
                 "updated_at": now,
                 "closed_at": None,
@@ -152,14 +155,14 @@ def create_investigation(
             INSERT INTO investigations
                 (id, org_id, owner_id, status, slack_channel_id, thread_ts, alert_record_id,
                  trigger_class, trigger_source, starter_id, parent_investigation_id, metered,
-                 origin, name, started_at)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, COALESCE(%s, now()))
+                 origin, name, started_at, root_cause_key)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, COALESCE(%s, now()), %s)
             RETURNING {_INV_COLS}
             """,
             (
                 inv_id, org_id, owner_id, status, slack_channel_id, thread_ts, alert_record_id,
                 trigger_class, trigger_source, starter_id, parent_investigation_id, bool(metered),
-                origin, name, started_at,
+                origin, name, started_at, root_cause_key,
             ),
         ).fetchone()
     return _norm_investigation(row)
@@ -401,6 +404,58 @@ def list_investigations(
     return [_norm_investigation(r) for r in rows]
 
 
+def list_root_cause_candidates(store, org_id: str, *, limit: int = 100) -> list[dict]:
+    """Recent investigations to inspect for a key or KB-backed earlier finding."""
+    limit = max(1, int(limit or 100))
+    if store.is_memory:
+        with store.db.lock:
+            rows = [
+                _norm_investigation(r)
+                for r in store.db.investigations.values()
+                if r["org_id"] == org_id
+            ]
+            rows.sort(key=lambda r: str(r["created_at"]), reverse=True)
+            return rows[:limit]
+    with store.connection() as conn:
+        rows = conn.execute(
+            f"""
+            SELECT {_INV_COLS}
+            FROM investigations
+            WHERE org_id = %s
+            ORDER BY created_at DESC
+            LIMIT %s
+            """,
+            (org_id, limit),
+        ).fetchall()
+    return [_norm_investigation(r) for r in rows]
+
+
+def list_by_root_cause_key(store, org_id: str, root_cause_key: str, *, limit: int = 20) -> list[dict]:
+    """Exact stored-key lookup; matching is a database query, not a model decision."""
+    limit = max(1, int(limit or 20))
+    if store.is_memory:
+        with store.db.lock:
+            rows = [
+                _norm_investigation(r)
+                for r in store.db.investigations.values()
+                if r["org_id"] == org_id and r.get("root_cause_key") == root_cause_key
+            ]
+            rows.sort(key=lambda r: str(r["created_at"]), reverse=True)
+            return rows[:limit]
+    with store.connection() as conn:
+        rows = conn.execute(
+            f"""
+            SELECT {_INV_COLS}
+            FROM investigations
+            WHERE org_id = %s AND root_cause_key = %s
+            ORDER BY created_at DESC
+            LIMIT %s
+            """,
+            (org_id, root_cause_key, limit),
+        ).fetchall()
+    return [_norm_investigation(r) for r in rows]
+
+
 _UNSET = object()
 
 
@@ -422,6 +477,7 @@ def update_investigation(
     origin=_UNSET,
     name=_UNSET,
     started_at=_UNSET,
+    root_cause_key=_UNSET,
 ) -> dict | None:
     if store.is_memory:
         with store.db.lock:
@@ -460,6 +516,8 @@ def update_investigation(
                 row["name"] = name
             if started_at is not _UNSET:
                 row["started_at"] = started_at
+            if root_cause_key is not _UNSET:
+                row["root_cause_key"] = root_cause_key
             row["updated_at"] = now_utc()
             return _norm_investigation(row)
 
@@ -509,6 +567,9 @@ def update_investigation(
     if started_at is not _UNSET:
         sets.append("started_at = %s")
         params.append(started_at)
+    if root_cause_key is not _UNSET:
+        sets.append("root_cause_key = %s")
+        params.append(root_cause_key)
     params.extend([org_id, investigation_id])
     sql = (
         f"UPDATE investigations SET {', '.join(sets)} "

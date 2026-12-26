@@ -52,6 +52,31 @@ def _memory_filters(store, org_id: str) -> list[dict]:
     return rows
 
 
+def list_filters(store, org_id: str) -> list[dict]:
+    """Alert-filter rows in evaluation order, with legacy boolean rows normalized."""
+    if store.is_memory:
+        rows = _memory_filters(store, org_id)
+    else:
+        with store.connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, org_id, connection_id, position, match, auto_investigate,
+                       slack_channel_pattern, level, pending_level, name, conditions, created_at
+                FROM alert_filters
+                WHERE org_id = %s
+                ORDER BY position ASC, created_at ASC, id ASC
+                """,
+                (org_id,),
+            ).fetchall()
+    out = []
+    for row in rows:
+        clean = dict(row)
+        clean["id"] = str(clean.get("id") or "")
+        clean["level"] = str(clean.get("level") or ("investigate" if clean.get("auto_investigate", True) else "off"))
+        out.append(clean)
+    return out
+
+
 def list_channel_patterns(store, org_id: str, *, default_pattern: str) -> list[str]:
     """Slack channel patterns in rule order, retaining the prefix for condition-based routing."""
     if store.is_memory:

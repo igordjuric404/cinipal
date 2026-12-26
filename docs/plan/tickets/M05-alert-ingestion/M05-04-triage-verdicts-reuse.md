@@ -3,7 +3,7 @@ id: M05-04
 title: Triage thread, verdicts and reuse of earlier findings
 epic: M05
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M05-03]
 reqs: [REQ-WEB-004, REQ-SLK-034, REQ-SLK-035]

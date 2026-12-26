@@ -336,6 +336,7 @@ def open_incident(alert: dict, items: list, *, filter_id: str | None = None,
         inc.update(filter_id=filter_id, filter_level=filter_level, deep_path=filter_level == "handle_pages")
     resp = client.chat_postMessage(channel=cid, text=alert_text(alert), blocks=incident_blocks(inc))
     inc["alert_ts"] = resp["ts"]
+    inc["alert_message_ts"] = resp["ts"]
     client.conversations_setTopic(channel=cid, topic="Status: investigating")
     items.append(inc)
     try:
