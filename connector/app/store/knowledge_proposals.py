@@ -19,7 +19,7 @@ from psycopg.types.json import Jsonb
 from . import investigations, knowledge
 from .db import now_utc, str_uuid, to_iso
 
-PROPOSAL_KINDS = ("runbook_draft", "doc_edit", "memory", "guidance_edit")
+PROPOSAL_KINDS = ("runbook_draft", "doc_edit", "memory", "guidance_edit", "postmortem")
 PROPOSAL_SOURCES = ("investigation", "chat", "integration")
 PROPOSAL_STATES = ("proposed", "approved", "rejected", "publishing", "published", "stale")
 CHAT_PROPOSAL_KINDS = ("doc_edit", "guidance_edit")

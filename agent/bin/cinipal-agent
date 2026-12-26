@@ -39,8 +39,9 @@ case "$turn" in
   communicator) limit=60 ;;  # stakeholder status line only (no query tools)
   ask) limit=150 ;;  # a person waits in the channel
   runbook) limit=200 ;;  # the draft after "Recovered" (feature B)
+  postmortem) limit=200 ;;  # postmortem draft from the records (no query tools)
   review) limit=120 ;;  # post-incident self-assessment (M13-05)
-  *) fail "turn must be investigate, test, verify, verify-findings, ask, runbook, review, verifier or communicator" ;;
+  *) fail "turn must be investigate, test, verify, verify-findings, ask, runbook, postmortem, review, verifier or communicator" ;;
 esac
 
 input="$(cat)"
@@ -210,7 +211,7 @@ run_claude() {
   local uuid_re sid prompt rc
   uuid_re='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
   local session_args=()
-  if [ "$turn" = investigate ] || [ "$turn" = test ] || [ "$turn" = communicator ] || [ "$turn" = verify-findings ] || is_skill_ask; then
+  if [ "$turn" = investigate ] || [ "$turn" = test ] || [ "$turn" = communicator ] || [ "$turn" = verify-findings ] || [ "$turn" = postmortem ] || is_skill_ask; then
     sid="$(cat /proc/sys/kernel/random/uuid)"
     session_args=(--session-id "$sid")
   else
@@ -247,7 +248,7 @@ run_claude() {
     --model "${AGENT_MODEL:-sonnet}"
     --permission-mode dontAsk
   )
-  if [ "$turn" = communicator ] || [ "$role" = communicator ] || [ "$turn" = verify-findings ]; then
+  if [ "$turn" = communicator ] || [ "$role" = communicator ] || [ "$turn" = verify-findings ] || [ "$turn" = postmortem ]; then
     args+=(
       --tools ""
       --disallowedTools "Bash(*)" "Read(*)" "Grep(*)" "Glob(*)"
@@ -301,7 +302,7 @@ run_cursor() {
   local model="${AGENT_MODEL:-composer-1}"
   local sid=""
   local session_args=()
-  if [ "$turn" != investigate ] && [ "$turn" != test ] && [ "$turn" != communicator ] && [ "$turn" != verify-findings ] && ! is_skill_ask; then
+  if [ "$turn" != investigate ] && [ "$turn" != test ] && [ "$turn" != communicator ] && [ "$turn" != verify-findings ] && [ "$turn" != postmortem ] && ! is_skill_ask; then
     sid="$(printf '%s' "$input" | jq -r '.session_id // empty')"
     [ -n "$sid" ] || fail "$turn input has no session_id"
     session_args=(--resume "$sid")

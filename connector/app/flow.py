@@ -41,7 +41,7 @@ from tools.registry import (
 
 from . import (
     access, actions, agent, approvals, audit, budget, calls, caps, causal, kb, limits, metering, parallel_tests,
-    retention, scratchpad, verify,
+    postmortem, retention, scratchpad, verify,
 )
 from . import agent as agent_mod
 from . import messages as M
@@ -1017,7 +1017,7 @@ class Flow:
                             self.store,
                             self.org_id,
                             step_run_id,
-                            result=verify.redact_result(res) if turn == verify.TURN else res,
+                            result=verify.redact_result(res) if turn in (verify.TURN, postmortem.TURN) else res,
                             worker_id=worker_id,
                             lease_epoch=lease_epoch,
                         )
@@ -1620,6 +1620,7 @@ class Flow:
                 "root_cause_posted",
                 {
                     "message_ts": rc_ts,
+                    "analysis": body,
                     "seen_before": seen,
                     "fix_action": (body.get("fix") or {}).get("action"),
                     "evidence_refs": [ev_row["id"]] if verified and ev_row and ev_row.get("id") else [],
@@ -2436,6 +2437,16 @@ class Flow:
                 investigation_id=inv_id,
             )
             return None
+
+    def draft_postmortem(self, cid: str, *, template_skill: str | None = None, description: str = "") -> dict:
+        """M10-10: a postmortem draft for the caller to show. Posts nothing."""
+        def run(input_obj, inv_id):
+            return self.run_agent(cid, postmortem.TURN, lambda: input_obj, lambda *_: None, investigation_id=inv_id)
+
+        return postmortem.generate(
+            self.store, self.org_id, cid, run_turn=run, template_skill=template_skill,
+            description=description, channel_name=self.channel_name(cid),
+        )
 
     def _verify_fix(self, cid: str, inv_id: str | None, info: dict, session_id: str, verify_name: str) -> dict:
         """Resume the agent session to check the fix, and post what it found."""
