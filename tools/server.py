@@ -23,17 +23,17 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Mapping
 from urllib.parse import urlsplit
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import httpx
 import jsonschema
 
 from app.audit import AuditEvent
-from app.audit_redact import load_redaction_patterns, redact_text
+from app.audit_redact import AuditRedactionError, load_redaction_patterns, redact_text, redact_tool_args
 from app.policy import org_policy_for_tool, policy_store_for_store
 from app.store.audit import insert_audit_events
 from app.store.investigations import get_investigation
-from app.store.ledger import add_evidence, list_evidence_by_investigation
+from app.store.ledger import EMPTY_RESULT_HASH, add_evidence, list_evidence_by_investigation, record_tool_call
 from connectors.base import ConnectorPlugin
 from connectors.orders_sync import ORDERS_HEALTH_TOOL
 from connectors.plugins import built_in_plugins, register_plugins, test_query_definition
@@ -520,15 +520,45 @@ class ToolServer:
         tool: str,
         arguments: Mapping[str, Any] | None = None,
         expected_investigation_id: str | None = None,
+        call_id: UUID | None = None,
     ) -> ReadResult | RefusedRead:
-        # 1. Authenticate per-turn token (bound to org_id + investigation_id).
         claims = self.authenticate(token, expected_investigation_id=expected_investigation_id)
-
+        started_at = datetime.now(timezone.utc)
         args = dict(arguments or {})
-        replay_id = args.pop("replay_evidence_id", None)
+        trail_args = args
+        result = None
+
+        def set_trail_args(values, scrub):
+            nonlocal trail_args
+            try:
+                trail_args = redact_tool_args(values, scrub=scrub)
+            except AuditRedactionError:
+                trail_args = {}
+
+        try:
+            result = self._read_for_turn(claims, connection, tool, args, set_trail_args)
+            return result
+        finally:
+            record_tool_call(
+                self._store, claims.org_id, claims.investigation_id, call_id=str(call_id or uuid4()),
+                turn=claims.turn, tool=tool, args=trail_args,
+                started_at=started_at, ended_at=datetime.now(timezone.utc),
+                result_hash=result.result_sha256 if isinstance(result, ReadResult) else EMPTY_RESULT_HASH,
+                row_count=result.row_count if isinstance(result, ReadResult) else 0,
+            )
+
+    def _read_for_turn(
+        self,
+        claims: TurnTokenClaims,
+        connection: str,
+        tool: str,
+        args: dict[str, Any],
+        set_trail_args,
+    ) -> ReadResult | RefusedRead:
+        replay_id = args.get("replay_evidence_id")
         original = None
         if replay_id is not None or claims.turn == "verify-findings":
-            if claims.turn != "verify-findings" or not isinstance(replay_id, str) or args:
+            if claims.turn != "verify-findings" or not isinstance(replay_id, str) or len(args) != 1:
                 raise ToolValidationError("verify-findings requires a retained evidence ID")
             original = next((
                 row for row in list_evidence_by_investigation(self._store, claims.org_id, claims.investigation_id)
@@ -546,7 +576,7 @@ class ToolServer:
         result = self._read(
             claims.org_id, connection, tool_record, args,
             investigation_id=claims.investigation_id, task_id=self._task_id(claims),
-            original=original,
+            original=original, set_trail_args=set_trail_args,
         )
         assert isinstance(result, (ReadResult, RefusedRead))
         return result
@@ -601,6 +631,7 @@ class ToolServer:
         *, investigation_id: str | None = None, task_id: str | None = None,
         setup_url: str | None = None, setup_headers: Mapping[str, str] | None = None,
         original: dict | None = None,
+        set_trail_args=None,
     ) -> ReadResult | RefusedRead | ConnectorReadOutput:
         tool = tool_record.name
         if tool_record.kind != ToolKind.READ:
@@ -687,6 +718,8 @@ class ToolServer:
 
         # 5. Inject read secrets (M02-04), check destination (M02-03) and egress allowlist (M17-07), call connector.
         injection = resolve_read_headers(self._secret_store, org_id, connection_id, header_template)
+        if set_trail_args is not None:
+            set_trail_args(args_dict, injection.scrub)
         self.check_outbound_policy(org_id, connection_id, target_url)
 
         handler = self._connectors.get(tool) or self._connectors.get(connection)

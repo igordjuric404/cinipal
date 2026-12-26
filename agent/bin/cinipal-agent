@@ -12,6 +12,8 @@ turn="${1:-}"
 done_printed=0
 stream="$(mktemp)"
 codex_out="$(mktemp)"
+CINIPAL_HELPER_TRAIL="$(mktemp)"
+export CINIPAL_HELPER_TRAIL
 
 fail() {
   if [ "$done_printed" = 0 ]; then
@@ -28,7 +30,8 @@ on_exit() {
     done_printed=1
     jq -cn --arg e "entry script stopped (exit $rc)" '{type: "cinipal_result", ok: false, error: $e}'
   fi
-  rm -f "$stream" "$codex_out"
+  cat "$CINIPAL_HELPER_TRAIL" >&2
+  rm -f "$stream" "$codex_out" "$CINIPAL_HELPER_TRAIL"
 }
 trap on_exit EXIT
 

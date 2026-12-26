@@ -110,8 +110,14 @@ def test_findings_gate_posts_only_after_verifying_and_discards_unproven_root_cau
     assert row["status"] == ("confirmed" if verified else "open")
     types = [e["type"] for e in flow.events.get(cid)]
     assert types.index("findings_verified") < types.index("root_cause_posted")
+    event = next(e["data"] for e in flow.events.get(cid) if e["type"] == "root_cause_posted")
+    assert len(event["evidence"]) == len(evidence)
     if verified:
         assert "Cache reset by importer" in posted["text"]
+        assert "Loki query>" in str(posted["blocks"]) and "Prometheus query>" in str(posted["blocks"])
+        log = ledger.read_citation(store, ORG, inv_id, event["evidence"][0]["citation_id"])
+        assert log["source_url"].startswith("http") and "/explore?" in log["source_url"]
+        assert log["source"] == "loki" and log["range"]["end"] == NOW
     else:
         assert row["status_reason"] == "not verified"
         assert result["body"]["confidence"] == "low"
