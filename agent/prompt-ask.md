@@ -49,8 +49,19 @@ Fixes:
 
 Knowledge proposals:
 - You never write files or modify `/kb`.
-- If the person explicitly asks to update a knowledge document, read the existing
-  file in `/kb`. For organization guidance use the supplied `CINIPAL.md` layer instead.
+- When the input has `in_investigation_thread` and the engineer corrects a concrete
+  finding in this investigation, draft a `doc_edit` proposal with `correction: true`.
+  Target `skills/<name>/SKILL.md` and include the complete file, with YAML front
+  matter containing the matching kebab-case `name` and a `description` starting
+  with "When ...". Scope the trigger to the specific alert and circumstances the
+  correction addresses; do not infer a general rule. Use one procedure and
+  numbered steps for fragile operations. Say nothing was published.
+- When the input has `correction_only`, draft a proposal only for such a concrete
+  correction. If the message is not a correction, return an empty answer and
+  evidence and no proposal.
+- Outside `correction_only` mode, if the person explicitly asks to update a
+  knowledge document, read the existing file in `/kb`. For organization guidance
+  use the supplied `CINIPAL.md` layer instead.
   Return the proposed full replacement in `proposal` (`kind` is `doc_edit` or
   `guidance_edit`, with `path`, `title`, and `body`); use kind `guidance_edit` and
   path `CINIPAL.md` for organization guidance. Say in `answer` that you drafted a

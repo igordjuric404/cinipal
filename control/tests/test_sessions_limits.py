@@ -1,11 +1,13 @@
 """M04-04 integration tests: sessions scoping, 121-call rate limit burst, MCP OAuth entry, and list_investigations."""
 
 from datetime import datetime, timedelta, timezone
+from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
 
 from app.instructions import Context, resolve
+from app.store import hypotheses, investigations, ledger
 from control.app import create_app
 from control.auth import generate_api_key, hash_api_key, key_prefix
 from control.authz import check_route_permissions
@@ -86,6 +88,44 @@ class SessionsLimitsWorld:
 @pytest.fixture()
 def world(tmp_path):
     return SessionsLimitsWorld(tmp_path)
+
+
+def test_investigation_evidence_filters_pages_and_looks_up_citations(world):
+    store = world.store.db
+    org = DEFAULT_ORG_ID
+    investigation_id = investigations.create_investigation(store, org, owner_id=world.member_a.id)["id"]
+    other_id = investigations.create_investigation(store, org, owner_id=world.member_a.id)["id"]
+    owner = world.local_session_client(world.member_a)
+    path = f"/api/v1/investigations/{investigation_id}/evidence"
+    assert owner.get(path).json() == {"tool_calls": [], "nextCursor": None}
+    for inv_id, turn, tool in (
+        (investigation_id, "investigate", "loki_query_range"),
+        (investigation_id, "verify", "loki_query_range"),
+        (investigation_id, "investigate", "prom_query_range"),
+        (other_id, "investigate", "loki_query_range"),
+        (investigation_id, "investigate", "loki_query_range"),
+    ):
+        ledger.record_tool_call(store, org, inv_id, call_id=str(uuid4()), turn=turn, tool=tool,
+                                args={"query": "up"}, started_at=world.clock(), ended_at=world.clock())
+    filters = {"turn": "investigate", "tool": "loki_query_range", "page_size": 1}
+    first = owner.get(path, params=filters).json()
+    assert len(first["tool_calls"]) == 1 and first["nextCursor"]
+    second = owner.get(path, params={**filters, "cursor": first["nextCursor"]}).json()
+    assert len(second["tool_calls"]) == 1 and second["nextCursor"] is None
+    calls = first["tool_calls"] + second["tool_calls"]
+    assert calls[0]["id"] < calls[1]["id"]
+    assert all((r["investigation_id"], r["turn"], r["tool"]) == (
+        investigation_id, "investigate", "loki_query_range",
+    ) for r in calls)
+    assert owner.get(path, params={"cursor": "invalid"}).status_code == 400
+    citation, = hypotheses.record_investigate_result(store, org, investigation_id, {
+        "evidence": [{"kind": "pull_request", "query": "PR 5", "excerpt": ""}],
+    })["evidence"]
+    lookup = owner.get(f"{path}/{citation['id']}").json()
+    assert lookup["kind"] == "pull_request" and lookup["status"] == "unavailable"
+    assert owner.get(f"{path}/{uuid4()}").status_code == 404
+    assert world.local_session_client(world.member_b).get(path).status_code == 404
+    assert world.local_session_client(world.admin).get(path).status_code == 200
 
 
 def test_personal_instructions_surface_in_slack_and_web_for_the_same_user(world):

@@ -4,7 +4,7 @@ import hashlib
 import uuid
 from datetime import datetime, timezone
 
-from . import knowledge
+from . import knowledge, knowledge_proposals
 from .db import now_utc, to_iso
 
 PUBLISHED = "published"
@@ -42,11 +42,12 @@ def create_skill(store, org_id: str, *, name: str, description: str, body: str, 
                    "body": body, "status": PUBLISHED, "created_at": now, "updated_at": now,
                    "last_used_at": None}
             store.db.skills[(org_id, name)] = row
-        knowledge.put_document_version(store, org_id, **document)
-        return _norm(row)
+            knowledge.put_document_version(store, org_id, memory_locked=True, **document)
+            return _norm(row)
 
     with store.connection() as conn, conn.transaction():
-        # A concurrent insert of the same name makes this wait for the other transaction to end.
+        if not knowledge.put_document_version(store, org_id, conn=conn, **document)["created_document"]:
+            raise SkillNameTaken(name)
         row = conn.execute(
             """
             INSERT INTO skills (org_id, name, description, body, status)
@@ -58,8 +59,6 @@ def create_skill(store, org_id: str, *, name: str, description: str, body: str, 
         ).fetchone()
         if row is None:
             raise SkillNameTaken(name)
-        if not knowledge.put_document_version(store, org_id, conn=conn, **document)["created_document"]:
-            raise SkillNameTaken(name)  # rolls both rows back
     return _norm(row)
 
 
@@ -78,6 +77,52 @@ def get_skill(store, org_id: str, name: str) -> dict | None:
             (org_id, name),
         ).fetchone()
     return _norm(row) if row else None
+
+
+def publish_edit(store, org_id: str, *, name: str, description: str, body: str,
+                 proposal: dict) -> dict:
+    """Keep the skill catalogue and its versioned document in sync on an approved edit."""
+    path = proposal["target_path"]
+    expected = proposal["base_sha256"]
+    document = {"path": path, "body": proposal["body"], "kind": "skill", "title": name,
+                "source": proposal["source"], "status": PUBLISHED, "created_by": proposal["decided_by"]}
+    if store.is_memory:
+        with store.db.lock:
+            if store.db.knowledge_documents[(org_id, path)]["sha256"] != expected:
+                raise knowledge_proposals.ProposalStaleError(path)
+            row = store.db.skills.get((org_id, name))
+            if row is not None and expected is None:
+                raise knowledge_proposals.ProposalStaleError(path)
+            now = now_utc()
+            result = knowledge.put_document_version(store, org_id, memory_locked=True, **document)
+            if row is None:
+                row = {"id": str(uuid.uuid4()), "org_id": org_id, "name": name,
+                       "created_at": now, "last_used_at": None}
+                store.db.skills[(org_id, name)] = row
+            row.update(description=description, body=body, status=PUBLISHED, updated_at=now)
+            return result
+
+    with store.connection() as conn, conn.transaction():
+        current = conn.execute(
+            "SELECT sha256 FROM knowledge_documents WHERE org_id = %s AND path = %s FOR UPDATE",
+            (org_id, path),
+        ).fetchone()
+        if current is None or current["sha256"] != expected:
+            raise knowledge_proposals.ProposalStaleError(path)
+        row = conn.execute(
+            """
+            INSERT INTO skills (org_id, name, description, body, status)
+            VALUES (%s, %s, %s, %s, %s)
+            ON CONFLICT (org_id, name) DO UPDATE
+            SET description = EXCLUDED.description, body = EXCLUDED.body, status = EXCLUDED.status, updated_at = now()
+            WHERE %s
+            RETURNING id
+            """,
+            (org_id, name, description, body, PUBLISHED, expected is not None),
+        ).fetchone()
+        if row is None:
+            raise knowledge_proposals.ProposalStaleError(path)
+        return knowledge.put_document_version(store, org_id, conn=conn, **document)
 
 
 def list_published(store, org_id: str, *, limit: int | None = 200) -> list[tuple[str, str]]:

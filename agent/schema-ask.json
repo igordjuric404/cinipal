@@ -83,7 +83,7 @@
         "null"
       ],
       "additionalProperties": false,
-      "description": "Optional knowledge edit proposal when the person asks to update a knowledge document or guidance. Omit or set to null for ordinary questions.",
+      "description": "Optional knowledge edit proposal for an explicit update request or a concrete correction in an investigation thread. Omit or set to null for ordinary questions.",
       "required": [
         "kind",
         "path",
@@ -91,6 +91,10 @@
         "body"
       ],
       "properties": {
+        "correction": {
+          "type": "boolean",
+          "description": "True only for a concrete correction from the investigation thread; target a SKILL.md via doc_edit."
+        },
         "kind": {
           "type": "string",
           "enum": [

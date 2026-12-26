@@ -36,6 +36,7 @@ COPY connector/app/budget.py ./app/budget.py
 COPY connector/app/caps.py ./app/caps.py
 COPY connector/app/causal.py ./app/causal.py
 COPY connector/app/metering.py ./app/metering.py
+COPY connector/app/skills.py ./app/skills.py
 COPY connector/app/store ./app/store
 COPY connector/app/policy.py ./app/policy.py
 COPY connector/app/actor.py ./app/actor.py

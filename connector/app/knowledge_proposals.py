@@ -16,6 +16,7 @@ from slack_sdk.errors import SlackApiError
 from . import access, kb
 from .actor import org_user_id
 from .messages import MAX_SECTION, redact, status_message
+from .skills import SkillInvalid, SkillTooLarge, authoring_warnings, parse_document, with_description
 from .store import (
     CHAT_PROPOSAL_KINDS,
     InvalidProposalTransitionError,
@@ -28,6 +29,9 @@ from .store import (
 
 MAX_DIFF_SECTION = MAX_SECTION  # 2900 chars; Slack section text limit is 3000 after escaping.
 FULL_TEXT_MODAL_CALLBACK = "knowledge_proposal_full_text_modal"
+GENERALISE_MODAL_CALLBACK = "knowledge_proposal_generalise_modal"
+TRIGGER_INPUT = "broader_trigger"
+CORRECTION_WARNING = "This is one correction. Review before it applies to other alerts."
 STALE_PROPOSAL_TEXT = (
     "This document changed after the proposal was created. Nothing was saved; request a new proposal."
 )
@@ -114,11 +118,15 @@ def proposal_message(proposal: dict, decision: str | None = None) -> tuple[str, 
     label = _KIND_LABELS.get(kind, "Knowledge proposal")
     path = proposal.get("target_path") or ""
     title = redact(str(proposal.get("title") or "")).strip()
+    metadata = proposal.get("metadata") or {}
 
     intro_lines = [f":memo: *{label}*: `{path}`"]
     if title:
         intro_lines.append(escape(title))
-    if decision is None:
+    if metadata.get("correction"):
+        intro_lines.append(CORRECTION_WARNING)
+    intro_lines.extend(escape(warning) for warning in metadata.get("warnings", ()))
+    if decision is None and proposal.get("state", "proposed") == "proposed":
         intro_lines.append(
             "Approve publishes this change to the knowledge base. Reject drops it. "
             "Nothing takes effect without a person's approval."
@@ -152,7 +160,7 @@ def proposal_message(proposal: dict, decision: str | None = None) -> tuple[str, 
             }
         )
 
-    if decision is None:
+    if decision is None and proposal.get("state", "proposed") == "proposed":
         pid = proposal["id"]
         blocks.append(
             {
@@ -182,7 +190,7 @@ def proposal_message(proposal: dict, decision: str | None = None) -> tuple[str, 
                 ],
             }
         )
-    else:
+    if decision:
         blocks.append(
             {
                 "type": "section",
@@ -190,9 +198,42 @@ def proposal_message(proposal: dict, decision: str | None = None) -> tuple[str, 
                 "text": {"type": "mrkdwn", "text": decision[:MAX_DIFF_SECTION]},
             }
         )
+    if _can_generalise(proposal):
+        blocks.append({
+            "type": "actions",
+            "elements": [{
+                "type": "button", "action_id": "knowledge_proposal_generalise",
+                "text": {"type": "plain_text", "text": "Generalise"}, "value": proposal["id"],
+            }],
+        })
 
-    fallback = f"{label} for {path}: {decision or 'Approve or Reject.'}"
+    status = decision or ("Approve or Reject." if proposal.get("state", "proposed") == "proposed"
+                          else f"Proposal is {proposal['state']}.")
+    fallback = f"{label} for {path}: {status}"
+    if metadata.get("correction"):
+        fallback = f"{fallback} {CORRECTION_WARNING}"
     return fallback, blocks
+
+
+def _can_generalise(proposal: dict) -> bool:
+    return (
+        proposal.get("state") == "published" and bool(proposal.get("decided_by"))
+        and bool((proposal.get("metadata") or {}).get("correction"))
+    )
+
+
+def _generalise_view(proposal: dict) -> dict:
+    return {
+        "type": "modal", "callback_id": GENERALISE_MODAL_CALLBACK, "private_metadata": proposal["id"],
+        "title": {"type": "plain_text", "text": "Generalise correction"},
+        "submit": {"type": "plain_text", "text": "Propose"},
+        "blocks": [{
+            "type": "input", "block_id": TRIGGER_INPUT,
+            "label": {"type": "plain_text", "text": "Broader trigger"},
+            "hint": {"type": "plain_text", "text": 'Start with "When ..." and name the alerts this should cover.'},
+            "element": {"type": "plain_text_input", "action_id": TRIGGER_INPUT, "max_length": 1024},
+        }],
+    }
 
 
 def memory_download(proposal: dict) -> tuple[str, str]:
@@ -238,6 +279,8 @@ def full_text_view(proposal: dict) -> dict:
             ],
         }
     ]
+    if (proposal.get("metadata") or {}).get("correction"):
+        blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": CORRECTION_WARNING}})
     for i, chunk in enumerate(chunks[:20]):
         blocks.append(
             {
@@ -273,17 +316,21 @@ class KnowledgeProposals:
         proposal_payload: dict,
         *,
         asked_by: str = "",
+        correction_allowed: bool = False,
+        generalises: str | None = None,
+        expected_sha: str | None = None,
         personal_owner_id: str | None = None,
     ) -> dict | None:
         """Create a `proposed` row from an `ask` turn output without writing any file."""
         if not isinstance(proposal_payload, dict):
             return None
         kind = str(proposal_payload.get("kind") or "").strip()
+        correction = proposal_payload.get("correction") is True
         if personal_owner_id is not None:
             if not org_user_id(personal_owner_id):
                 raise ValueError("Link your Slack account to Cinipal before changing personal instructions.")
             kind = "guidance_edit"
-        if kind not in CHAT_PROPOSAL_KINDS:
+        if kind not in CHAT_PROPOSAL_KINDS or (correction and not correction_allowed):
             return None
         raw_path = str(proposal_payload.get("path") or "").strip()
         body = redact(str(proposal_payload.get("body") or "")).replace("\r\n", "\n")
@@ -299,10 +346,23 @@ class KnowledgeProposals:
             rel_path = knowledge.clean_path(raw_path)
         except ValueError:
             return None
-        if knowledge.infer_kind(rel_path) == "memory":
+        doc_kind = knowledge.infer_kind(rel_path)
+        if doc_kind == "memory" or (correction and (kind != "doc_edit" or doc_kind != "skill")):
             return None
-
         metadata = {"asked_by": asked_by, "thread_ts": thread_ts}
+        if correction:
+            metadata.update(correction=True, warning=CORRECTION_WARNING)
+        if generalises:
+            metadata["generalises"] = generalises
+        if doc_kind == "skill":
+            if kind != "doc_edit":
+                return None
+            try:
+                skill = parse_document(rel_path, body)
+            except (SkillInvalid, SkillTooLarge):
+                return None
+            metadata["warnings"] = authoring_warnings(skill.body)
+
         layer = "personal" if personal_owner_id else "org_guidance" if rel_path == "CINIPAL.md" else None
         if layer:
             if kind != "guidance_edit":
@@ -314,6 +374,8 @@ class KnowledgeProposals:
         else:
             existing = knowledge.get_published_document(self.store, self.org_id, rel_path)
             base_sha = existing["sha256"] if existing else None
+            if generalises and (base_sha is None or base_sha != expected_sha):
+                return None
             old_body = knowledge.get_published_document_body(self.store, self.org_id, rel_path) if existing else None
             metadata["expect_new"] = existing is None
         diff = knowledge_proposals.compute_unified_diff(None if personal_owner_id else old_body, body, path=rel_path)
@@ -491,6 +553,15 @@ class KnowledgeProposals:
             self.flow.ephemeral(cid, user_id, "Only the requester can decide this personal instruction change.")
             return
 
+        if what == "generalise":
+            allowed, _, _ = self._may_decide(body, user_id)
+            if channel == prop["slack_channel_id"] and _can_generalise(prop) and allowed:
+                try:
+                    self.flow.client.views_open(trigger_id=body.get("trigger_id") or "", view=_generalise_view(prop))
+                except SlackApiError:
+                    self.flow.ephemeral(cid, user_id, "I could not open the generalisation form. Please try again.")
+            return
+
         if what == "download":
             if prop["kind"] != "memory":
                 return
@@ -633,6 +704,40 @@ class KnowledgeProposals:
                     self.flow.reply(cid, prop["metadata"]["thread_ts"], status_message(line))
                 except Exception as e:
                     print(f"instruction confirmation post failed: {redact(e)}", flush=True)
+
+    def on_generalise(self, ack, body: dict, view: dict) -> None:
+        ack()
+        user = (body.get("user") or {}).get("id", "")
+        inputs = (view.get("state") or {}).get("values") or {}
+        description = redact(((inputs.get(TRIGGER_INPUT) or {}).get(TRIGGER_INPUT) or {}).get("value") or "").strip()
+        self.flow.start(self._generalise, body, view.get("private_metadata") or "", user, description)
+
+    def _generalise(self, body: dict, proposal_id: str, user: str, description: str) -> None:
+        prop = knowledge_proposals.get_proposal(self.store, self.org_id, proposal_id)
+        if not prop or not _can_generalise(prop):
+            return
+        cid = prop["slack_channel_id"]
+        allowed, why, send_ephemeral = self._may_decide(body, user)
+        if not allowed:
+            if send_ephemeral:
+                self.flow.ephemeral(cid, user, why)
+            return
+        path = prop["target_path"]
+        try:
+            skill = parse_document(path, prop["body"])
+            if not description.startswith("When ") or description == skill.description:
+                raise SkillInvalid('Enter a different trigger description starting with "When ...".')
+            new_body = with_description(skill, description)
+        except (SkillInvalid, SkillTooLarge) as exc:
+            self.flow.ephemeral(cid, user, str(exc))
+            return
+        created = self.propose_from_chat(
+            cid, prop["metadata"]["thread_ts"], prop["investigation_id"],
+            {"kind": "doc_edit", "path": path, "title": "Broaden the correction's trigger", "body": new_body},
+            asked_by=user, generalises=prop["id"], expected_sha=knowledge.sha256_text(prop["body"]),
+        )
+        if created is None:
+            self.flow.ephemeral(cid, user, STALE_PROPOSAL_TEXT)
 
     def _decide_memory(self, prop, what, who, source, *, ts=None, on_publishing=None) -> dict:
         if what == "approve":

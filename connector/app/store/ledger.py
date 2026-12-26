@@ -1,12 +1,14 @@
 """Repository functions for the durable step ledger and shared evidence table."""
 
 import copy
+import hashlib
 import uuid
 
 from psycopg.types.json import Jsonb
 
 from common.crypto import CryptoConfigError
 
+from ..audit_redact import AuditRedactionError, redact_secrets, redact_tool_args
 from .db import now_utc, str_uuid
 from .workflows import current_step_run_id
 
@@ -15,6 +17,112 @@ PURPOSE_LEDGER_PAYLOAD = "ledger_entries.payload"
 PURPOSE_EVIDENCE_QUERY_TEXT = "evidence.query_text"
 PURPOSE_EVIDENCE_RESULT = "evidence.result"
 PURPOSE_EVIDENCE_RESULT_REDACTED = "evidence.result_redacted"
+CITATION_KINDS = ("log", "metric", "deploy", "diff", "pull_request", "topology")
+EMPTY_RESULT_HASH = hashlib.sha256(b"").hexdigest()
+
+
+def record_tool_call(
+    store, org_id: str, investigation_id: str, *, call_id: str, turn: str, tool: str,
+    args: dict, started_at, ended_at, result_hash: str = EMPTY_RESULT_HASH,
+    row_count: int = 0, fallback: bool = False,
+) -> None:
+    try:
+        args = redact_tool_args(args) if args else {}
+    except AuditRedactionError:
+        args = {}
+    tool = redact_secrets(tool)
+    if store.is_memory:
+        with store.db.lock:
+            key = (org_id, investigation_id, call_id)
+            prior = store.db.tool_calls.get(key)
+            if prior:
+                if fallback or prior["tool"] != tool or prior["turn"] != turn:
+                    return
+                prior["ended_at"] = max(prior["ended_at"], ended_at)
+                if result_hash != EMPTY_RESULT_HASH or prior["result_hash"] == EMPTY_RESULT_HASH:
+                    prior.update(result_hash=result_hash, row_count=row_count, args=args)
+                return
+            store.db.tool_calls[key] = {
+                "id": len(store.db.tool_calls) + 1, "call_id": call_id, "org_id": org_id,
+                "investigation_id": investigation_id, "turn": turn, "tool": tool, "args": args,
+                "started_at": started_at, "ended_at": ended_at, "result_hash": result_hash,
+                "row_count": row_count,
+            }
+        return
+    conflict = "DO NOTHING" if fallback else """
+        DO UPDATE SET ended_at = greatest(tool_calls.ended_at, EXCLUDED.ended_at),
+            result_hash = CASE WHEN %s AND tool_calls.result_hash <> EXCLUDED.result_hash
+                               THEN tool_calls.result_hash ELSE EXCLUDED.result_hash END,
+            row_count = CASE WHEN %s AND tool_calls.result_hash <> EXCLUDED.result_hash
+                             THEN tool_calls.row_count ELSE EXCLUDED.row_count END,
+            args = CASE WHEN %s AND tool_calls.result_hash <> EXCLUDED.result_hash
+                        THEN tool_calls.args ELSE EXCLUDED.args END
+        WHERE tool_calls.tool = EXCLUDED.tool AND tool_calls.turn = EXCLUDED.turn
+    """
+    params = (call_id, investigation_id, turn, tool, Jsonb(args), started_at, ended_at, result_hash, row_count, org_id)
+    if not fallback:
+        params += (result_hash == EMPTY_RESULT_HASH,) * 3
+    with store.connection() as conn:
+        conn.execute(
+            f"""
+            INSERT INTO tool_calls (
+                call_id, investigation_id, turn, tool, args, started_at, ended_at, result_hash, row_count, org_id
+            )
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            ON CONFLICT (org_id, investigation_id, call_id) {conflict}
+            """,
+            params,
+        )
+
+
+def list_tool_calls(
+    store, org_id: str, investigation_id: str, *, turn=None, tool=None, after=0, limit=50,
+) -> list[dict]:
+    if store.is_memory:
+        with store.db.lock:
+            return [
+                copy.deepcopy(row) for row in store.db.tool_calls.values()
+                if row["org_id"] == org_id and row["investigation_id"] == investigation_id
+                and row["id"] > after and (turn is None or row["turn"] == turn)
+                and (tool is None or row["tool"] == tool)
+            ][:limit]
+    clauses = ["org_id = %s", "investigation_id = %s", "id > %s"]
+    params = [org_id, investigation_id, after]
+    for name, value in (("turn", turn), ("tool", tool)):
+        if value is not None:
+            clauses.append(f"{name} = %s")
+            params.append(value)
+    with store.connection() as conn:
+        rows = conn.execute(
+            f"SELECT * FROM tool_calls WHERE {' AND '.join(clauses)} ORDER BY id LIMIT %s",
+            [*params, limit],
+        ).fetchall()
+    return [
+        {**row, **{key: str(row[key]) for key in ("call_id", "org_id", "investigation_id")}} for row in rows
+    ]
+
+
+def read_citation(store, org_id: str, investigation_id: str, citation_id: str) -> dict | None:
+    if store.is_memory:
+        with store.db.lock:
+            row = store.db.evidence.get(citation_id)
+    else:
+        with store.connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM evidence WHERE org_id = %s AND investigation_id = %s AND id = %s",
+                (org_id, investigation_id, citation_id),
+            ).fetchone()
+    if not row or str(row["org_id"]) != org_id or str(row["investigation_id"]) != investigation_id:
+        return None
+    result = row["result"] or {}
+    if result.get("kind") not in CITATION_KINDS:
+        return None
+    return {
+        **copy.deepcopy(result), "citation_id": str(row["id"]), "source": row["source"],
+        "query": row["query_text"], "result_hash": row["result_hash"],
+        "source_url": result.get("source_url"),
+        "range": {"start": row["range_start"], "end": row["range_end"]},
+    }
 
 
 def _resolve_crypto(store, crypto):
