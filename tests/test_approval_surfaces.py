@@ -41,7 +41,7 @@ def slack_click(flow: Flow, approve: bool, user_id: str = "U_APPROVER") -> None:
 
 def web_actor(*, bot: bool = False) -> approvals.Actor:
     return approvals.Actor(WEB_USER, ActorResult(
-        mapped=True, is_bot=bot, user_id=WEB_USER, org_id=ORG, role="member", can_approve=True,
+        mapped=True, is_bot=bot, user_id=WEB_USER, org_id=ORG, role="admin", can_approve=True,
     ))
 
 

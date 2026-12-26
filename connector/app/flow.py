@@ -654,7 +654,7 @@ class Flow:
         return self._not_linked_message(actor.reason, action=action)
 
     def resolve_slack_actor(
-        self, user_id: str, *, team_id: str = ""
+        self, user_id: str, *, team_id: str = "", approval_proposal: dict | None = None
     ) -> tuple[dict | None, ActorResult | None, str]:
         """Verify the Slack user is human and (when configured) resolve them via the control API."""
         if not user_id:
@@ -670,9 +670,15 @@ class Flow:
         resolved_team = team_id or str(user.get("team_id") or "")
         profile = user.get("profile") or {}
         email = profile.get("email") or None
-        actor = self.actor_client.resolve(
-            user_id, slack_team_id=resolved_team, is_bot=False, email=email
-        )
+        authorize_type = getattr(type(self.actor_client), "authorize_approval", None)
+        if approval_proposal is not None and callable(authorize_type):
+            actor = self.actor_client.authorize_approval(
+                user_id, slack_team_id=resolved_team, is_bot=False, email=email, proposal=approval_proposal,
+            )
+        else:
+            actor = self.actor_client.resolve(
+                user_id, slack_team_id=resolved_team, is_bot=False, email=email
+            )
         return user, actor, ""
 
     def on_slash_command(self, command: dict, respond) -> None:
@@ -2915,9 +2921,21 @@ class Flow:
         team_id = (body.get("team") or {}).get("id") or user.get("team_id") or ""
         user_id = user.get("id", "")
         source = body.get("_cinipal_click_source", "slack")
+        approval_row = (
+            store_proposals.get_proposal(self.store, self.org_id, proposal_id)
+            if approve and not dismiss and proposal_id else None
+        )
+        approval_proposal = None if approval_row is None else {
+            "action": approval_row.get("action"),
+            "tool_id": approval_row.get("tool_id"),
+            "org_id": approval_row.get("org_id"),
+            "connection_id": approval_row.get("connection_id"),
+        }
 
         def resolve_actor():
-            profile, actor, why = self.resolve_slack_actor(user_id, team_id=team_id)
+            profile, actor, why = self.resolve_slack_actor(
+                user_id, team_id=team_id, approval_proposal=approval_proposal,
+            )
             if profile is None:
                 print(f"click ignored: {why}", flush=True)
                 return approvals.Actor(user_id, actor) if actor is not None else None
@@ -3075,8 +3093,10 @@ class Flow:
             log_event=False,
             connection=connection,
         )
+        canonical_approver = actor.user_id or user_id
         exec_ctx.update(identity=run_check.identity, permission=run_check.permission.value,
-                        approver=actor.user_id or user_id)
+                        approver_id=canonical_approver, approver=canonical_approver,
+                        approved_by_user_id=canonical_approver)
         reason = run_check.reason if run_check.denied else None
         if reason is None and (not plan["runnable"] or stored_row["state"] != ActionState.RUNNING):
             reason = "invalid_approval_request"

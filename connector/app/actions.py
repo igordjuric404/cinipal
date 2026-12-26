@@ -47,7 +47,8 @@ def deadline(requested_at):
 
 def transition(store, request: dict, to: ActionState, actor: str | None, reason: str, *,
                clock=None, data: dict | None = None, result: dict | None = None,
-               execution_outcome: str | None = None, step_run_id: str | None = None) -> dict | None:
+               execution_outcome: str | None = None, step_run_id: str | None = None,
+               approved_by_user_id: str | None = None) -> dict | None:
     from . import audit
     from .store import action_history, events, investigations, proposals, retention, workflows
     from .store.db import now_utc
@@ -111,8 +112,12 @@ def transition(store, request: dict, to: ActionState, actor: str | None, reason:
                          "action_failed" if type_ == "fix_executed" and audit.failed_action_call(payload.get("http_status"))
                          else None),
         )
+        approver_user_id = approved_by_user_id
+        if approver_user_id is None and to == ActionState.RUNNING:
+            approver_user_id = (data or {}).get("approver") or actor
         updated = proposals.save_transition(
             row, conn, to, actor, now if current == ActionState.NEEDS_APPROVAL else None, outcome=execution_outcome,
+            approved_by_user_id=approver_user_id,
         )
     retention.add_investigation_events(store, org_id, inv_id, type_, payload)
     return updated

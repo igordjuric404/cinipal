@@ -159,7 +159,8 @@ def test_bot_click_is_refused_and_does_not_log_plain_slack_user_id(tmp_path, cap
     assert "U_BOT_99" not in out
     assert "USLACKBOT" not in out
     assert proposals.get_proposal(store, DEFAULT_ORG_ID, "prop-1")["state"] == "needs_approval"
-    assert client.ephemerals == []
+    assert len(client.ephemerals) == 2
+    assert all("reason: bot" in item["text"] for item in client.ephemerals)
 
 
 def test_mapped_user_can_deny_proposal(tmp_path):

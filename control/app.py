@@ -19,7 +19,7 @@ from tools.mcp_oauth import PendingFlows
 from tools.overrides import overrides_for_store
 from tools.registry import registry_for_store
 
-from .api import actions, alert_connections, alert_filters, analytics, approvals, auth, connections, keys, mcp, slack_actor, users
+from .api import actions, alert_connections, alert_filters, analytics, approval_authz, approvals, auth, connections, keys, mcp, slack_actor, users
 from .api import events as events_api
 from .api import evidence as evidence_api
 from .api import instructions as instructions_api
@@ -130,6 +130,7 @@ def create_app(settings: Settings, store: AuthStore, org_id: str, *, oidc: OidcC
     async def protect(request: Request, call_next):
         if (
             request.url.path.startswith(slack_actor.INTERNAL_SLACK_PREFIX)
+            or request.url.path.startswith(approval_authz.INTERNAL_APPROVALS_PREFIX)
             or request.url.path == connections.INTERNAL_HEALTH_PATH
             or request.url.path.startswith(alerts_ingest.HOOKS_ALERTS_PREFIX)
             or request.url.path.startswith(channels_ingest.HOOKS_CHANNELS_PREFIX)
@@ -190,6 +191,7 @@ def create_app(settings: Settings, store: AuthStore, org_id: str, *, oidc: OidcC
     app.include_router(instructions_api.router)
     app.include_router(limits_api.router)
     app.include_router(slack_actor.router)
+    app.include_router(approval_authz.router)
     app.include_router(sessions_api.router)
     app.include_router(analytics.router)
     app.include_router(actions.router)

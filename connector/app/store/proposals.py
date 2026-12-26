@@ -99,7 +99,8 @@ def create_proposal(
         with store.db.lock:
             if proposal_id in store.db.proposals:
                 raise ValueError("duplicate approval request id")
-            row.update(decided_by=None, decided_at=None, card_state=None)
+            row.update(decided_by=None, decided_at=None, card_state=None,
+                       approval_denied_reason=None, approved_by_user_id=None)
             store.db.proposals[proposal_id] = row
             return _norm_proposal(row)
 
@@ -256,24 +257,55 @@ def locked_request(store, org_id: str, proposal_id: str):
 
 
 def save_transition(row: dict, conn, state: ActionState, decided_by: str | None, decided_at, *,
-                    outcome: str | None = None) -> dict:
+                    outcome: str | None = None, approved_by_user_id: str | None = None) -> dict:
     if conn is None:
         row["state"] = state
         if outcome is not None:
             row["outcome"] = outcome
         if decided_at is not None:
             row.update(decided_by=decided_by, decided_at=decided_at)
+        if approved_by_user_id is not None:
+            row["approved_by_user_id"] = approved_by_user_id
     else:
         row = conn.execute(
             """
             UPDATE approval_requests
             SET state = %s, decided_by = COALESCE(%s, decided_by),
-                decided_at = COALESCE(%s, decided_at), outcome = COALESCE(%s, outcome)
+                decided_at = COALESCE(%s, decided_at), outcome = COALESCE(%s, outcome),
+                approved_by_user_id = COALESCE(%s, approved_by_user_id)
             WHERE org_id = %s AND id = %s RETURNING *
             """,
-            (state, decided_by if decided_at is not None else None, decided_at, outcome, row["org_id"], row["id"]),
+            (
+                state, decided_by if decided_at is not None else None, decided_at, outcome,
+                approved_by_user_id, row["org_id"], row["id"],
+            ),
         ).fetchone()
     return _norm_proposal(row)
+
+
+def record_approval_denial(store, org_id: str, proposal_id: str, reason: str) -> dict | None:
+    """Record the canonical authority denial on a still-pending proposal."""
+    allowed = {"not_linked", "bot", "no_run_right", "missing_action_rights"}
+    if reason not in allowed:
+        raise ValueError(f"unknown approval denial reason: {reason!r}")
+    if store.is_memory:
+        with store.db.lock:
+            row = store.db.proposals.get(proposal_id)
+            if not row or row["org_id"] != org_id or row["state"] != ActionState.NEEDS_APPROVAL:
+                return None
+            row["approval_denied_reason"] = reason
+            return _norm_proposal(row)
+    with store.connection() as conn:
+        row = conn.execute(
+            """
+            UPDATE approval_requests
+            SET approval_denied_reason = %s
+            WHERE org_id = %s AND id = %s AND state = %s
+            RETURNING *
+            """,
+            (reason, org_id, proposal_id, ActionState.NEEDS_APPROVAL),
+        ).fetchone()
+    return _norm_proposal(row) if row else None
 
 
 def mark_card_synced(store, org_id: str, proposal_id: str, state: ActionState) -> None:

@@ -3,7 +3,7 @@ id: M04-07
 title: Approval authority (who may approve, and with which rights)
 epic: M04
 priority: P1
-status: todo
+status: done
 size: S
 depends_on: [M03-03, M04-02, M04-06]
 reqs: [REQ-GOV-052, REQ-GOV-054]

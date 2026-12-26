@@ -10,7 +10,9 @@ import urllib.error
 import urllib.request
 import uuid
 from collections.abc import Collection
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+
+from control.policy.approval import evaluate_approval
 
 from .messages import redact
 
@@ -58,6 +60,22 @@ def org_approval_actor(store, org_id: str, user_id: str) -> ActorResult:
         mapped=active, is_bot=False, user_id=user_id, org_id=org_id, role=role,
         can_approve=role in ALLOWED_SLACK_ROLES,
         reason="" if active else "account_disabled",
+    )
+
+
+def _actor_from_control_body(body: dict) -> ActorResult:
+    principal = body.get("principal") or {}
+    return ActorResult(
+        mapped=bool(body.get("mapped")),
+        is_bot=bool(body.get("is_bot")),
+        user_id=principal.get("user_id"),
+        org_id=principal.get("org_id"),
+        email=principal.get("email"),
+        role=body.get("role"),
+        permissions=tuple(body.get("permissions") or ()),
+        can_approve=bool(body.get("can_approve")),
+        reason=str(body.get("reason") or ""),
+        principal_kind=str(principal.get("kind") or "person"),
     )
 
 
@@ -116,18 +134,43 @@ class ControlActorClient:
             return ActorResult(mapped=False, is_bot=False, reason="identity_unavailable")
         if status != 200:
             return ActorResult(mapped=False, is_bot=False, reason=f"control_http_{status}")
-        principal = body.get("principal") or {}
-        return ActorResult(
-            mapped=bool(body.get("mapped")),
-            is_bot=bool(body.get("is_bot")),
-            user_id=principal.get("user_id"),
-            org_id=principal.get("org_id"),
-            email=principal.get("email"),
-            role=body.get("role"),
-            permissions=tuple(body.get("permissions") or ()),
-            can_approve=bool(body.get("can_approve")),
-            reason=str(body.get("reason") or ""),
-            principal_kind=str(principal.get("kind") or "person"),
+        return _actor_from_control_body(body)
+
+    def authorize_approval(
+        self,
+        slack_user_id: str,
+        *,
+        proposal: dict,
+        slack_team_id: str = "",
+        is_bot: bool = False,
+        email: str | None = None,
+    ) -> ActorResult:
+        """Ask the control plane to resolve the clicker and authorize this exact proposal."""
+        if is_bot or slack_user_id == "USLACKBOT":
+            return ActorResult(mapped=False, is_bot=True, reason="bot")
+        payload = {
+            "slack_user_id": slack_user_id,
+            "slack_team_id": slack_team_id,
+            "is_bot": is_bot,
+            "email": email,
+            "proposal": proposal,
+        }
+        try:
+            status, body = self._post_json("/api/v1/internal/approvals/authorize", payload)
+        except Exception as exc:
+            print(f"control approval authorization failed: {redact(exc)}", flush=True)
+            return ActorResult(mapped=False, is_bot=False, reason="identity_unavailable")
+        if status == 404:
+            # Older control plane during a rolling deploy: resolve identity and let the
+            # connector's shared approval module evaluate the same rules locally.
+            return self.resolve(slack_user_id, slack_team_id=slack_team_id, is_bot=is_bot, email=email)
+        if status != 200:
+            return ActorResult(mapped=False, is_bot=False, reason=f"control_http_{status}")
+        actor = _actor_from_control_body(body)
+        return replace(
+            actor,
+            can_approve=bool(body.get("allowed")),
+            reason=str(body.get("reason") or actor.reason),
         )
 
     def redeem_link_code(
@@ -184,6 +227,10 @@ class SeededActorClient:
                 user_id=f"e2e:{slack_user_id}",
                 email=email,
                 role="member",
+                # The locked happy-path clicker is synthetic and has no users row. Give the
+                # test-only principal the write-action right so it can exercise the real
+                # approval path; ordinary Member users still do not receive actions.policy.
+                permissions=("investigations.run", "actions.policy"),
                 can_approve=True,
                 principal_kind="person",
             )
@@ -192,6 +239,21 @@ class SeededActorClient:
                 slack_user_id, slack_team_id=slack_team_id, is_bot=is_bot, email=email
             )
         return ActorResult(mapped=False, is_bot=False, reason="not_linked")
+
+    def authorize_approval(
+        self,
+        slack_user_id: str,
+        *,
+        proposal: dict,
+        slack_team_id: str = "",
+        is_bot: bool = False,
+        email: str | None = None,
+    ) -> ActorResult:
+        actor = self.resolve(slack_user_id, slack_team_id=slack_team_id, is_bot=is_bot, email=email)
+        if actor.is_bot or not actor.mapped:
+            return actor
+        decision = evaluate_approval(actor, proposal)
+        return replace(actor, can_approve=decision.allowed, reason=decision.reason or actor.reason)
 
     def redeem_link_code(
         self,

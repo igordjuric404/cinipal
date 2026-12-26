@@ -90,6 +90,7 @@ def tool_view(tool: ToolRecord, policies, overrides, *, role: str | None) -> dic
         "kind": tool.kind.value,
         "permission": org_permission(tool, policies).value,
         "default_permission": tool.default_permission.value,
+        "required_permissions": list(tool.required_permissions),
         "task_overrides": [{"task_id": k, "permission": v} for k, v in sorted(task_overrides.items())],
         "set_by": row.set_by if row else None,
         "set_at": _iso(row.set_at) if row else None,

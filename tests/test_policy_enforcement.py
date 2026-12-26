@@ -140,6 +140,19 @@ def _member_actor(org_id: str = ORG_A) -> ActorResult:
     )
 
 
+def _admin_actor(org_id: str = ORG_A) -> ActorResult:
+    return ActorResult(
+        mapped=True,
+        is_bot=False,
+        user_id="user-admin-1",
+        org_id=org_id,
+        email="admin@example.test",
+        role="admin",
+        can_approve=True,
+        principal_kind="person",
+    )
+
+
 # ---------- policy.check unit matrix ----------
 
 
@@ -166,7 +179,7 @@ def test_check_matrix_all_stages_and_permissions(perm, stage, approved, expected
     pol_store.set_policy(ORG_A, "rebuild_price_cache", perm, set_by="admin-1")
 
     logged: list[dict] = []
-    actor = _member_actor() if stage in ("approve", "run") else None
+    actor = _admin_actor() if stage in ("approve", "run") else None
     res = check(
         stage,
         "rebuild_price_cache",
@@ -230,7 +243,11 @@ def test_check_enforces_actor_identity_roles_and_connection_state():
     assert check("approve", "rebuild_price_cache", ORG_A, None, unlinked, policies=pol_store, registry=registry).denied
     no_approve = ActorResult(mapped=True, is_bot=False, user_id="u1", org_id=ORG_A, role="member", can_approve=False)
     assert check("approve", "rebuild_price_cache", ORG_A, None, no_approve, policies=pol_store, registry=registry).denied
-    wrong_org = _member_actor(org_id=ORG_B)
+    missing_rights = check(
+        "approve", "rebuild_price_cache", ORG_A, None, _member_actor(), policies=pol_store, registry=registry,
+    )
+    assert missing_rights.denied and missing_rights.reason == "missing_action_rights"
+    wrong_org = _admin_actor(org_id=ORG_B)
     res_org = check("approve", "rebuild_price_cache", ORG_A, None, wrong_org, policies=pol_store, registry=registry)
     assert res_org.denied and res_org.reason == "actor_wrong_org"
     missing_actor = check("approve", "rebuild_price_cache", ORG_A, None, None, policies=pol_store, registry=registry)
@@ -265,7 +282,7 @@ def test_check_enforces_actor_identity_roles_and_connection_state():
 
     healthy_write_conn = {"org_id": ORG_A, "status": "healthy", "write_enabled": True}
     res_ok = check(
-        "run", "rebuild_price_cache", ORG_A, None, _member_actor(),
+        "run", "rebuild_price_cache", ORG_A, None, _admin_actor(),
         policies=pol_store, registry=registry, connection=healthy_write_conn, approved=True,
     )
     assert res_ok.allowed

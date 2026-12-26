@@ -13,6 +13,8 @@ from app.actions import ActionState
 from app.messages import redact_all
 from app.store import proposals
 
+from control.policy.approval import evaluate_approval
+
 from ..authz import require
 from ..store import User
 
@@ -50,6 +52,21 @@ def _decide(request_id: str, request: Request, user: User, action: str) -> dict:
     app = request.app.state
     if user.org_id != app.org_id:
         raise ApiError(ErrorCode.not_found, "Approval request not found.")
+    if action == "approve" and app.audit_store is not None:
+        proposal = proposals.get_proposal(app.audit_store, app.org_id, request_id)
+        if proposal is not None:
+            authority = evaluate_approval(user, proposal, app.tool_registry)
+            if not authority.allowed:
+                proposals.record_approval_denial(app.audit_store, app.org_id, request_id, authority.reason)
+                messages = {
+                    "bot": "Only a person can approve an action.",
+                    "not_linked": "Your account is not linked to this organization.",
+                    "no_run_right": "You need permission to run investigations before you can approve actions.",
+                    "missing_action_rights": "You do not hold the permissions this action requires.",
+                }
+                base = messages.get(authority.reason or "", "You cannot approve this action.")
+                detail = f"{base} (reason: {authority.reason})" if authority.reason else base
+                raise ApiError(ErrorCode.permission_denied, detail)
     key = app.settings.connector_service_key.strip()
     if not key:
         raise ApiError(ErrorCode.unavailable, "Web approvals require a configured connector service key.")

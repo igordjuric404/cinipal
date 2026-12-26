@@ -19,7 +19,7 @@ from tools.registry import DEMO_CONNECTION_IDS, InMemoryToolRegistry, ToolPermis
 from tools.server import ConnectorReadOutput, ToolServer, register_builtin_read_tools
 from tools.tokens import mint_turn_token
 
-from test_policy_enforcement import _make_world, _member_actor
+from test_policy_enforcement import _admin_actor, _make_world
 
 pytestmark = pytest.mark.usefixtures("approvers")
 
@@ -237,7 +237,7 @@ def test_check_refuses_a_mismatched_approval_record():
     seed_builtin_tools(registry, ORG)
     args = {"action": "restart_worker_pool", "target": "orders-sync", "params": {"pool": "a"}}
     record = {"args_hash": proposals.args_hash("restart_worker_pool", "orders-sync", {"pool": "a"})}
-    common = dict(actor=_member_actor(), registry=registry, approved=True, approval_record=record)
+    common = dict(actor=_admin_actor(), registry=registry, approved=True, approval_record=record)
 
     assert check("run", "restart_worker_pool", ORG, action_args=args, **common).decision is PolicyDecision.ALLOW
     for changed in ({**args, "params": {"pool": "b"}}, {**args, "target": "payment-webhook"}, None):
@@ -247,11 +247,11 @@ def test_check_refuses_a_mismatched_approval_record():
 
 class _RoleClient:
     def __init__(self):
-        self.role = "member"
+        self.role = "admin"
 
     def resolve(self, user_id, **_kwargs):
         return ActorResult(mapped=True, is_bot=False, user_id=user_id, org_id=ORG, role=self.role,
-                           can_approve=self.role == "member", principal_kind="person")
+                           can_approve=self.role in ("admin", "member"), principal_kind="person")
 
 
 def test_approver_role_is_read_again_before_the_run():

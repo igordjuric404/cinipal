@@ -26,6 +26,7 @@ import threading
 from typing import Any
 import uuid
 
+from control.policy.approval import missing_required_permissions
 from tools.policy_resolve import TaskOverride, can_set_override, effective_permission as resolve_tool_permission
 from connectors.store import connection_exposes_write_capability, resolve_access_level
 from secrets_store import SecretStore
@@ -720,6 +721,17 @@ def check(
     perm, source = _gate_permission(record, tool_default, selected, override_task_id, override_lookup)
     explicit_allow = source != "org_default"
     actor_id, actor_deny = _check_actor_state(actor, parsed_stage, cleaned_org)
+    if (actor_deny is None and actor is not None
+            and parsed_stage in (PolicyStage.APPROVE, PolicyStage.RUN) and not isinstance(actor, str)):
+        approval_subject = {
+            "action": display_tool,
+            "tool_id": record.id if record is not None else display_tool,
+            "org_id": cleaned_org,
+            "connection_id": record.connection_id if record is not None else None,
+            "kind": tool_kind,
+        }
+        if missing_required_permissions(actor, approval_subject, registry):
+            actor_deny = "missing_action_rights"
 
     if write_settings_store is not None and tool_kind is ToolKind.WRITE:
         refusal = write_refusal(

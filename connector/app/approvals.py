@@ -4,6 +4,14 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol
 
+from control.policy.approval import (
+    DENIAL_BOT,
+    DENIAL_MISSING_ACTION_RIGHTS,
+    DENIAL_NO_RUN_RIGHT,
+    DENIAL_NOT_LINKED,
+    evaluate_approval,
+)
+
 from . import audit
 from . import messages as M
 from .actions import ActionState
@@ -55,6 +63,19 @@ def dismiss(request_id: str, actor: ActorInput, source: str, *, flow: "Flow", re
     return _decide(request_id, actor, source, ActionState.DISMISSED, flow, reply, on_ended, False)
 
 
+def _authority_message(flow: "Flow", identity: ActorResult, reason: str, missing: tuple[str, ...] = ()) -> str:
+    if reason == DENIAL_BOT:
+        text = "Bots cannot approve actions. Use a linked person account."
+    elif reason == DENIAL_NO_RUN_RIGHT:
+        text = "You need permission to run investigations before you can approve actions."
+    elif reason == DENIAL_MISSING_ACTION_RIGHTS:
+        needed = f" ({', '.join(missing)})" if missing else ""
+        text = f"You do not hold the permissions this action requires{needed}. Contact an admin."
+    else:
+        text = flow._refusal_message(identity, action="approve actions")
+    return f"{text} (reason: {reason})"
+
+
 def _decide(request_id, actor, source, state, flow, reply, on_ended, background) -> Decision:
     row = proposals.get_proposal(flow.store, flow.org_id, request_id) if request_id else None
     if row is None:
@@ -90,14 +111,33 @@ def _decide(request_id, actor, source, state, flow, reply, on_ended, background)
         return closed_decision(row)
 
     actor = actor() if callable(actor) else actor
-    if actor is None or actor.identity.is_bot:
-        return Decision("refused", "Only a verified person can decide an approval request.")
-    identity, user_id = actor.identity, actor.id
+    if actor is None:
+        identity = ActorResult(mapped=False, is_bot=False, reason=DENIAL_NOT_LINKED)
+        user_id = ""
+    else:
+        identity, user_id = actor.identity, actor.id
     allowed = identity.has_role() and identity.can_approve and identity.org_id in (None, flow.org_id)
     refusal = "You do not have permission to decide approval requests."
     if not allowed and reply:
         refusal = flow._refusal_message(identity, action="approve actions")
     if approve:
+        authority = evaluate_approval(identity, row, flow.tool_registry)
+        authority_reason = authority.reason
+        if identity.org_id not in (None, flow.org_id):
+            authority_reason = DENIAL_NOT_LINKED
+        elif authority.allowed and not identity.can_approve:
+            authority_reason = DENIAL_NO_RUN_RIGHT
+        if not authority.allowed or not allowed or authority_reason is not None:
+            reason = authority_reason or DENIAL_NOT_LINKED
+            proposals.record_approval_denial(flow.store, flow.org_id, request_id, reason)
+            refusal = _authority_message(flow, identity, reason, authority.missing_permissions)
+            decision = respond("refused", refusal)
+            flow.events.add(cid, "approval_refused", {
+                "proposal_id": request_id, "approve": True, "source": source, "actor_surface": origin,
+                "user_id": user_id, "approval_denied_reason": reason,
+                "required_permissions": list(authority.required_permissions),
+            }, investigation_id=inv_id)
+            return decision
         check = flow._check_policy(
             "approve", p["plan"], cid=cid, inv_id=inv_id, task_id=inv_id, actor=identity,
             stored_permission=p.get("frozen_permission"), approval_record=row, log_event=False,
@@ -130,17 +170,24 @@ def _decide(request_id, actor, source, state, flow, reply, on_ended, background)
         return decision
 
     event_data = {
-        **flow._action_audit_context(cid, inv_id, approver_id=None if state == ActionState.DISMISSED else user_id,
-                                     origin=origin),
+        **flow._action_audit_context(
+            cid, inv_id,
+            approver_id=None if state == ActionState.DISMISSED else (identity.user_id or user_id),
+            origin=origin,
+        ),
         "user_name": actor.name, "click_source": source, "actor_surface": origin,
     }
     if state != ActionState.DISMISSED:
         event_data["approver"] = identity.user_id or user_id
+        event_data["approved_by_user_id"] = identity.user_id or user_id
     if approve:
         event_data.update(permission=check.permission.value, identity=check.identity)
     with flow.lock:
         ended = flow._ended_text(p)
-        claimed = None if ended else flow._action_transition(row, state, user_id, state, data=event_data)
+        claimed = None if ended else flow._action_transition(
+            row, state, user_id, state, data=event_data,
+            approved_by_user_id=(identity.user_id or user_id) if approve else None,
+        )
     if ended:
         return ended_decision(ended)
     if claimed is None:

@@ -164,7 +164,8 @@ PAYLOAD_KEYS = frozenset({
     "allowed", "approve", "click_source", "ok", "turn", "retry", "runbook_id", "draft_id",
     "trigger_class", "trigger_source", "origin", "reset", "pending_proposals",
     "proactive_posting", "pin_summary", "setting", "proactive", "feedback_id", "direction",
-    "stage", "decision", "permission", "tool",
+    "stage", "decision", "permission", "tool", "approval_denied_reason", "required_permissions",
+    "approved_by_user_id",
 })
 
 _NO_CHANGE_TYPES = frozenset({
@@ -329,12 +330,13 @@ def from_legacy(
     if requester_id is None and action_id is not None:
         requester_id = identity_from_requester(requester_for_investigation(investigation)) or "agent"
 
-    approver_id = _text(data.get("approver_id"))
+    approver_id = _text(data.get("approver_id") or data.get("approved_by_user_id"))
     if approver_id is None and action_id is not None:
+        stored_approver = _text(proposal.get("approved_by_user_id"))
         if type_ in ("fix_approved", "fix_denied", "approval_rejected"):
-            approver_id = user_id or _text(proposal.get("decided_by"))
+            approver_id = stored_approver or user_id or _text(proposal.get("decided_by"))
         elif type_ in ("action_started", "action_failed", "fix_executed", "fix_failed", "fix_unknown"):
-            approver_id = user_id or _text(proposal.get("decided_by"))
+            approver_id = stored_approver or user_id or _text(proposal.get("decided_by"))
 
     policy_applied = _text(data.get("policy_applied"))
     if policy_applied is None and action_id is not None:

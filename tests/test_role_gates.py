@@ -345,8 +345,8 @@ def _seed_proposal(store: MemoryStore, cid: str = "CINC1", pid: str = "prop-1"):
         (
             "U_MEMBER",
             ActorResult(mapped=True, is_bot=False, user_id="u-2", role="member", can_approve=True),
-            True,
             False,
+            True,
         ),
         (
             "U_UNMAPPED",
@@ -495,6 +495,7 @@ def test_e2e_seeded_slack_users_only_active_under_test_hooks(monkeypatch):
     seeded = client.resolve("U_E2E_1", slack_team_id="T1")
     assert seeded.mapped is True
     assert seeded.role == "member"
+    assert seeded.permissions == ("investigations.run", "actions.policy")
     assert seeded.can_approve is True
     assert seeded.has_role() is True
 

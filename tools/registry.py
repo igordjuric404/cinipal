@@ -61,11 +61,11 @@ class DestructiveToolError(ValueError):
 class ToolSpec:
     """Input record for registering one tool.
 
-    `metadata` is connector-specific data that is not part of the SQL row (for the
-    demo actions: path, parameter name and service). The registry schema intentionally
-    stores only the security classification and identity of a tool. `input_schema` is the
-    schema of the tool's parameters. There is no permission field: the default follows from
-    the classification, so a registration cannot choose a looser one.
+    `metadata` is connector-specific catalog data (for the demo actions: path,
+    parameter name and service). It is persisted so approval-authority declarations
+    such as `required_permissions` survive the registry lookup. `input_schema` is the
+    schema of the tool's parameters. There is no permission field: the default follows
+    from the classification, so a registration cannot choose a looser one.
     """
 
     org_id: str
@@ -83,6 +83,10 @@ class ToolSpec:
     @property
     def default_permission(self) -> ToolPermission:
         return default_permission(classify_spec(self))
+
+    @property
+    def required_permissions(self) -> tuple[str, ...]:
+        return tool_required_permissions(classify_spec(self), self.metadata)
 
 
 @dataclass(frozen=True)
@@ -106,6 +110,10 @@ class ToolRecord:
     def default_permission(self) -> ToolPermission:
         return default_permission(self.kind)
 
+    @property
+    def required_permissions(self) -> tuple[str, ...]:
+        return tool_required_permissions(self.kind, self.metadata)
+
     def __getitem__(self, key: str):
         try:
             return getattr(self, key)
@@ -124,6 +132,7 @@ class ToolRecord:
             "kind": self.kind,
             "default_permission": self.default_permission,
             "permission": self.permission,
+            "required_permissions": list(self.required_permissions),
             "classified_by": self.classified_by,
             "classified_at": self.classified_at,
             "created_at": self.created_at,
@@ -168,6 +177,20 @@ def coerce_classified_by(value) -> ClassifiedBy:
 
 def default_permission(kind: ToolKind) -> ToolPermission:
     return ToolPermission.ALWAYS_ALLOW if kind is ToolKind.READ else ToolPermission.NEEDS_APPROVAL
+
+
+def tool_required_permissions(kind: ToolKind | str | None, metadata: Mapping[str, Any] | None = None) -> tuple[str, ...]:
+    """Approval rights declared by the action catalog (M04-07).
+
+    Registry metadata may override the default. Without metadata, writes need the
+    Admin-only `actions.policy` right and reads need the Member-level `investigations.run`
+    right. Unknown or unrecognized kinds fail closed as writes.
+    """
+    explicit = (metadata or {}).get("required_permissions")
+    if explicit is not None:
+        values = (explicit,) if isinstance(explicit, str) else tuple(explicit)
+        return tuple(dict.fromkeys(str(value).strip() for value in values if str(value).strip()))
+    return ("investigations.run",) if coerce_kind(kind) is ToolKind.READ else ("actions.policy",)
 
 
 def classify_spec(spec: ToolSpec) -> ToolKind:
@@ -275,6 +298,7 @@ class ToolRegistryBase:
                 "default_permission": row.default_permission.value,
                 "permission": row.permission.value,
                 "approval_required": row.permission is ToolPermission.NEEDS_APPROVAL,
+                "required_permissions": list(row.required_permissions),
             }
             for row in sorted(rows, key=lambda row: (row.connection_id, row.name))
         ]
@@ -431,6 +455,9 @@ class PostgresToolRegistry(ToolRegistryBase):
 
     @staticmethod
     def _record(row) -> ToolRecord:
+        metadata = row.get("metadata") or {}
+        if isinstance(metadata, str):
+            metadata = json.loads(metadata)
         return ToolRecord(
             id=str(row["id"]),
             org_id=str(row["org_id"]),
@@ -441,7 +468,7 @@ class PostgresToolRegistry(ToolRegistryBase):
             classified_by=ClassifiedBy(row["classified_by"]),
             classified_at=row["classified_at"],
             input_schema_sha256=row["input_schema_sha256"],
-            metadata={},
+            metadata=dict(metadata),
             created_at=row["created_at"],
             destructive_hint=bool(row.get("destructive_hint", False)),
         )
@@ -462,9 +489,9 @@ class PostgresToolRegistry(ToolRegistryBase):
                 """
                 INSERT INTO tools (
                     org_id, connection_id, name, kind, permission,
-                    classified_by, input_schema_sha256, destructive_hint
+                    classified_by, input_schema_sha256, destructive_hint, metadata
                 )
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb)
                 ON CONFLICT (org_id, connection_id, name) DO UPDATE SET
                     kind = EXCLUDED.kind,
                     permission = CASE
@@ -485,11 +512,12 @@ class PostgresToolRegistry(ToolRegistryBase):
                     classified_by = EXCLUDED.classified_by,
                     classified_at = now(),
                     input_schema_sha256 = EXCLUDED.input_schema_sha256,
-                    destructive_hint = EXCLUDED.destructive_hint
+                    destructive_hint = EXCLUDED.destructive_hint,
+                    metadata = EXCLUDED.metadata
                 WHERE NOT %s
                 RETURNING id, org_id, connection_id, name, kind, permission,
                           classified_by, classified_at, input_schema_sha256, created_at,
-                          destructive_hint
+                          destructive_hint, metadata
                 """,
                 (
                     spec.org_id,
@@ -500,6 +528,7 @@ class PostgresToolRegistry(ToolRegistryBase):
                     spec.classified_by.value,
                     spec.input_schema_sha256,
                     spec.destructive_hint,
+                    json.dumps(dict(spec.metadata), sort_keys=True),
                     if_absent,
                 ),
             ).fetchone()
@@ -507,7 +536,7 @@ class PostgresToolRegistry(ToolRegistryBase):
                 row = conn.execute(
                     """SELECT id, org_id, connection_id, name, kind, permission,
                               classified_by, classified_at, input_schema_sha256, created_at,
-                              destructive_hint
+                              destructive_hint, metadata
                        FROM tools WHERE org_id = %s AND connection_id = %s AND name = %s""",
                     (spec.org_id, spec.connection_id, spec.name),
                 ).fetchone()
@@ -526,7 +555,7 @@ class PostgresToolRegistry(ToolRegistryBase):
                 """
                 SELECT id, org_id, connection_id, name, kind, permission,
                        classified_by, classified_at, input_schema_sha256, created_at,
-                       destructive_hint
+                       destructive_hint, metadata
                 FROM tools
                 """
                 + " WHERE " + " AND ".join(clauses),
@@ -540,7 +569,7 @@ class PostgresToolRegistry(ToolRegistryBase):
                 """
                 SELECT id, org_id, connection_id, name, kind, permission,
                        classified_by, classified_at, input_schema_sha256, created_at,
-                       destructive_hint
+                       destructive_hint, metadata
                 FROM tools
                 WHERE org_id = %s AND connection_id = %s AND name = %s
                 """,
@@ -568,7 +597,7 @@ class PostgresToolRegistry(ToolRegistryBase):
             params.append(coerce_kind(kind).value)
         sql = (
             "SELECT id, org_id, connection_id, name, kind, permission, "
-            "classified_by, classified_at, input_schema_sha256, created_at, destructive_hint "
+            "classified_by, classified_at, input_schema_sha256, created_at, destructive_hint, metadata "
             "FROM tools WHERE "
             + " AND ".join(clauses)
             + " ORDER BY connection_id, name"
@@ -617,7 +646,7 @@ class PostgresToolRegistry(ToolRegistryBase):
                 WHERE {where_sql}
                 RETURNING id, org_id, connection_id, name, kind, permission,
                           classified_by, classified_at, input_schema_sha256, created_at,
-                          destructive_hint
+                          destructive_hint, metadata
                 """,
                 [new_kind.value, new_kind.value, *where_params],
             ).fetchone()
@@ -640,7 +669,7 @@ class PostgresToolRegistry(ToolRegistryBase):
                 + """
                 RETURNING id, org_id, connection_id, name, kind, permission,
                           classified_by, classified_at, input_schema_sha256, created_at,
-                          destructive_hint
+                          destructive_hint, metadata
                 """,
                 params,
             ).fetchone()

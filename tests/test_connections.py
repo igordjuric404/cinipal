@@ -38,7 +38,7 @@ from secrets_store import MemorySecretRepo, SecretStore
 from tools.registry import DEMO_CONNECTION_IDS, InMemoryToolRegistry, PostgresToolRegistry, seed_builtin_tools
 
 from test_outbound_audit import FakeResponse
-from test_policy_enforcement import RecordingTransport, _make_world, _member_actor
+from test_policy_enforcement import RecordingTransport, _admin_actor, _make_world
 
 ORG = DEFAULT_ORG_ID
 GOOD_SECRET = "good-token-MARKER-7d31"
@@ -186,7 +186,7 @@ def test_run_checks_current_connection_before_decrypting_or_sending(read_only, m
         config={"base_url": "https://new.example.test"},
         access_level="read_only" if read_only else "read_write",
     )
-    monkeypatch.setattr(flow, "_run_actor", lambda _user_id: _member_actor())
+    monkeypatch.setattr(flow, "_run_actor", lambda _user_id: _admin_actor())
     run_checks = []
     def check_run(*args, **kwargs):
         checked = policy.check(*args, **kwargs)

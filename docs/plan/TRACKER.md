@@ -47,14 +47,14 @@ then run `make plan`. Tickets that wait on an open decision are not listed as re
 
 ## Board
 
-**167 live tickets in 18 epics** (10 dropped). Requirements done: 528 of 632. todo: 24 · in-progress: 0 · review: 0 · blocked: 0 · needs-attention: 0 · done: 143 · dropped: 10
+**167 live tickets in 18 epics** (10 dropped). Requirements done: 530 of 632. todo: 23 · in-progress: 0 · review: 0 · blocked: 0 · needs-attention: 0 · done: 144 · dropped: 10
 
 | Epic | Title | Phase | Status | Tickets | todo | in progress | review | blocked | attention | done |
 |---|---|---|---|---|---|---|---|---|---|---|
 | [M01](tickets/M01-state-store/EPIC.md) | State store and durable runs | 1 | todo | 6 | 0 | 0 | 0 | 0 | 0 | 6 |
 | [M02](tickets/M02-tool-layer/EPIC.md) | Tool layer and connector framework | 1 | todo | 15 | 0 | 0 | 0 | 0 | 0 | 14 |
 | [M03](tickets/M03-policy-engine/EPIC.md) | Policy engine and approval lifecycle | 1 | todo | 15 | 4 | 0 | 0 | 0 | 0 | 11 |
-| [M04](tickets/M04-web-app/EPIC.md) | Web app shell, sign-in, roles | 1 | todo | 15 | 1 | 0 | 0 | 0 | 0 | 13 |
+| [M04](tickets/M04-web-app/EPIC.md) | Web app shell, sign-in, roles | 1 | todo | 15 | 0 | 0 | 0 | 0 | 0 | 14 |
 | [M05](tickets/M05-alert-ingestion/EPIC.md) | Alert ingestion and triggers | 1 | todo | 5 | 0 | 0 | 0 | 0 | 0 | 5 |
 | [M06](tickets/M06-audit-redaction/EPIC.md) | Audit log and redaction before storage | 1 | todo | 9 | 0 | 0 | 0 | 0 | 0 | 9 |
 | [M07](tickets/M07-investigation-core/EPIC.md) | Investigation core v2 | 2 | todo | 10 | 4 | 0 | 0 | 0 | 0 | 6 |
@@ -80,13 +80,12 @@ See "Needs your attention" above and [DECISIONS.md](DECISIONS.md).
 
 - none
 
-### Ready to start (14: todo, every dependency done)
+### Ready to start (13: todo, every dependency done)
 
 - [M03-11](tickets/M03-policy-engine/M03-11-approver-rules.md) P1 Approver rules
 - [M03-13](tickets/M03-policy-engine/M03-13-audit-retention-admin-visibility.md) P1 Audit retention, admin visibility and integration events
 - [M03-14](tickets/M03-policy-engine/M03-14-action-history-view.md) P1 Action history query API and actions view
 - [M03-15](tickets/M03-policy-engine/M03-15-github-write-identity.md) P1 GitHub write identity
-- [M04-07](tickets/M04-web-app/M04-07-approval-authority.md) P1 Approval authority (who may approve, and with which rights)
 - [M07-07](tickets/M07-investigation-core/M07-07-revisions-milestones.md) P1 Report revisions and milestones
 - [M07-09](tickets/M07-investigation-core/M07-09-follow-up-stop.md) P1 Follow-up on a thread and stop with findings
 - [M07-10](tickets/M07-investigation-core/M07-10-feedback.md) P1 Feedback on each investigation and report
@@ -158,7 +157,7 @@ See "Needs your attention" above and [DECISIONS.md](DECISIONS.md).
 | [M04-04](tickets/M04-web-app/M04-04-sessions-scope-rate-limit-mcp-oauth.md) | Sessions API scoping, token rate limit and MCP OAuth entry | P1 | M | done | M04-01, M04-03 | 5 |
 | [M04-05](tickets/M04-web-app/M04-05-connection-access-model.md) | Connection access model (Open or Restricted) | P1 | M | dropped | M02-09, M04-02 | 0 |
 | [M04-06](tickets/M04-web-app/M04-06-slack-actor-identity-checks.md) | Slack actor identity and inbound checks | P1 | M | done | M01-01, M04-02 | 2 |
-| [M04-07](tickets/M04-web-app/M04-07-approval-authority.md) | Approval authority (who may approve, and with which rights) | P1 | S | todo | M03-03, M04-02, M04-06 | 2 |
+| [M04-07](tickets/M04-web-app/M04-07-approval-authority.md) | Approval authority (who may approve, and with which rights) | P1 | S | done | M03-03, M04-02, M04-06 | 2 |
 | [M04-08](tickets/M04-web-app/M04-08-team-knowledge-roles.md) | Knowledge roles and org-wide sources | P1 | M | done | M04-02, M02-03 | 2 |
 | [M04-09](tickets/M04-web-app/M04-09-knowledge-endpoint-gating-retention.md) | Knowledge endpoint gating and retention statement | P1 | M | done | M04-08, M06-02, M01-02 | 5 |
 | [M04-10](tickets/M04-web-app/M04-10-investigations-list-visibility.md) | Investigations list, tabs and visibility | P1 | M | done | M01-01, M04-02 | 3 |
@@ -394,3 +393,4 @@ Newest last. One line per change: date, who, what. Never delete lines.
 | 2026-12-26 | local-orchestrator | M06-09 done (Admin-only access for audit reads) |
 | 2026-12-26 | local-orchestrator | M05-05 done (Additional alert sources: Sentry, pulled alerts, CloudWatch) |
 | 2026-12-26 | local-orchestrator | M05-04 done (Triage thread, verdicts and reuse of earlier findings) |
+| 2026-12-26 | local-orchestrator | M04-07 done (Approval authority (who may approve, and with which rights)) |

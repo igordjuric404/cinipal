@@ -18,6 +18,7 @@ COPY control/__init__.py ./control/__init__.py
 COPY control/jobs ./control/jobs
 COPY control/ingest ./control/ingest
 COPY control/connectors ./control/connectors
+COPY control/policy ./control/policy
 COPY db/migrations /opt/cinipal/migrations
 ENV PYTHONUNBUFFERED=1
 EXPOSE 8070

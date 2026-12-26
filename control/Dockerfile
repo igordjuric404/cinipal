@@ -52,6 +52,7 @@ COPY secrets_store ./secrets_store
 COPY tools ./tools
 COPY control/*.py ./control/
 COPY control/api ./control/api
+COPY control/policy ./control/policy
 COPY control/connectors ./control/connectors
 COPY control/ingest ./control/ingest
 COPY --from=web-build /web/dist ./control/web/dist
