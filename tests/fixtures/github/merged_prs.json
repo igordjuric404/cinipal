@@ -1,0 +1,37 @@
+{
+  "prs": [
+    {
+      "number": 412,
+      "merged_at": "2026-12-25T14:00:00Z",
+      "author": "alice",
+      "title": "Fix price cache TTL in orders-sync",
+      "summary": "Adjusts TTL from 300s to 60s for orders-sync price cache refresh.",
+      "files": [
+        {"path": "services/orders-sync/cache.py", "additions": 12, "deletions": 4},
+        {"path": "services/orders-sync/test_cache.py", "additions": 18, "deletions": 0}
+      ]
+    },
+    {
+      "number": 413,
+      "merged_at": "2026-12-25T15:30:00Z",
+      "author": "bob",
+      "title": "Retry webhook delivery on 503",
+      "summary": "Adds exponential backoff using token ghp_1234567890ABCDEFGHIJKLMNOPQRSTUV in debug note.",
+      "files": [
+        {"path": "services/payment-webhook/retry.py", "additions": 25, "deletions": 6}
+      ]
+    }
+  ],
+  "commits": [
+    {
+      "sha": "abc123def456",
+      "merged_at": "2026-12-25T16:00:00Z",
+      "author": "carol",
+      "title": "Bump worker concurrency",
+      "summary": "Increase default concurrency from 4 to 8.",
+      "files": [
+        {"path": "services/orders-sync/worker.py", "additions": 2, "deletions": 2}
+      ]
+    }
+  ]
+}

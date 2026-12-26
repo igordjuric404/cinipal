@@ -30,6 +30,7 @@ EVENT_MAP: dict[str, tuple[str, str, str]] = {
     "fix_denied": ("action", "action_rejected", "user"),
     "action_dismissed": ("action", "action_dismissed", "user"),
     "action_expired": ("action", "action_expired", "system"),
+    "approval_rejected": ("action", "action_rejected", "user"),
     "fix_executed": ("action", "action_executed", "system"),
     "fix_failed": ("action", "action_failed", "system"),
     "fix_unknown": ("action", "action_unknown", "system"),
@@ -143,8 +144,8 @@ PAYLOAD_KEYS = frozenset({
 })
 
 _NO_CHANGE_TYPES = frozenset({
-    "fix_blocked", "fix_denied", "action_dismissed", "action_expired", "fix_click_after_end",
-    "fix_click_rejected", "proposal_after_end",
+    "fix_blocked", "fix_denied", "approval_rejected", "action_dismissed", "action_expired",
+    "fix_click_after_end", "fix_click_rejected", "proposal_after_end",
     "follow_up_denied", "access_denied", "approval_refused", "action_blocked", "policy_blocked",
 })
 _SOURCE_BY_TRIGGER = {
@@ -300,7 +301,7 @@ def from_legacy(
 
     approver_id = _text(data.get("approver_id"))
     if approver_id is None and action_id is not None:
-        if type_ in ("fix_approved", "fix_denied"):
+        if type_ in ("fix_approved", "fix_denied", "approval_rejected"):
             approver_id = user_id or _text(proposal.get("decided_by"))
         elif type_ in ("fix_executed", "fix_failed", "fix_unknown"):
             approver_id = user_id or _text(proposal.get("decided_by"))

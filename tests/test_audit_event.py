@@ -16,7 +16,7 @@ from app.store import audit as store_audit
 from conftest import ROOT
 
 ACTION_EVENTS = (
-    "fix_proposed", "fix_approved", "fix_denied", "fix_executed", "fix_click_after_end", "proposal_after_end",
+    "fix_proposed", "fix_approved", "approval_rejected", "fix_executed", "fix_click_after_end", "proposal_after_end",
 )
 FIXTURE = ROOT / "tests" / "fixtures" / "events_legacy.jsonl"
 FIXTURE_READABLE_LINES = 6

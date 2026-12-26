@@ -23,11 +23,11 @@ const statusOf = (call: Promise<unknown>) =>
   );
 
 describe("Actions page (M04-13)", () => {
-  it("shows both tabs to an admin and blocks a member from the page, nav and API", async () => {
+  it("shows the Actions tabs to an admin and blocks a member from the page, nav and policy API", async () => {
     renderApp("/actions", "admin");
     expect(await screen.findByRole("heading", { name: "Actions" })).toBeVisible();
     const tabs = screen.getAllByRole("tab");
-    expect(tabs.map((tab) => tab.textContent)).toEqual(["Policies", "Activity"]);
+    expect(tabs.map((tab) => tab.textContent)).toEqual(["Policies", "Activity", "Approvals"]);
     expect(tabs[0]).toHaveAttribute("aria-selected", "true");
     expect(tabs[1]).toHaveAttribute("aria-selected", "false");
 
@@ -44,6 +44,34 @@ describe("Actions page (M04-13)", () => {
     expect(await screen.findByText("You do not have access to this page")).toBeVisible();
     const nav = within(screen.getByRole("navigation", { name: "Main" }));
     expect(nav.queryByRole("link", { name: "Actions" })).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ["admin", "/actions", "Approve", "approved"],
+    ["member", "/investigations", "Reject", "rejected"],
+    ["member", "/investigations", "Dismiss", "dismissed"],
+  ] as const)("lets a signed-in %s decide a request from %s", async (role, path, label, state) => {
+    const { user } = renderApp(path, role);
+    await user.click(await screen.findByRole("tab", { name: "Approvals" }));
+    expect(await screen.findByRole("heading", { name: "restart_worker_pool" })).toBeVisible();
+    expect(screen.getByText('{"pool":"orders-main"}')).toBeVisible();
+    expect(screen.getByText("orders-sync")).toBeVisible();
+    expect(screen.getByText("Workers are stalled.")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: label }));
+    expect(await screen.findByText(`Request ${state}.`)).toBeVisible();
+    expect(await screen.findByText("No pending approval requests")).toBeVisible();
+  });
+
+  it("shows an approval error without removing the pending request", async () => {
+    server.use(
+      http.post("/api/v1/approvals/:id/approve", () =>
+        HttpResponse.json({ error: { code: "permission_denied", message: "Blocked by policy." } }, { status: 403 }),
+      ),
+    );
+    const { user } = renderApp("/actions?tab=approvals", "admin");
+    await user.click(await screen.findByRole("button", { name: "Approve" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Blocked by policy.");
+    expect(screen.getByRole("button", { name: "Reject" })).toBeEnabled();
   });
 
   it("lists every action from the catalog and no hard-coded entries outside it", async () => {

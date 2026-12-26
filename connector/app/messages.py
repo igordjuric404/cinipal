@@ -545,6 +545,7 @@ def fix_proposal_message(
     decision: str | None = None,
     *,
     target_warning: str | None = None,
+    signin_url: str | None = None,
 ) -> tuple[str, list]:
     """The fix proposal. `decision` is None (show buttons), or a line like
     'Approved by <@U123>' that replaces the buttons. A proposal that is not runnable
@@ -589,6 +590,8 @@ def fix_proposal_message(
         blocks.append(_section("cinipal_fix_evidence", "\n".join(refs)))
     blocks.append(DIVIDER)
     if decision is None:
+        if signin_url:
+            blocks.append(_section("cinipal_fix_signin", f"<{_esc(signin_url).replace('|', '%7C')}|Sign in to approve>"))
         blocks.append({
             **_section("cinipal_fix_status", "*Needs approval*"),
             "accessory": {
@@ -632,9 +635,15 @@ def fix_result_message(fix: dict, http_status: int, approved_by: str) -> tuple[s
     plan = fix_plan(fix)
     with_params = f" with {_param_text(plan)}" if plan["params"] else ""
     target = plan["service"] or fix.get("target") or "?"
-    text = (f"{icon} Ran `{plan['action']}`{with_params} on `{target}` as <@{approved_by}>. "
+    text = (f"{icon} Ran `{plan['action']}`{with_params} on `{target}` as {approver_label(approved_by)}. "
             f"HTTP status {http_status}. " + ("Now I check that it recovered." if ok else "The fix call failed."))
     return text, [_section("cinipal_fix_result", text)]
+
+
+def approver_label(user_id: str) -> str:
+    if re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", user_id):
+        return "a Cinipal user"
+    return f"<@{_esc(user_id)}>"
 
 
 def recovery_message(result: dict) -> tuple[str, list]:

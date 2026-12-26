@@ -37,7 +37,7 @@ EVENT_TYPES = {
     ActionState.BLOCKED: "action_blocked",
     ActionState.DISMISSED: "action_dismissed",
     ActionState.EXPIRED: "action_expired",
-    ActionState.REJECTED: "fix_denied",
+    ActionState.REJECTED: "approval_rejected",
 }
 
 

@@ -96,7 +96,10 @@ export function ActivityTab() {
   const queryClient = useQueryClient();
   const dismissal = useMutation({
     mutationFn: dismissApproval,
-    onSettled: () => queryClient.invalidateQueries({ queryKey: ["actions", "activity"] }),
+    onSettled: () => Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["actions", "activity"] }),
+      queryClient.invalidateQueries({ queryKey: ["approvals"] }),
+    ]),
   });
   const [searchParams, setSearchParams] = useSearchParams();
   const [expandedId, setExpandedId] = useState<string | null>(null);

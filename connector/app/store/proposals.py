@@ -154,6 +154,7 @@ def list_proposals(
     slack_channel_id: str | None = None,
     investigation_id: str | None = None,
     expires_by=None,
+    expires_after=None,
     unsynced_closed: bool = False,
 ) -> list[dict]:
     if store.is_memory:
@@ -166,6 +167,7 @@ def list_proposals(
                 and (slack_channel_id is None or r["channel_id"] == slack_channel_id)
                 and (investigation_id is None or r["incident_id"] == investigation_id)
                 and (expires_by is None or r["expires_at"] <= expires_by)
+                and (expires_after is None or r["expires_at"] > expires_after)
                 and (not unsynced_closed or (
                     r["state"] in (ActionState.DISMISSED, ActionState.EXPIRED)
                     and r["state"] != r["card_state"] and r["card_ts"]
@@ -188,6 +190,9 @@ def list_proposals(
     if expires_by is not None:
         clauses.append("expires_at <= %s")
         params.append(expires_by)
+    if expires_after is not None:
+        clauses.append("expires_at > %s")
+        params.append(expires_after)
     if unsynced_closed:
         clauses.append("state IN ('dismissed', 'expired') AND card_state IS DISTINCT FROM state AND card_ts <> ''")
     sql = f"SELECT * FROM approval_requests WHERE {' AND '.join(clauses)} ORDER BY created_at ASC"
