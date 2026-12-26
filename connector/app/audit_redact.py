@@ -116,9 +116,14 @@ ACTIVITY_ALLOWLIST: dict[str, frozenset[str]] = {
     # Tool permission policy changes (M12-01, REQ-ADM-018)
     "tool_permissions_updated": frozenset({"type", "changes", "tool", "integration_key", "scope", "from", "to"}),
     "write_setting_changed": frozenset({"setting", "enabled"}),
+    "alert_filter_created": frozenset({"filter_id", "level", "pending_level"}),
+    "alert_filter_updated": frozenset({"filter_id", "level", "pending_level", "previous_level", "previous_pending_level"}),
+    "alert_filter_deleted": frozenset({"filter_id", "level", "pending_level"}),
+    "alert_filter_applied": frozenset({"filter_id", "level", "previous_level", "previous_pending_level"}),
     "permission_checked": frozenset({"type", "stage", "decision", "permission", "tool", "source"}),
     "write_refused": frozenset({"type", "reason", "stage", "identity"}),
     # Investigation events
+    "investigate_input": frozenset({"type", "filter_id", "filter_level", "deep_path"}),
     "agent_started": frozenset({
         "type", "session_id", "container", "auth", "api_key_source",
         "origin", "trigger_class", "trigger_source", "owner_user_id", "started_by",
@@ -255,7 +260,7 @@ _USAGE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$")
 # (secret stripping still runs on every string).
 _TIMESTAMP_OR_ID_KEYS = frozenset({
     "message_ts", "reply_ts", "ts", "thread_ts", "session_id", "draft_id",
-    "runbook_id", "cited_runbook_id", "body_hash", "target_user_id", "principal_id", "approver",
+    "runbook_id", "cited_runbook_id", "body_hash", "target_user_id", "principal_id", "approver", "filter_id",
 })
 
 
