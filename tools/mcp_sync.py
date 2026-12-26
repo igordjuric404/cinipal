@@ -12,8 +12,9 @@ from connectors.mcp import require_allowed_host
 from connectors.store import ConnectionConflictError, ConnectionRecord, ConnectionStoreBase
 from secrets_store import redact_text
 
+from .classify import mcp_tool_spec
 from .mcp_client import McpClient, refresh_period_s
-from .registry import ToolRegistryBase, ToolSpec
+from .registry import ToolRegistryBase, schema_sha256
 
 log = logging.getLogger(__name__)
 
@@ -92,11 +93,19 @@ class McpSync:
         )
 
     def _register(self, row: ConnectionRecord, tool: dict[str, Any]) -> None:
-        # Every MCP tool is a write until M02-13 classifies it. A later listing keeps what is stored.
-        self._registry.register(ToolSpec(
-            org_id=row.org_id, connection_id=row.id, name=tool["name"], is_mcp=True,
-            input_schema=tool.get("inputSchema"),
-        ), if_absent=True)
+        spec = mcp_tool_spec(row.org_id, row.id, tool)
+        existing = self._registry.find_by_name(row.org_id, row.id, spec.name)
+        if existing is None:
+            self._registry.register(spec)
+            return
+        new_sha = schema_sha256(spec.input_schema)
+        if new_sha != existing.input_schema_sha256:
+            # Input schema changed: re-register with mcp_hint and reset permission to needs_approval.
+            self._registry.register(spec)
+            return
+        if spec.destructive_hint and not existing.destructive_hint:
+            # Server now advertises destructiveHint=true: downgrade to write immediately.
+            self._registry.register(spec)
 
     def run(self, stop: Event) -> None:
         while not stop.is_set():

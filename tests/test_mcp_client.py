@@ -76,12 +76,13 @@ def stub_server(*, tools=("echo",), list_status=200, list_error=None, redirect=N
                 if state["list_status"] != 200:
                     return self._send(state["list_status"])
                 names = state["tools"]
+                entries = [item if isinstance(item, dict) else {"name": item} for item in names]
                 if list_error:
                     reply = {"jsonrpc": "2.0", "id": message["id"], "error": {"code": -1, "message": list_error}}
                 elif pages and not message["params"]:
-                    reply["result"] = {"tools": [{"name": names[0]}], "nextCursor": "2"}
+                    reply["result"] = {"tools": [entries[0]], "nextCursor": "2"}
                 else:
-                    reply["result"] = {"tools": [{"name": name} for name in (names[1:] if pages else names)]}
+                    reply["result"] = {"tools": entries[1:] if pages else entries}
             self._send(200, json.dumps(reply).encode(), {"Content-Type": "application/json"})
 
         def _send(self, status, body=b"", headers=None):
