@@ -29,6 +29,7 @@ services:
       - ../kb:/repo/kb:ro
       - ../slack:/repo/slack:ro
       - ../standin:/repo/standin:ro
+      - ../slack:/repo/slack:ro
       - ../agent:/repo/agent:ro
       - ../gateway:/repo/gateway:ro
       - ../kb:/repo/kb:ro

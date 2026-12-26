@@ -52,6 +52,8 @@ from .actions import ActionState
 from .actor import ActorResult, org_approval_actor, org_user_id
 from .agent import run_turn, turn_context
 from .eventlog import EventLog
+from .slack_connection import SlackJoinManager
+from .slack_scopes import slack_auto_join_enabled
 from .feedback import FeedbackHandler
 from .issues import Issues
 from .knowledge_proposals import KnowledgeProposals
@@ -130,6 +132,7 @@ class Flow:
     ):
         self.client = client
         self.bot_user_id = bot_user_id
+        self.join_manager = SlackJoinManager(auto_join=slack_auto_join_enabled())
         self.bot_id = bot_id
         self.events = events
         self.store = store if store is not None else events.store
@@ -1139,8 +1142,9 @@ class Flow:
         self.start(target, cid, name)
 
     def join(self, cid: str) -> None:
-        self.client.conversations_join(channel=cid)
-        self.events.add(cid, "bot_joined", {"bot_user_id": self.bot_user_id})
+        res = self.join_manager.join_channel(self.client, cid)
+        if res.get("joined"):
+            self.events.add(cid, "bot_joined", {"bot_user_id": self.bot_user_id})
 
     # ---------- points 2 to 5: investigate ----------
 
