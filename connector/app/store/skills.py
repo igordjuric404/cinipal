@@ -80,8 +80,8 @@ def get_skill(store, org_id: str, name: str) -> dict | None:
     return _norm(row) if row else None
 
 
-def list_published(store, org_id: str, *, limit: int = 200) -> list[tuple[str, str]]:
-    """(name, description) of published skills: most recently used first, then by name, capped."""
+def list_published(store, org_id: str, *, limit: int | None = 200) -> list[tuple[str, str]]:
+    """(name, description) of published skills: most recently used first, then by name."""
     if store.is_memory:
         epoch = datetime.min.replace(tzinfo=timezone.utc)
         with store.db.lock:

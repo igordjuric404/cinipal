@@ -2,6 +2,7 @@
 
 import hmac
 import os
+import re
 import sys
 import uuid
 from functools import partial
@@ -259,6 +260,11 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
     def on_cinipal_command(ack, command, respond):
         ack()
         flow.start(flow.on_slash_command, command or {}, respond)
+
+    @app.command(re.compile(r"^/(?!cinipal$).+"))
+    def on_skill_command(ack, command, respond):
+        ack()
+        flow.start(flow.on_skill_command, command or {}, respond)
 
     # Feature D2: the judge button.
     @app.action(START_ACTION)

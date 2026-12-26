@@ -4,6 +4,7 @@ Each event also writes one append-only audit row (audit.py) with the same id."""
 
 from . import audit
 from .store import DEFAULT_ORG_ID, MemoryStore
+from .store import action_history as store_action_history
 from .store import events as store_events
 from .store import retention as store_retention
 from .store import workflows as store_workflows
@@ -23,13 +24,26 @@ class EventLog:
         data: dict | None = None,
         *,
         investigation_id: str | None = None,
-        history_row: dict | None = None,
         step_run_id: str | None = None,
+        history_row: dict | None = None,
+        action_request: dict | None = None,
+        action_outcome: str | None = None,
+        action_reasoning: str = "",
     ) -> dict:
-        """`history_row` (store/action_history.py) is stored in the same transaction."""
+        """Record an event, its audit event and any action history update in one transaction."""
+        if action_request is not None:
+            if not action_outcome:
+                raise ValueError("an action history update requires an outcome")
+            data = {**(data or {}), "proposal_id": action_request["id"]}
         audit_event = audit.build_event(
             self.store, self.org_id, incident_id, type_, data, investigation_id=investigation_id
         )
+        audit_row = audit_event.to_row()
+        if action_request is not None:
+            history_row = store_action_history.lifecycle_row(
+                action_request, audit_row, identity=data.get("identity"),
+                outcome=action_outcome, reasoning=action_reasoning,
+            )
         effective_step_run_id = (
             step_run_id if step_run_id is not None else store_workflows.current_step_run_id()
         )
@@ -43,7 +57,7 @@ class EventLog:
             step_run_id=effective_step_run_id,
             ts=audit_event.time,
             event_id=audit_event.event_id,
-            audit_row=audit_event.to_row(),
+            audit_row=audit_row,
             history_row=history_row,
         )
         if investigation_id:

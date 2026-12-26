@@ -7,6 +7,10 @@
     "evidence"
   ],
   "properties": {
+    "skill": {
+      "type": "string",
+      "description": "The supplied skill name for an explicit skill command. Omit for ordinary questions."
+    },
     "answer": {
       "type": "string",
       "description": "The answer for the incident channel. At most 120 words."

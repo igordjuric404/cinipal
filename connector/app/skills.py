@@ -193,6 +193,11 @@ class SkillStore:
             "skills": [{"name": name, "description": description} for name, description in self.discovery()],
         }
 
+    def published_commands(self) -> list[tuple[str, str]]:
+        return [(name, description) for name, description in repo.list_published(
+            self.store, self.org_id, limit=None
+        ) if name != "cinipal"]
+
     def is_published(self, name: str) -> bool:
         try:
             validate_name(name)

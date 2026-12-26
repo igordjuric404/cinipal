@@ -14,7 +14,7 @@ from connector.app.actions import ActionState, transition
 from connector.app.eventlog import EventLog
 from connector.app.flow import Flow
 from connector.app.outbound import OutboundClient
-from connector.app.store import MemoryStore, PostgresStore, StaleWorkerError, alerts, investigations, proposals
+from connector.app.store import MemoryStore, PostgresStore, StaleWorkerError, action_history, alerts, investigations, proposals
 from connector.app.store.migrate import apply_migrations
 from connector.app.workflow import dispatch_external_write
 from demo.app.faults import Demo
@@ -144,6 +144,9 @@ def test_recovery_requires_both_live_signals(parked, monkeypatch, metric, stoppe
     row = investigations.get_investigation(parked.store, ORG, parked.task()["investigation_id"])
     assert (row["closed_at"] is not None) is recovered
     assert parked.flow._wait_for_alert_stopped.call_count == int(metric)
+    [history] = action_history.list_action_history(parked.store, ORG, proposal_id=PROPOSAL)
+    assert history["outcome"] == ("executed" if metric else "unknown")
+    assert history["result"] == {"http_status": 200, "body": Response.body.decode()}
 
 
 def test_alert_resolved_requires_matching_current_incident(parked):

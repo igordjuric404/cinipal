@@ -77,6 +77,27 @@ Nothing else is installed on the host. All Python runs in containers.
 
 Only one Cinipal connector may be connected to Slack at a time (laptop or VM). See `CLAUDE.md`, "Gotchas".
 
+### Refresh Slack skill commands
+
+After publishing a skill, generate an updated manifest from the running connector. Run this
+with Python and PyYAML installed, and with the connector's `SKILLS_API_KEY` in your environment:
+
+```sh
+python3 scripts/slack_skill_manifest.py > /tmp/cinipal.manifest.yaml
+```
+
+If your app uses a customized base manifest, pass it with `--manifest PATH`. In
+<https://api.slack.com/apps>, open Cinipal's **App Manifest**, paste the generated YAML, and
+save. No connector restart is needed. `/cinipal` remains reserved for the app. In the test
+workspace, type `/<skill-name> [input]` in a channel where Cinipal can post. Slack does not
+deliver custom slash commands from message threads, so the answer normally appears in the
+channel where the command was invoked.
+
+To check the live path, run `python3 scripts/slash_check.py CHANNEL_ID SKILL_NAME` and
+invoke that skill in the test workspace when prompted. The check waits for a new Slack answer
+with the skill attribution and needs the test workspace's `SLACK_TEAM_DOMAIN` and
+`SLACK_BOT_TOKEN` in the environment.
+
 ## Everyday commands
 
 `make help` lists every target. The ones you need most:
