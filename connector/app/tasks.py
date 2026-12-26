@@ -422,6 +422,9 @@ class TaskManager:
 
     def resume(self) -> None:
         """Pick up every open task. Called once at start, after DBOS runs and the judge is set."""
+        for row in store_proposals.list_proposals(self.store, self.org_id, state="approved"):
+            if self.fix_task(row["id"]) is None:
+                self.flow.reconcile_interrupted_fix(row["id"], f"fix-{row['id']}")
         for row in store_proposals.list_proposals(self.store, self.org_id, state="pending"):
             if self.fix_task(row["id"]) is None:  # proposed before this version
                 self.park_fix(row["slack_channel_id"], row["investigation_id"], row["id"])
@@ -459,6 +462,12 @@ class TaskManager:
         return any(self._alive(i) for i in ids if i)
 
     def _lost(self, task: dict) -> None:
+        if task["kind"] == "verify":
+            outcome = self.flow.reconcile_interrupted_fix(task["payload"]["proposal_id"], fix_workflow_id(task))
+            if outcome is not None:
+                error = "reconcile_required" if outcome in ("unknown", "partially_applied") else "verification interrupted"
+                self.finish(task["id"], "failed", error=error, outcome=outcome)
+                return
         if self.finish(task["id"], "failed", error="the worker stopped and the run cannot be resumed"):
             self.flow.fail(
                 task["payload"]["channel"],

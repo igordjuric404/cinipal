@@ -361,6 +361,8 @@ def dispatch_external_write(
         action_id,
         status=outcome,
         http_status=res.get("http_status"),
+        response_hash=res.get("response_hash"),
+        request_not_sent=res.get("request_not_sent", False),
         outcome_detail=res.get("detail"),
         worker_id=worker_id,
         lease_epoch=lease_epoch,

@@ -360,9 +360,10 @@ def summary_message(
     return text, blocks
 
 
-def error_message(what: str, detail: str) -> tuple[str, list]:
+def error_message(what: str, detail: str, *, outcome: str | None = None, not_sent: bool = False) -> tuple[str, list]:
     # The detail is raw error text: escaped, so a `<!channel>` in it pings nobody.
-    text = f":warning: {what}\n```{_slack_escape(_cut(redact(detail), 1500))}```\nNo fix was run. Please take over by hand."
+    confirmation = "No fix was run. " if outcome == "not_applied" and not_sent else ""
+    text = f":warning: {what}\n```{_slack_escape(_cut(redact(detail), 1500))}```\n{confirmation}Please take over by hand."
     return text, [_section("cinipal_error", text)]
 
 
@@ -619,6 +620,14 @@ ENDED_TEXT = "This incident has ended. Nothing was run."   # resolved, or archiv
 def ended_click_message(text: str) -> tuple[str, list]:
     """The reply to an Approve or Deny click on a proposal of an ended judge incident."""
     return text, [_section("cinipal_fix_ended", f":recycle: {text}")]
+
+
+def check_target_message(target: str, outcome: str) -> tuple[str, list]:
+    text = (
+        f":warning: Fix outcome: {outcome.replace('_', ' ').capitalize()} on `{_esc(target)}`. "
+        "Do not retry automatically. Check the target, then file a new request."
+    )
+    return text, [_section("cinipal_check_target", text)]
 
 
 def fix_result_message(fix: dict, http_status: int, approved_by: str) -> tuple[str, list]:

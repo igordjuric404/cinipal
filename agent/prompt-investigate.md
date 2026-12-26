@@ -93,6 +93,8 @@ Work in this order:
    - Include `fix.expected_outcome` (what should change after the fix), `fix.duration`
      (a human-readable estimate), and `fix.revertible` (true or false) when known.
      If it is revertible and you know how, give `fix.revert_plan`.
+   - For a deployment-type action, propose the corresponding registered rollback before the fix
+     when one exists and set `fix.rollback_first` to true. Do not invent a rollback.
    - Set `fix.risk_level` to `low`, `medium` or `high` when known. This can raise,
      but cannot lower, the tool's default risk.
    - Choose `none` if no action on the list removes the cause safely, for example when

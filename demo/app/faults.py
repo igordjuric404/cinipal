@@ -583,9 +583,9 @@ class Demo:
         """POST /admin/fix/{path}. Every call with both headers goes to the audit list,
         also a refused one. Only the right fix with the right parameter heals a fault."""
         if path not in FIXES:
-            return 404, {"ok": False, "error": f"unknown fix {path!r}", "fixes": list(FIXES)}
+            return 404, {"ok": False, "outcome": "not_applied", "error": f"unknown fix {path!r}", "fixes": list(FIXES)}
         if not approved_by or not proposal_id:
-            return 400, {"ok": False, "error": "headers X-Approved-By and X-Proposal-Id are required"}
+            return 400, {"ok": False, "outcome": "not_applied", "error": "headers X-Approved-By and X-Proposal-Id are required"}
         action = path.replace("-", "_")
         param = FIXES[path]
         with self.lock:
@@ -647,6 +647,8 @@ class Demo:
             self.app("INFO", "supplier-sync", f"supplier-sync: no feed named {feed}, call rate not changed")
             return 404, "not found"
         old = self.feed_rate.get(feed, NORMAL_RATE)
+        if old == LOWER_RATE and not (f and f.value == feed):
+            return 200, "no_op"
         self.feed_rate[feed] = LOWER_RATE
         self.app("INFO", "supplier-sync", f"supplier-sync: call rate for feed={feed} changed from {old}/min to "
                                           f"{LOWER_RATE}/min (approved fix)", feed=feed)
@@ -676,6 +678,9 @@ class Demo:
             self.app("INFO", "feature-flags", f"feature-flags: no flag named {flag}, nothing changed")
             return 404, "not found"
         was = "on" if self.flags[flag] else "off"
+        fault = self.faults.get(HEALS["disable-flag"])
+        if was == "off" and not (fault and fault.value == flag):
+            return 200, "no_op"
         self.flags[flag] = False
         self.app("INFO", "feature-flags", f"feature-flags: flag {flag} changed {was} -> off (approved fix)",
                  flag=flag)
@@ -703,6 +708,8 @@ class Demo:
         if kid not in in_store:
             self.hook("INFO", f"payment-webhook: kid={kid} not found in the secret store, key set not changed")
             return 404, "not found"
+        if kid in self.keys and not (f and f.value == kid):
+            return 200, "no_op"
         self.keys.add(kid)
         loaded = ", ".join(f"kid={k}" for k in sorted(self.keys))
         self.hook("INFO", f"payment-webhook: signing keys loaded from the secret store (approved fix), key set "

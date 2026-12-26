@@ -96,12 +96,12 @@ def test_failed_calls_are_in_history_too(world):
     assert entry["result"]["http_status"] == 500
 
 
-def test_unreadable_response_body_does_not_fail_a_fix_that_ran(world):
+def test_unreadable_response_body_leaves_the_fix_outcome_unknown(world):
     store, org_id = world
     response = FakeResponse(200)
     response.read = MagicMock(side_effect=TimeoutError("slow"))
     flow, proposal_id, _ = approve(world, response)
-    assert proposals.get_proposal(store, org_id, proposal_id)["state"] == "executed"
+    assert proposals.get_proposal(store, org_id, proposal_id)["outcome"] == "unknown"
     [entry] = action_history.list_action_history(store, org_id, proposal_id=proposal_id)
     assert entry["result"] == {"http_status": 200, "body": ""}
 

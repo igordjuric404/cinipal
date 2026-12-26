@@ -124,7 +124,7 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
     @app.event("message")
     def on_message(event):
         judge.on_message(event or {})
-        if judge.end_kind(event or {}):
+        if judge.end_kind(event or {}) == "archived":
             flow.close_investigations((event or {}).get("channel"))
 
     # Events we get but do not use. A handler stops Bolt warnings.

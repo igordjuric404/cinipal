@@ -2,6 +2,12 @@
 from app import messages as M
 
 
+def test_error_message_confirms_no_fix_only_for_a_definitely_unsent_action():
+    for outcome, not_sent in ((None, False), ("unknown", False), ("not_applied", False)):
+        assert "No fix was run" not in M.error_message("Failed", "detail", outcome=outcome, not_sent=not_sent)[0]
+    assert "No fix was run" in M.error_message("Failed", "detail", outcome="not_applied", not_sent=True)[0]
+
+
 def test_fix_approval_card_shows_risk_duration_and_revert_details():
     _, blocks = M.fix_proposal_message({
         "action": "rebuild_price_cache", "target": "orders-sync", "reason": "Stale prices",

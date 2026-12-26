@@ -84,12 +84,15 @@ ACTIVITY_ALLOWLIST: dict[str, frozenset[str]] = {
     "action_proposed": frozenset({"type", "message_ts", "allowed", "action", "target", "param_names", "policy_reason"}),
     "action_approved": frozenset({"type", "click_source", "policy_reason"}),
     "action_rejected": frozenset({"type", "policy_reason"}),
-    "action_executed": frozenset({"type", "action", "target", "http_status", "param_names", "policy_reason", "identity"}),
+    "action_executed": frozenset({
+        "type", "action", "target", "http_status", "param_names", "policy_reason", "identity", "outcome",
+        "response_hash",
+    }),
     "action_failed": frozenset({
-        "type", "action", "target", "http_status", "param_names", "error_kind", "policy_reason", "identity",
+        "type", "action", "target", "http_status", "param_names", "error_kind", "policy_reason", "identity", "outcome",
     }),
     "action_unknown": frozenset({
-        "type", "action", "target", "http_status", "param_names", "error_kind", "policy_reason", "identity",
+        "type", "action", "target", "http_status", "param_names", "error_kind", "policy_reason", "identity", "outcome",
     }),
     "action_click_after_end": frozenset({"type", "approve", "click_source"}),
     "action_click_refused": frozenset({"type", "approve", "source", "click_source"}),
@@ -605,7 +608,7 @@ def redact_payload(
             if key in ("evidence_refs", "param_names"):
                 cleaned[key] = _redact_string_list(value, patterns=active_patterns)
                 continue
-            if key == "request_body_sha256":
+            if key in ("request_body_sha256", "response_hash"):
                 # The long-hex rule would redact a digest. Anything else under this key is dropped.
                 if isinstance(value, str) and _SHA256_RE.fullmatch(value):
                     cleaned[key] = value

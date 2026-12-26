@@ -147,6 +147,31 @@ def find_alert(store, org_id: str, reference: str) -> dict[str, Any] | None:
     return _norm_alert(row) if row else None
 
 
+def was_resolved(store, org_id: str, alert_id: str) -> bool:
+    alert = find_alert(store, org_id, alert_id)
+    if not alert:
+        return False
+    if store.is_memory:
+        with store.db.lock:
+            return any(
+                row["org_id"] == org_id and str(row["connection_id"]) == alert["connection_id"]
+                and row["fingerprint"] == alert["fingerprint"] and row["alert_time"] >= alert["alert_time"]
+                and row["action"] == "resolve" and row.get("investigation_id") == alert["investigation_id"]
+                for row in store.db.alerts.values()
+            )
+    with store.connection() as conn:
+        row = conn.execute(
+            """
+            SELECT 1 FROM alerts
+            WHERE org_id = %s AND connection_id = %s AND fingerprint = %s AND action = 'resolve'
+              AND alert_time >= %s AND investigation_id IS NOT DISTINCT FROM %s
+            LIMIT 1
+            """,
+            (org_id, alert["connection_id"], alert["fingerprint"], alert["alert_time"], alert["investigation_id"]),
+        ).fetchone()
+    return row is not None
+
+
 def set_investigation_id(store, org_id: str, alert_id: str, investigation_id: str) -> dict[str, Any] | None:
     """Link an alert row to the investigation started for it."""
     if store.is_memory:

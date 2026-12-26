@@ -273,6 +273,10 @@ def from_legacy(
     proposal = proposal or {}
     investigation = investigation or {}
     category, activity_type, actor_type = EVENT_MAP.get(type_, ("system", _text(type_) or "unknown", "system"))
+    if type_ == "fix_executed" and data.get("http_status") is None:
+        activity_type = {"not_applied": "action_failed", "unknown": "action_unknown"}.get(
+            data.get("outcome"), activity_type
+        )
     user_id = _text(data.get("actor_id") or data.get("user_id") or data.get("user"))
     actor_surface = _text(data.get("actor_surface"))
     if actor_surface not in ACTOR_SURFACES:

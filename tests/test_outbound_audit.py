@@ -153,7 +153,7 @@ def test_redirects_are_not_followed():
 
 
 @pytest.mark.parametrize("result,outcome,status", [
-    (FakeResponse(200), "success", 200),
+    (FakeResponse(200, b'{"result":"applied"}'), "success", 200),
     (http_error(500), "error", 500),
     (urllib.error.URLError("connection refused"), "error", None),
 ])

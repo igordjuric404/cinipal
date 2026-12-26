@@ -103,7 +103,7 @@ def test_approval_click_after_restart_only_executes_frozen_request(monkeypatch, 
     restarted = _flow(db, slack, registry)
     executor = MagicMock()
     executor.placeholders.return_value = []
-    executor.execute.return_value = SimpleNamespace(status=200, body=b"OK")
+    executor.execute.return_value = SimpleNamespace(status=200, body=b'{"result":"no_op"}')
     restarted._action_executor = lambda: executor
     restarted._verify_fix = lambda *args: {"recovered": False}
     if tampered == "args":
