@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Fragment, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import {
@@ -6,6 +6,7 @@ import {
   ACTIVITY_STATUS_LABELS,
   type ActivityQuery,
   type ActivityStatus,
+  dismissApproval,
   exportActivityCsv,
   listActivity,
   listPolicies,
@@ -92,6 +93,11 @@ function ActivityAuditPanel({ activityId }: { activityId: string }) {
 }
 
 export function ActivityTab() {
+  const queryClient = useQueryClient();
+  const dismissal = useMutation({
+    mutationFn: dismissApproval,
+    onSettled: () => queryClient.invalidateQueries({ queryKey: ["actions", "activity"] }),
+  });
   const [searchParams, setSearchParams] = useSearchParams();
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
@@ -328,6 +334,7 @@ export function ActivityTab() {
 
       {exportError ? <ErrorNotice error={exportError} /> : null}
 
+      {dismissal.isError && <ErrorNotice error={dismissal.error} />}
       {activityQuery.isPending ? (
         <Loading label="Loading action activity" />
       ) : activityQuery.isError ? (
@@ -397,6 +404,16 @@ export function ActivityTab() {
                         <span className={`actions-badge actions-badge-${row.status}`}>
                           {ACTIVITY_STATUS_LABELS[row.status]}
                         </span>
+                        {row.status === "needs_approval" && (
+                          <button
+                            type="button"
+                            className="button button-secondary"
+                            disabled={dismissal.isPending}
+                            onClick={() => dismissal.mutate(row.id)}
+                          >
+                            Dismiss
+                          </button>
+                        )}
                       </td>
                     </tr>
                     {isExpanded && (

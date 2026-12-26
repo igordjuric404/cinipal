@@ -84,6 +84,8 @@ ACTIVITY_ALLOWLIST: dict[str, frozenset[str]] = {
     "action_proposed": frozenset({"type", "message_ts", "allowed", "action", "target", "param_names", "policy_reason"}),
     "action_approved": frozenset({"type", "click_source", "policy_reason"}),
     "action_rejected": frozenset({"type", "policy_reason"}),
+    "action_dismissed": frozenset({"type"}),
+    "action_expired": frozenset({"type"}),
     "action_executed": frozenset({"type", "action", "target", "http_status", "param_names", "policy_reason"}),
     "action_failed": frozenset({
         "type", "action", "target", "http_status", "param_names", "error_kind", "policy_reason",

@@ -110,16 +110,19 @@ _ACTIVITY_STATUS: dict[str, str] = {
     "action_executed": "executed",
     "action_failed": "failed",
     "action_unknown": "unknown",
+    "action_expired": "expired",
+    "action_dismissed": "dismissed",
 }
 
 _PROPOSAL_STATE_STATUS: dict[str, str] = {
-    "pending": "requested",
-    "approved": "approved",
-    "denied": "rejected",
+    "needs_approval": "requested",
+    "running": "approved",
+    "rejected": "rejected",
     "executed": "executed",
     "failed": "failed",
-    "unknown": "unknown",
-    "ended": "rejected",
+    "blocked": "blocked",
+    "dismissed": "dismissed",
+    "expired": "expired",
 }
 
 

@@ -67,6 +67,9 @@ export const setPolicy = (action: string, policy: PolicyMode) =>
 export const listActivity = (query: ActivityQuery = {}) =>
   api.get<Page<ActionActivity>>("/api/v1/actions/activity", query as Record<string, string | number | undefined>);
 
+export const dismissApproval = (id: string) =>
+  api.post<{ id: string; state: "dismissed" }>(`/api/v1/actions/approvals/${encodeURIComponent(id)}/dismiss`, {});
+
 export function activityCsvUrl(query: ActivityQuery = {}, source: "actions" | "audit" = "actions"): string {
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries(query)) {

@@ -140,6 +140,15 @@ describe("Actions page (M04-13)", () => {
     expect(within(table).getAllByRole("link", { name: "inv-1007" })[0]).toHaveAttribute("href", "/investigations/inv-1007");
   });
 
+  it("dismisses an approval from Activity and removes the decision control", async () => {
+    const { user } = renderApp("/actions?tab=activity", "admin");
+    const dismiss = await screen.findByRole("button", { name: "Dismiss" });
+    const row = dismiss.closest("tr")!;
+    await user.click(dismiss);
+    expect(await within(row).findByText("Dismissed")).toBeVisible();
+    expect(within(row).queryByRole("button", { name: "Dismiss" })).not.toBeInTheDocument();
+  });
+
   it("filters Activity by status, requester, integration and action, enforces 90-day range, and exports matching CSV", async () => {
     const { user } = renderApp("/actions?tab=activity", "admin");
     await screen.findByRole("table");

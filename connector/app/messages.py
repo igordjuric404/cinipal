@@ -590,6 +590,18 @@ def fix_proposal_message(
     blocks.append(DIVIDER)
     if decision is None:
         blocks.append({
+            **_section("cinipal_fix_status", "*Needs approval*"),
+            "accessory": {
+                "type": "static_select",
+                "action_id": "dismiss_fix",
+                "placeholder": {"type": "plain_text", "text": "More actions"},
+                "options": [{
+                    "text": {"type": "plain_text", "text": "Dismiss"},
+                    "value": proposal_id,
+                }],
+            },
+        })
+        blocks.append({
             "type": "actions",
             "block_id": "cinipal_fix_proposal",
             "elements": [

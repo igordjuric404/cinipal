@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from app.store import DEFAULT_ORG_ID, MemoryStore
 from app.store import audit as store_audit
+from app.store import investigations, proposals
 from control import activity as activity_mod
 from control.app import create_app
 from control.authz import check_route_permissions
@@ -287,6 +288,33 @@ def test_filter_query_for_each_status_requester_and_90_day_validation():
         activity_mod.query_activity(store, DEFAULT_ORG_ID, days=91, now=NOW)
     with pytest.raises(ValueError, match="Unknown status"):
         activity_mod.query_activity(store, DEFAULT_ORG_ID, status="bogus", now=NOW)
+
+
+def test_web_dismissal_records_person_and_refuses_repeat_or_missing_request(tmp_path):
+    org_id = DEFAULT_ORG_ID
+    store = MemoryStore()
+    inv = investigations.create_investigation(store, org_id, slack_channel_id="C1")
+    proposals.create_proposal(
+        store, org_id, proposal_id="prop-web", investigation_id=inv["id"], slack_channel_id="C1",
+        slack_ts="1.1", action="rebuild_price_cache", target="orders-sync", requested_at=NOW,
+    )
+    auth_store = MemoryAuthStore()
+    _seed_users(auth_store, org_id)
+    settings = _settings(tmp_path)
+    app = create_app(settings, auth_store, org_id, clock=lambda: NOW, audit_store=store)
+    path = "/api/v1/actions/approvals/prop-web/dismiss"
+    member = _login(app, settings, "member@acme.test", "member-pass-123")
+    assert member.post(path, headers={"X-CSRF-Token": member.cookies["cinipal_csrf"]}).status_code == 403
+    admin = _login(app, settings, "admin@acme.test", "admin-pass-123")
+    headers = {"X-CSRF-Token": admin.cookies["cinipal_csrf"]}
+    assert admin.post(path, headers=headers).json() == {"id": "prop-web", "state": "dismissed"}
+    assert admin.post(path, headers=headers).status_code == 409
+    assert admin.post(path.replace("prop-web", "missing"), headers=headers).status_code == 404
+    [event] = store_audit.list_audit_events(store, org_id, activity_type="action_dismissed")
+    row = proposals.get_proposal(store, org_id, "prop-web")
+    assert row["decided_by"] and event["actor_id"] == row["decided_by"]
+    assert event["actor_surface"] == "web"
+    assert admin.get("/api/v1/actions/activity?status=dismissed").json()["items"][0]["id"] == "prop-web"
 
 
 def test_activity_api_admin_only_filters_range_400_and_csv_parity(tmp_path):

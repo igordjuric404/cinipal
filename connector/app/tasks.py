@@ -24,6 +24,7 @@ from typing import Any, Callable
 from dbos import DBOS, SetEnqueueOptions, SetWorkflowID
 
 from . import agent
+from .actions import ActionState
 from .messages import redact
 from .store import StaleWorkerError
 from .store import investigations as store_investigations
@@ -244,9 +245,9 @@ class TaskManager:
             return gone
         if task["kind"] == "verify":
             state = self._proposal_state(task)
-            if state == "pending":
+            if state == ActionState.NEEDS_APPROVAL:
                 return parked
-            if state == "approved":
+            if state == ActionState.RUNNING:
                 return {**parked, "due": True, "run_id": fix_workflow_id(task)}
             self._close_undecided(task, state)
             return gone
@@ -270,7 +271,7 @@ class TaskManager:
     # ---------- decisions ----------
 
     def approved(self, task: dict) -> None:
-        """The proposal is `approved` in Postgres: run its task now."""
+        """The proposal is authorized to run in Postgres: run its task now."""
         if self.durable:
             self.wake(task["id"])
         else:
@@ -422,7 +423,8 @@ class TaskManager:
 
     def resume(self) -> None:
         """Pick up every open task. Called once at start, after DBOS runs and the judge is set."""
-        for row in store_proposals.list_proposals(self.store, self.org_id, state="pending"):
+        self.flow.expire_approvals()
+        for row in store_proposals.list_proposals(self.store, self.org_id, state=ActionState.NEEDS_APPROVAL):
             if self.fix_task(row["id"]) is None:  # proposed before this version
                 self.park_fix(row["slack_channel_id"], row["investigation_id"], row["id"])
         for task in self.list(states=store_tasks.OPEN_STATES):
@@ -446,9 +448,9 @@ class TaskManager:
                 self._lost(task)
         elif task["kind"] == "verify":
             state = self._proposal_state(task)
-            if task["state"] == "running" or state == "approved":
+            if task["state"] == "running" or state == ActionState.RUNNING:
                 threading.Thread(target=self.run_local, args=(task["id"],), daemon=True).start()
-            elif state != "pending":
+            elif state != ActionState.NEEDS_APPROVAL:
                 self._close_undecided(task, state)
         # Without DBOS, the judge watchdog reads the timer itself.
 
