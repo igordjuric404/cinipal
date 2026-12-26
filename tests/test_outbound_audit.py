@@ -15,6 +15,7 @@ from app.actions import ActionState, transition
 from app.eventlog import EventLog
 from app.store import DEFAULT_ORG_ID, MemoryStore, PostgresStore, create_org, migrate, proposals
 from app.store import audit as store_audit
+from conftest import enable_fix_writes
 
 pytestmark = pytest.mark.usefixtures("approvers")
 
@@ -160,6 +161,7 @@ def test_redirects_are_not_followed():
 ])
 def test_execute_records_the_orders_sync_call(monkeypatch, result, outcome, status):
     store = MemoryStore()
+    enable_fix_writes(store)
     slack = MagicMock()
     slack.chat_postMessage.return_value = {"ts": "1.2"}
     flow = flow_mod.Flow(slack, "UBOT", "BBOT", EventLog(store=store), store=store)

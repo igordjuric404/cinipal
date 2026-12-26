@@ -17,10 +17,12 @@ from app.eventlog import EventLog
 from app.store import (
     DEFAULT_ORG_ID,
     MemoryStore,
+    alerts,
     events,
     investigations,
     ledger,
     sessions,
+    write_access,
 )
 from app.store import limits as store_limits
 
@@ -352,6 +354,17 @@ def test_alert_at_auto_cap_skips_investigate_and_escalates_with_limit_reached(tm
 def test_alert_at_auto_cap_delegates_to_paging_adapter_when_configured(tmp_path):
     store = MemoryStore()
     store_limits.set_limit(store, DEFAULT_ORG_ID, "org", DEFAULT_ORG_ID, "auto", "day", 0)
+    connection_id = "f07fd78b-bedb-4267-9cb5-f39013d97853"
+    alert = alerts.put_memory_alert(store, {
+        "org_id": DEFAULT_ORG_ID, "connection_id": connection_id, "source_id": "alert",
+        "fingerprint": "fp", "action": "fire", "alert_time": None,
+    })
+    investigations.create_investigation(
+        store, DEFAULT_ORG_ID, slack_channel_id="C_ALERT_ADAPTER", thread_ts="", alert_record_id=alert["id"],
+    )
+    write_access.set_write_access(store, DEFAULT_ORG_ID, True, actor_id="admin")
+    write_access.set_alert_write_enabled(store, DEFAULT_ORG_ID, connection_id, True, actor_id="admin")
+    write_access.set_action_allowed(store, DEFAULT_ORG_ID, "page", True, actor_id="admin")
     slack = _FakeSlack({"C_ALERT_ADAPTER": "inc-0303-stale"})
     adapter = _FakePagingAdapter()
     flow = _make_flow(store, slack=slack, paging_adapter=adapter, tmp_path=tmp_path)
@@ -366,6 +379,20 @@ def test_alert_at_auto_cap_delegates_to_paging_adapter_when_configured(tmp_path)
     assert len(esc) == 1
     assert esc[0]["data"]["reason"] == "limit_reached"
     assert esc[0]["data"]["adapter"] == "fake_pagerduty"
+
+
+def test_alert_at_auto_cap_does_not_page_with_write_access_off(tmp_path):
+    store = MemoryStore()
+    store_limits.set_limit(store, DEFAULT_ORG_ID, "org", DEFAULT_ORG_ID, "auto", "day", 0)
+    slack = _FakeSlack({"C_ALERT_ADAPTER": "inc-0303-stale"})
+    adapter = _FakePagingAdapter()
+    flow = _make_flow(store, slack=slack, paging_adapter=adapter, tmp_path=tmp_path)
+    flow.start = lambda target, *args: target(*args)
+
+    flow.on_channel_created({"id": "C_ALERT_ADAPTER", "name": "inc-0303-stale"})
+
+    assert adapter.calls == []
+    assert any("Write access is off" in post["text"] for post in slack.posts)
 
 
 # ---------- AC 4: Grep-based test: no limits module imports or calls abort_run, cancel, or kill ----------
