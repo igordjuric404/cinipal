@@ -1,13 +1,46 @@
 #!/usr/bin/env bash
-# Read-only relevance search of the knowledge store. GET requests only.
+# Read-only knowledge access for agents. GET requests only.
 # Usage: cinipal-knowledge search '<query>' [--limit 5]
-# Output: one JSON object per hit: {"path":...,"title":...,"snippet":...}. Never full text.
+#        cinipal-knowledge skill <name>
+# Search output: one JSON object per hit: {"path":...,"title":...,"snippet":...}. Never full text.
+# Skill output: only the SKILL.md body. Supporting files of the skill folder are never read.
 set -euo pipefail
 
-usage() { echo "usage: cinipal-knowledge search '<query>' [--limit 5]" >&2; exit 2; }
+usage() {
+  echo "usage: cinipal-knowledge search '<query>' [--limit 5] | cinipal-knowledge skill <name>" >&2
+  exit 2
+}
 
 [ $# -ge 1 ] || usage
 command_name="$1"; shift
+
+if [ "$command_name" = "skill" ]; then
+  [ $# -eq 1 ] || usage
+  name="$1"
+  [ "${#name}" -le 64 ] && [[ "$name" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]] \
+    || { echo "refused: skill name must be lower case letters, digits and single hyphens" >&2; exit 2; }
+
+  # Unit tests point this at a directory of raw SKILL.md bodies named <name>.md.
+  if [ -n "${CINIPAL_KNOWLEDGE_FAKE_SKILLS:-}" ]; then
+    fake_file="${CINIPAL_KNOWLEDGE_FAKE_SKILLS%/}/${name}.md"
+    [ -r "$fake_file" ] || { echo "error: skill not found" >&2; exit 1; }
+    cat "$fake_file"
+    exit 0
+  fi
+
+  url="${KNOWLEDGE_SKILL_URL:-http://connector:8070/internal/knowledge/skills}"
+  token="${KNOWLEDGE_SEARCH_TOKEN:-}"
+  if [ -z "$token" ] && [ -r /kb/.knowledge-search-token ]; then
+    token="$(tr -d "\r\n" < /kb/.knowledge-search-token)"
+  fi
+  [[ "$url" =~ ^https?:// ]] || { echo "refused: knowledge skill URL is not http(s)" >&2; exit 2; }
+  [ -n "$token" ] || { echo "refused: no knowledge search token in /kb" >&2; exit 2; }
+  curl -sS --max-time 20 --fail-with-body "${url%/}/${name}" \
+    -H "Authorization: Bearer ${token}" \
+    || { echo "error: knowledge skill request failed" >&2; exit 1; }
+  exit 0
+fi
+
 [ "$command_name" = "search" ] || usage
 [ $# -ge 1 ] || usage
 query="$1"; shift
