@@ -89,6 +89,23 @@ def _visible(names) -> list[str]:
 
 # In the KB volume: {relative path: sha256 of the seed version last put there (or found equal)}.
 SEED_HASHES = ".seed-hashes.json"
+IMPORTED_MANIFEST = ".imported-paths.json"
+
+
+class ImportedDocumentError(PermissionError):
+    """Refuse in-app edits to an imported knowledge document (M09-03, REQ-KNW-028)."""
+
+
+def _imported_paths(kb_root: str) -> set[str]:
+    manifest = os.path.join(kb_root, IMPORTED_MANIFEST)
+    try:
+        with open(manifest, encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, list):
+            return {str(p) for p in data}
+    except (OSError, ValueError):
+        pass
+    return set()
 
 # sha256 of the earlier committed versions of seed files (from git, up to commit 659d9a2).
 # Only for a volume that has no SEED_HASHES file yet (made before it existed): a file that
@@ -497,6 +514,10 @@ def save_runbook(runbook_id: str, header: str, body: str, now: datetime, kb_dir:
     rel = runbook_rel(rid)
     path = os.path.join(kb_root, rel)
     with _WRITE_LOCK:
+        if rel in _imported_paths(kb_root):
+            raise ImportedDocumentError(
+                f"{rel} is imported from an external source and cannot be edited in-app (REQ-KNW-028)"
+            )
         if base is not None and runbook_sha(rid, kb_dir, store=store, org_id=org_id) != base:
             raise RunbookChanged(rel)
         history = None
