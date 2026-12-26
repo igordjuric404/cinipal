@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import shutil
 import urllib.error
 import uuid
 from datetime import datetime, timezone
@@ -27,7 +28,9 @@ from app.store import (
     proposals,
 )
 from app.store import audit as store_audit
+from common.crypto import EnvelopeCrypto, LocalFileKekProvider
 from conftest import enable_alert_writes, enable_fix_writes
+from secrets_store import SecretStore
 from tools.registry import InMemoryToolRegistry, seed_builtin_tools
 from test_outbound_audit import FakeResponse, FakeTransport, http_error
 
@@ -50,7 +53,7 @@ def world(request):
     return store, create_org(store, f"m01-05-{uuid.uuid4()}")["org_id"]
 
 
-def approve(world, response):
+def approve(world, response, tmp_path):
     """Approve a pending fix whose parameters and reason hold TOKEN. Returns (flow, proposal id, investigation id)."""
     store, org_id = world
     enable_fix_writes(store, org_id)
@@ -64,7 +67,17 @@ def approve(world, response):
     slack = MagicMock()
     slack.chat_postMessage.return_value = {"ts": "1.2"}
     slack.users_info.return_value = {"user": {"is_bot": False, "real_name": "Alice"}}
-    flow = flow_mod.Flow(slack, "UBOT", "BBOT", EventLog(store=store, org_id=org_id), store=store, org_id=org_id)
+    secrets = None if store.is_memory else SecretStore(
+        EnvelopeCrypto(LocalFileKekProvider(tmp_path / "demo.kek"), store), store,
+    )
+    flow = flow_mod.Flow(slack, "UBOT", "BBOT", EventLog(store=store, org_id=org_id), store=store, org_id=org_id,
+                         secret_store=secrets)
+    if secrets is not None:
+        connection = flow.connection_store.get_by_name(org_id, "orders-sync")
+        flow.connection_store.set_access_level(org_id, connection.id, "read_write")
+        flow.connection_store.record_health(org_id, connection.id, ok=True, status="healthy",
+                                            detail_redacted="fixture ready", latency_ms=0)
+        secrets.put(org_id, connection.id, "write", b"synthetic-connector-token")
     flow.outbound = outbound.OutboundClient(store, org_id, transport=FakeTransport(response))
     flow.agent_turn = MagicMock(return_value=None)
     message = json.dumps(M.fix_proposal_message(fix, proposal_id))
@@ -73,9 +86,9 @@ def approve(world, response):
     return flow, proposal_id, inv["id"]
 
 
-def test_approved_fix_content_is_in_history_only_and_joins_on_the_proposal_id(world):
+def test_approved_fix_content_is_in_history_only_and_joins_on_the_proposal_id(world, tmp_path):
     store, org_id = world
-    _, proposal_id, inv_id = approve(world, FakeResponse(200, f'{{"result":"no_op","out":"{TOKEN}"}}'.encode()))
+    _, proposal_id, inv_id = approve(world, FakeResponse(200, f'{{"result":"no_op","out":"{TOKEN}"}}'.encode()), tmp_path)
 
     rows = [r for r in store_audit.list_audit_events(store, org_id) if r["proposal_id"] == proposal_id]
     assert {r["activity_type"] for r in rows} >= {"action_approved", "integration_call", "action_result"}
@@ -93,10 +106,10 @@ def test_approved_fix_content_is_in_history_only_and_joins_on_the_proposal_id(wo
     assert entry["outcome"] == "executed"
 
 
-def test_failed_calls_are_in_history_too(world):
+def test_failed_calls_are_in_history_too(world, tmp_path):
     store, org_id = world
-    _, refused, _ = approve(world, urllib.error.URLError("refused"))
-    _, rejected, _ = approve(world, http_error(500))
+    _, refused, _ = approve(world, urllib.error.URLError("refused"), tmp_path)
+    _, rejected, _ = approve(world, http_error(500), tmp_path)
     [entry] = action_history.list_action_history(store, org_id, proposal_id=refused)
     assert entry["result"]["http_status"] is None and "refused" in entry["result"]["error"]
     assert entry["outcome"] == "unknown"
@@ -193,11 +206,11 @@ def test_action_history_records_one_row_from_request_to_decision(world, decision
         assert joined_row["action_id"] == proposal_id
 
 
-def test_unreadable_response_body_leaves_the_fix_outcome_unknown(world):
+def test_unreadable_response_body_leaves_the_fix_outcome_unknown(world, tmp_path):
     store, org_id = world
     response = FakeResponse(200)
     response.read = MagicMock(side_effect=TimeoutError("slow"))
-    flow, proposal_id, _ = approve(world, response)
+    flow, proposal_id, _ = approve(world, response, tmp_path)
     assert proposals.get_proposal(store, org_id, proposal_id)["outcome"] == "unknown"
     [entry] = action_history.list_action_history(store, org_id, proposal_id=proposal_id)
     assert entry["result"] == {"http_status": 200, "body": ""}
@@ -266,10 +279,16 @@ def test_upgrade_of_a_database_that_already_has_audit_rows(tmp_path):
     with psycopg.connect(url, autocommit=True) as admin:
         admin.execute(f"CREATE DATABASE {name}")
     try:
-        for path in MIGRATIONS.glob("*.sql"):
-            if path.name not in ("0105_action_history.sql", "0309_action_history_records.sql"):
-                text = path.read_text(encoding="utf-8").split("-- M01-05:")[0]
+        migrations = sorted(MIGRATIONS.glob("*.sql"))
+        for path in migrations:
+            version = path.name.split("_", 1)[0]
+            if version > "0607" or version in {"0105", "0309"}:
+                continue
+            if version == "0607":
+                text = path.read_text(encoding="utf-8").split("-- M01-05:", 1)[0]
                 (tmp_path / path.name).write_text(text, encoding="utf-8")
+            else:
+                shutil.copyfile(path, tmp_path / path.name)
         event_id = str(uuid.uuid4())
         with psycopg.connect(url, dbname=name) as conn:
             migrate.apply_migrations(conn, tmp_path)
@@ -280,9 +299,12 @@ def test_upgrade_of_a_database_that_already_has_audit_rows(tmp_path):
                 (event_id, DEFAULT_ORG_ID),
             )
             conn.commit()
-            assert migrate.apply_migrations(conn) == ["0105", "0309"]
+            for path in migrations:
+                shutil.copyfile(path, tmp_path / path.name)
+            assert migrate.apply_migrations(conn, tmp_path)[:2] == ["0105", "0309"]
             row = conn.execute("SELECT proposal_id, dedupe_key::text, investigation_id FROM audit_events").fetchone()
             assert row == ("prop-old", event_id, None)
+            assert migrate.apply_migrations(conn, tmp_path) == []
             conn.commit()
     finally:
         with psycopg.connect(url, autocommit=True) as admin:

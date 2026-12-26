@@ -10,7 +10,7 @@ from pathlib import Path
 from common.crypto import EnvelopeCrypto, kek_provider_from_env
 from secrets_store import SecretStore
 
-from tools.registry import AGENT_READ_TOOLS, DEMO_CONNECTION_IDS
+from tools.registry import AGENT_READ_TOOLS, DEMO_CONNECTION_IDS, builtin_connection_id
 
 from .orders_sync import OrdersSyncPlugin
 from .store import (
@@ -43,12 +43,14 @@ def execution_secret_store(store) -> SecretStore | None:
     return SecretStore(EnvelopeCrypto(provider, store), store)
 
 
-def _ensure_connection(store: ConnectionStoreBase, org_id: str, connection_id: str, name: str,
+def _ensure_connection(store: ConnectionStoreBase, org_id: str, base_id: str, name: str,
                        plugin: str, config: dict,
                        scope_text: str = "") -> ConnectionRecord:
-    existing = store.get_connection(connection_id, org_id=org_id)
-    if existing is not None:
-        return existing
+    connection_id = builtin_connection_id(base_id, org_id)
+    for candidate in dict.fromkeys((connection_id, base_id)):
+        existing = store.get_connection(candidate, org_id=org_id)
+        if existing is not None:
+            return existing
     try:
         return store.create_connection(
             org_id, name, plugin, (), config, write_enabled=False, connection_id=connection_id,
@@ -68,7 +70,7 @@ def ensure_demo_connections(
     *,
     secret_store: SecretStore | None = None,
 ) -> list[ConnectionRecord]:
-    """Create the fixed-id demo connection rows once.
+    """Create the organization's demo connection rows once.
 
     Backfill legacy rows without a URL, and grant synthetic demo write access once (D22).
     """

@@ -8,6 +8,7 @@ from tools.registry import (
     ToolKind,
     ToolPermission,
     ToolRecord,
+    builtin_connection_id,
     coerce_permission,
     demo_fix_action_view,
 )
@@ -173,7 +174,10 @@ def blocked_read_tools(
     """Names of the built-in read tools the next agent turn must not get (REQ-GOV-020)."""
     blocked = []
     for read in AGENT_READ_TOOLS:
-        tool = registry.find_by_name(org_id, read.connection_id, read.name)
+        scoped = builtin_connection_id(read.connection_id, org_id)
+        tool = registry.find_by_name(org_id, scoped, read.name)
+        if tool is None and scoped != read.connection_id:
+            tool = registry.find_by_name(org_id, read.connection_id, read.name)
         if tool is None:
             continue
         override = override_lookup(tool, override_task_id) if override_lookup and override_task_id else None

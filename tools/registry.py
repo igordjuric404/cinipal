@@ -546,7 +546,10 @@ class PostgresToolRegistry(ToolRegistryBase):
         if tool_id is None:
             return None
         clauses = ["id = %s"]
-        params: list[Any] = [str(tool_id)]
+        try:
+            params: list[Any] = [uuid.UUID(str(tool_id))]
+        except ValueError:
+            return None
         if org_id is not None:
             clauses.append("org_id = %s")
             params.append(org_id)
@@ -731,8 +734,16 @@ def demo_fix_risk_level(action: str, proposed: str | None) -> str:
     return max(baseline, proposed, key=levels.index) if proposed in levels else baseline
 
 
-def demo_connection_id(service: str | None) -> str | None:
-    return DEMO_CONNECTION_IDS.get(str(service or ""))
+def builtin_connection_id(base_id: str, org_id: str) -> str:
+    """Derive a stable ID per organization, preserving the default organization's IDs."""
+    if org_id == DEFAULT_ORG_ID:
+        return base_id
+    return str(uuid.uuid5(uuid.UUID(base_id), org_id))
+
+
+def demo_connection_id(service: str | None, org_id: str = DEFAULT_ORG_ID) -> str | None:
+    base_id = DEMO_CONNECTION_IDS.get(str(service or ""))
+    return builtin_connection_id(base_id, org_id) if base_id else None
 
 
 def _demo_input_schema(param: str | None) -> dict:
@@ -748,11 +759,12 @@ def _demo_input_schema(param: str | None) -> dict:
     }
 
 
-def demo_tool_specs(org_id: str = DEFAULT_ORG_ID) -> list[ToolSpec]:
+def demo_tool_specs(org_id: str = DEFAULT_ORG_ID, *, connection_ids: Mapping[str, str] | None = None) -> list[ToolSpec]:
+    connection_ids = connection_ids or {}
     return [
         ToolSpec(
             org_id=org_id,
-            connection_id=DEMO_CONNECTION_IDS[tool.service],
+            connection_id=connection_ids.get(tool.service) or builtin_connection_id(DEMO_CONNECTION_IDS[tool.service], org_id),
             name=tool.name,
             kind=ToolKind.WRITE,
             classified_by=ClassifiedBy.PLUGIN,
@@ -763,9 +775,9 @@ def demo_tool_specs(org_id: str = DEFAULT_ORG_ID) -> list[ToolSpec]:
     ]
 
 
-def seed_demo_tools(registry, org_id: str = DEFAULT_ORG_ID) -> list[ToolRecord]:
+def seed_demo_tools(registry, org_id: str = DEFAULT_ORG_ID, *, connection_ids: Mapping[str, str] | None = None) -> list[ToolRecord]:
     """Idempotently register the six demo write actions in a registry."""
-    return [registry.register(spec) for spec in demo_tool_specs(org_id)]
+    return [registry.register(spec) for spec in demo_tool_specs(org_id, connection_ids=connection_ids)]
 
 
 # The agent's own read commands. `allow_rule` is the matching --allowedTools entry in
@@ -785,11 +797,12 @@ AGENT_READ_TOOLS = (
 )
 
 
-def agent_read_tool_specs(org_id: str = DEFAULT_ORG_ID) -> list[ToolSpec]:
+def agent_read_tool_specs(org_id: str = DEFAULT_ORG_ID, *, connection_ids: Mapping[str, str] | None = None) -> list[ToolSpec]:
+    connection_ids = connection_ids or {}
     return [
         ToolSpec(
             org_id=org_id,
-            connection_id=tool.connection_id,
+            connection_id=connection_ids.get(tool.name) or builtin_connection_id(tool.connection_id, org_id),
             name=tool.name,
             kind=ToolKind.READ,
             classified_by=ClassifiedBy.PLUGIN,
@@ -799,10 +812,10 @@ def agent_read_tool_specs(org_id: str = DEFAULT_ORG_ID) -> list[ToolSpec]:
     ]
 
 
-def seed_builtin_tools(registry, org_id: str = DEFAULT_ORG_ID) -> list[ToolRecord]:
+def seed_builtin_tools(registry, org_id: str = DEFAULT_ORG_ID, *, connection_ids: Mapping[str, str] | None = None) -> list[ToolRecord]:
     """Idempotently register every built-in tool: the demo writes and the agent's reads."""
-    reads = [registry.register(spec) for spec in agent_read_tool_specs(org_id)]
-    return seed_demo_tools(registry, org_id) + reads
+    reads = [registry.register(spec) for spec in agent_read_tool_specs(org_id, connection_ids=connection_ids)]
+    return seed_demo_tools(registry, org_id, connection_ids=connection_ids) + reads
 
 
 def demo_fix_action_view() -> dict[str, dict]:

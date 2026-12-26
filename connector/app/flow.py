@@ -197,8 +197,8 @@ class Flow:
         self.tool_overrides = overrides_for_store(self.store)
         self.setup_required_integrations = setup_required_integrations
         if tool_registry is None:
-            ensure_builtin_connections_for_store(self.store, org_id, secret_store=self.secret_store)
-            seed_builtin_tools(self.tool_registry, org_id)
+            builtins = ensure_builtin_connections_for_store(self.store, org_id, secret_store=self.secret_store)
+            seed_builtin_tools(self.tool_registry, org_id, connection_ids={row.name: row.id for row in builtins})
         self.policy_store = policy_store or policy_store_for_store(self.store)
         if policy_store is None:
             seed_default_policies(self.policy_store, org_id, registry=self.tool_registry)
@@ -3199,8 +3199,11 @@ class Flow:
     def _resolve_tool_for_plan(self, plan: dict):
         """Resolve a fix plan to its registered ToolRecord (or action name fallback)."""
         action_name = str(plan.get("action") or "")
-        connection_id = demo_connection_id(plan.get("service"))
-        if connection_id:
+        service = plan.get("service")
+        scoped = demo_connection_id(service, self.org_id)
+        if scoped is None:
+            return action_name
+        for connection_id in dict.fromkeys((scoped, demo_connection_id(service))):
             row = self.tool_registry.find_by_name(self.org_id, connection_id, action_name)
             if row is not None:
                 return row
@@ -3679,7 +3682,7 @@ class Flow:
                     approved_by=user_id,
                     connection_id=(
                         connection.id if connection is not None
-                        else stored_row["connection_id"] or demo_connection_id(plan["service"])
+                        else stored_row["connection_id"] or demo_connection_id(plan["service"], self.org_id)
                     ),
                     plugin_id=plugin_id,
                     config=connection_config,

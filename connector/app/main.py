@@ -136,7 +136,7 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
     if write_secrets is not None and getattr(store, "crypto", None) is None:
         store.crypto = write_secrets.crypto
     builtin_connections = ensure_builtin_connections_for_store(store, org_id, secret_store=write_secrets)
-    seed_builtin_tools(tool_registry, org_id)
+    seed_builtin_tools(tool_registry, org_id, connection_ids={row.name: row.id for row in builtin_connections})
     policy_store = policy_store_for_store(store)
     seed_default_policies(policy_store, org_id, registry=tool_registry)
     if connection_store is None and not getattr(store, "is_memory", False):
