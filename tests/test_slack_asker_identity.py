@@ -7,7 +7,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from connector.app.slack_mentions import UNLINKED_ASKER_MESSAGE, SlackMentionRouter  # noqa: E402
+from app.slack_mentions import UNLINKED_ASKER_MESSAGE, SlackMentionRouter  # noqa: E402
 from tests.test_slack_mentions import FakeSlackClient  # noqa: E402
 
 ORG_ID = "00000000-0000-0000-0000-000000000001"

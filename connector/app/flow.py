@@ -182,7 +182,8 @@ class Flow:
         self.outbound = OutboundClient(self.store, org_id)
         self.actor_client = actor_client
         self.require_confirmed_slack_approval = (
-            env_flag("CINIPAL_REQUIRE_CONFIRMED_SLACK_APPROVAL", False)
+            (bool(os.environ.get("CINIPAL_RUNTIME_DATABASE_URL", "").strip())
+             or env_flag("CINIPAL_REQUIRE_CONFIRMED_SLACK_APPROVAL", False))
             if require_confirmed_slack_approval is None
             else bool(require_confirmed_slack_approval)
         )
@@ -377,8 +378,8 @@ class Flow:
 
     def close_investigations(self, cid: str) -> None:
         """The incident of this channel is over: its open investigations close (M04-09 retention)."""
-        for inv in store_investigations.list_investigations(self.store, self.org_id):
-            if inv.get("slack_channel_id") == cid and inv.get("closed_at") is None:
+        for inv in store_investigations.list_investigations(self.store, self.org_id, slack_channel_id=cid):
+            if inv.get("closed_at") is None:
                 store_investigations.update_investigation(
                     self.store, self.org_id, inv["id"], status="closed", closed_at=datetime.now(timezone.utc),
                 )
@@ -401,14 +402,15 @@ class Flow:
     def restore(self) -> None:
         """After a restart: restore investigations, sessions and handled mentions from Postgres."""
         inv_to_slack: dict[str, tuple[str, str]] = {}
-        for inv in store_investigations.list_investigations(self.store, self.org_id):
+        active = store_investigations.resumable_slack_investigations(self.store, self.org_id)
+        for inv, _ in active:
             cid = inv.get("slack_channel_id")
             tts = inv.get("thread_ts")
             if cid is not None and tts is not None:
                 self.investigations[(cid, tts)] = inv["id"]
                 inv_to_slack[inv["id"]] = (cid, tts)
 
-        for sess in store_sessions.list_sessions(self.store, self.org_id):
+        for sess in sorted((sess for _, sess in active if sess), key=lambda row: row["updated_at"], reverse=True):
             inv_id = sess["investigation_id"]
             if inv_id not in self.session_rows:
                 self.session_rows[inv_id] = sess["id"]
@@ -422,12 +424,11 @@ class Flow:
                 if owner_uid and (tts == "" or cid not in self.session_owners):
                     self.session_owners[cid] = owner_uid
 
-        current_reruns: dict[str, str] = {}
-        for inv in store_investigations.list_investigations(self.store, self.org_id):  # newest first
+        current_reruns: dict[str, tuple[str, dict]] = {}
+        for inv, sess in active:  # newest first
             cid = inv.get("slack_channel_id")
             if not cid or inv.get("thread_ts") is not None or not inv.get("parent_investigation_id"):
                 continue
-            sess = store_sessions.get_latest_session(self.store, self.org_id, inv["id"])
             if sess:  # a refused re-run has no session
                 current_reruns.setdefault(cid, (inv["id"], sess))
         for cid, (inv_id, sess) in current_reruns.items():
@@ -442,7 +443,9 @@ class Flow:
             self.channel_settings[row["channel_id"]] = row
             table_setting_channels.add(row["channel_id"])
 
-        for ev in store_events.list_events(self.store, self.org_id):
+        for ev in store_events.list_events(self.store, self.org_id,
+                                           event_types=("agent_started", "ask_received", "ask_outside",
+                                                        "investigation_refused", "channel_setting", "summary_posted")):
             cid, data = ev.get("incident_id") or "", ev.get("data") or {}
             if ev.get("type") == "agent_started":
                 if data.get("session_id") and cid not in self.sessions:
@@ -1740,6 +1743,29 @@ class Flow:
             input_obj["memories"] = memories
         self._add_page_criteria(input_obj, inv_id)
         return input_obj
+
+    def run_standalone_triage(self, inv_id: str, name: str, text: str, mode: str) -> dict:
+        inputs = self._triage_input(inv_id, name, text, inv_id, {"filter_mode": mode}, self.earlier_findings(exclude_id=inv_id))
+        result = self.agent_turn(inv_id, "triage", "", inputs, investigation_id=inv_id) or {}
+        if not result.get("ok"):
+            return {"ok": False, "error": result.get("error") or "Triage failed"}
+        body = verify.redact_result(result.get("result") or {})
+        outcome = body.get("outcome")
+        if outcome in ("silence", "group", "route", "deeper"):
+            store_investigations.set_triage_outcome(self.store, self.org_id, inv_id, outcome, M.redact(body.get("reason") or ""))
+        self.events.add(inv_id, "triage_posted", {"outcome": outcome, "investigation_mode": mode}, investigation_id=inv_id)
+        if mode == "adaptive" and depth.triage_should_escalate(body):
+            return {"ok": True, "triage_only": False}
+        summary = str(body.get("summary") or body.get("reason") or body.get("verdict") or "Triage completed")
+        milestones.record_report_revision(self.store, self.org_id, inv_id,
+                                          {"root_cause": {"summary": summary}}, reason="initial")
+        session = store_sessions.get_latest_session(self.store, self.org_id, inv_id)
+        if session and session["status"] == "running":
+            if result.get("session_id"):
+                store_sessions.set_agent_session_id(self.store, self.org_id, session["id"], result["session_id"])
+            store_sessions.transition_session(self.store, self.org_id, session["id"], "idle")
+        store_investigations.complete_channel_less(self.store, self.org_id, inv_id)
+        return {"ok": True, "triage_only": True}
 
     def _alert_record_from_text(self, alert_text, route):
         reference = route.get("alert_record_id")

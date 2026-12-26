@@ -141,6 +141,8 @@ class AlertFilter:
 
 
 class AlertStore(Protocol):
+    def credential_transaction(self): ...
+
     def create_connection(
         self,
         org_id: str,
@@ -159,7 +161,7 @@ class AlertStore(Protocol):
         poll_config: dict[str, Any] | None = None,
     ) -> AlertConnection: ...
 
-    def get_connection(self, org_id: str, connection_id: str) -> AlertConnection | None: ...
+    def get_connection(self, org_id: str, connection_id: str, *, lock: bool = False) -> AlertConnection | None: ...
 
     def list_connections(self, org_id: str) -> list[AlertConnection]: ...
 
@@ -493,12 +495,15 @@ class MemoryAlertStore:
     """In-memory alert connection and alert store for unit tests."""
 
     def __init__(self) -> None:
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._connections: dict[str, AlertConnection] = {}
         self._alerts: dict[str, AlertRecord] = {}
         self._filters: dict[str, AlertFilter] = {}
         self._filter_matches: dict[tuple[str, str], datetime] = {}
         self._dedupe: dict[tuple[str, str, str, str, datetime], str] = {}
+
+    def credential_transaction(self):
+        return self._lock
 
     def create_connection(
         self,
@@ -551,7 +556,7 @@ class MemoryAlertStore:
             self._connections[cid] = conn
         return conn
 
-    def get_connection(self, org_id: str, connection_id: str) -> AlertConnection | None:
+    def get_connection(self, org_id: str, connection_id: str, *, lock: bool = False) -> AlertConnection | None:
         with self._lock:
             conn = self._connections.get(connection_id)
             if conn is None or conn.org_id != org_id:
@@ -924,6 +929,9 @@ class PostgresAlertStore:
     def __init__(self, db) -> None:
         self.db = db
 
+    def credential_transaction(self):
+        return self.db.transaction()
+
     def create_connection(
         self,
         org_id: str,
@@ -976,16 +984,18 @@ class PostgresAlertStore:
             ).fetchone()
         return _row_to_connection(row)
 
-    def get_connection(self, org_id: str, connection_id: str) -> AlertConnection | None:
+    def get_connection(self, org_id: str, connection_id: str, *, lock: bool = False) -> AlertConnection | None:
         cid = _valid_uuid(connection_id)
         if cid is None:
             return None
+        locking = "FOR UPDATE" if lock else ""
         with self.db.connection() as conn:
             row = conn.execute(
                 f"""
                 SELECT {_CONNECTION_COLUMNS}
                 FROM alert_connections
                 WHERE org_id = %s AND id = %s
+                {locking}
                 """,
                 (org_id, cid),
             ).fetchone()

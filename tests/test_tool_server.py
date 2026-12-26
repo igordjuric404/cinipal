@@ -17,8 +17,8 @@ import pytest
 import uvicorn
 
 from common.crypto import EnvelopeCrypto, LocalFileKekProvider
-from connector.app.store import MemoryStore
-from connector.app.store.ledger import list_evidence_by_investigation, list_tool_calls
+from app.store import MemoryStore
+from app.store.ledger import list_evidence_by_investigation, list_tool_calls
 from connectors.store import DestinationNotApprovedError, InMemoryConnectionStore
 from gateway.http import EgressConfig, EgressDeniedError
 from secrets_store.store import MemorySecretRepo, SecretStore

@@ -3,6 +3,7 @@ import type { PageModule } from "../../app/pages";
 import { PageHeader } from "../../ui/PageHeader";
 import { ActivityTab } from "./ActivityTab";
 import { ApprovalsTab } from "./ApprovalsTab";
+import { ProductionPolicies } from "./ProductionPolicies";
 import { PoliciesTab } from "./PoliciesTab";
 import "./actions.css";
 
@@ -71,7 +72,7 @@ function ActionsPage() {
 
       {activeTab === "policies" ? (
         <div id="actions-panel-policies" role="tabpanel" aria-labelledby="actions-tab-policies">
-          <PoliciesTab />
+          {__MOCK_API__ ? <PoliciesTab /> : <ProductionPolicies />}
         </div>
       ) : activeTab === "activity" ? (
         <div id="actions-panel-activity" role="tabpanel" aria-labelledby="actions-tab-activity">

@@ -25,12 +25,14 @@ from app.store import (
     proposals,
 )
 from app.store import audit as store_audit
+from common.crypto import EnvelopeCrypto, LocalFileKekProvider
 from control.app import create_app
 from control.authz import check_route_permissions
 from control.passwords import hash_password
 from control.settings import Settings
 from control.store import MemoryAuthStore
 from fastapi.testclient import TestClient
+from secrets_store import SecretStore
 from test_outbound_audit import FakeResponse, FakeTransport, http_error
 
 pytestmark = pytest.mark.usefixtures("approvers")
@@ -51,12 +53,24 @@ def world(request):
     return store, create_org(store, f"m12-01-{uuid.uuid4()}")["org_id"]
 
 
-def _make_flow(store, org_id, transport):
+def _make_flow(store, org_id, transport, tmp_path=None):
     enable_fix_writes(store, org_id)
     slack = MagicMock()
     slack.chat_postMessage.return_value = {"ts": "1.2"}
     slack.users_info.return_value = {"user": {"is_bot": False, "real_name": "Alice"}}
-    flow = flow_mod.Flow(slack, "UBOT", "BBOT", EventLog(store=store, org_id=org_id), store=store, org_id=org_id)
+    secrets = None if store.is_memory else SecretStore(
+        EnvelopeCrypto(LocalFileKekProvider(tmp_path / "action-audit.kek"), store), store,
+    )
+    flow = flow_mod.Flow(slack, "UBOT", "BBOT", EventLog(store=store, org_id=org_id),
+                         store=store, org_id=org_id, secret_store=secrets)
+    if secrets is not None:
+        connection = flow.connection_store.get_by_name(org_id, "orders-sync")
+        flow.connection_store.set_access_level(org_id, connection.id, "read_write")
+        flow.connection_store.record_health(org_id, connection.id, ok=True, status="healthy",
+                                            detail_redacted="fixture ready", latency_ms=0)
+        secrets.put(org_id, connection.id, "write", b"synthetic-action-audit-token")
+        tool = flow._resolve_tool_for_plan({"action": "rebuild_price_cache", "service": "orders-sync"})
+        assert flow._has_write_credential(tool, connection)
     flow.outbound = outbound.OutboundClient(store, org_id, transport=transport)
     flow.agent_turn = MagicMock(return_value={"result": {"recovered": True}})
     flow._wait_for_alert_stopped = MagicMock(return_value=False)
@@ -228,11 +242,11 @@ def test_tool_permissions_updated_emits_one_pair_per_changed_field_only(world):
     ],
 )
 def test_execute_splits_timeout_unknown_vs_connection_refused_failed_without_retry(
-    world, exc, expected_outcome, expected_activity
+    world, exc, expected_outcome, expected_activity, tmp_path
 ):
     store, org_id = world
     transport = FakeTransport(exc)
-    flow, slack = _make_flow(store, org_id, transport)
+    flow, slack = _make_flow(store, org_id, transport, tmp_path)
     channel, pid, inv = _seed_pending_proposal(store, org_id)
 
     flow.on_click({"actions": [{"value": pid}], "user": {"id": "U_APPROVER"}}, approve=True)
@@ -281,10 +295,10 @@ def test_execute_http_status_outcomes(status, expected_outcome):
     assert rows[0]["credential_used"] == "orders_sync_internal"
 
 
-def test_action_history_groups_by_proposal_id(world):
+def test_action_history_groups_by_proposal_id(world, tmp_path):
     store, org_id = world
     transport_ok = FakeTransport(FakeResponse(200, b'{"result":"applied"}'))
-    flow_ok, _ = _make_flow(store, org_id, transport_ok)
+    flow_ok, _ = _make_flow(store, org_id, transport_ok, tmp_path)
     c1, p1, inv1 = _seed_pending_proposal(
         store, org_id, trigger_class="human", trigger_source="slack_mention", starter_id="U_STARTER", alert_record_id=None
     )
@@ -295,7 +309,7 @@ def test_action_history_groups_by_proposal_id(world):
     flow_ok.on_click({"actions": [{"value": p1}], "user": {"id": "U_ADMIN"}}, approve=True)
 
     transport_to = FakeTransport(socket.timeout("timed out"))
-    flow_to, _ = _make_flow(store, org_id, transport_to)
+    flow_to, _ = _make_flow(store, org_id, transport_to, tmp_path)
     c2, p2, inv2 = _seed_pending_proposal(store, org_id, alert_record_id="alert-77")
     flow_to.on_click({"actions": [{"value": p2}], "user": {"id": "U_ADMIN2"}}, approve=True)
 

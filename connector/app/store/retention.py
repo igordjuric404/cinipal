@@ -278,11 +278,26 @@ def _purge_pages(conn, table, key, where, params):
 
 def due_investigations(conn, org_id, cutoff):
     return conn.execute(
-        """SELECT id, closed_at, COALESCE(slack_channel_id, id::text) AS channel FROM investigations
-           WHERE org_id = %s AND raw_purged_at IS NULL AND closed_at <= %s
-           ORDER BY closed_at, id LIMIT %s FOR UPDATE SKIP LOCKED""",
+        """SELECT i.id, i.closed_at, COALESCE(i.slack_channel_id, i.id::text) AS channel,
+                  COALESCE(b.volume_name, 'cinipal-agent-state-' || i.id) AS volume_name
+           FROM investigations i LEFT JOIN sandboxes b ON b.org_id = i.org_id AND b.investigation_id = i.id
+           WHERE i.org_id = %s AND i.raw_purged_at IS NULL AND i.closed_at <= %s
+           ORDER BY i.closed_at, i.id LIMIT %s FOR UPDATE OF i SKIP LOCKED""",
         (org_id, cutoff, RETENTION_BATCH),
     ).fetchall()
+
+
+def untracked_closed_sandboxes(conn, org_id, cutoff):
+    """Reconcile assigned volumes even if their investigation was purged by an older worker."""
+    return conn.execute("""SELECT b.volume_name, max(i.closed_at) AS closed_at FROM sandboxes b
+                           JOIN investigations i ON i.org_id = b.org_id AND i.id = b.investigation_id
+                           WHERE b.org_id = %s AND b.volume_name LIKE 'cinipal-agent-state-%%'
+                             AND NOT EXISTS (SELECT 1 FROM retention_work w WHERE w.org_id = b.org_id
+                                             AND w.kind = 'volume' AND w.target = b.volume_name)
+                             AND NOT EXISTS (SELECT 1 FROM retention_volume_watermarks w WHERE w.org_id = b.org_id
+                                             AND w.target = b.volume_name AND w.last_activity >= i.closed_at)
+                           GROUP BY b.volume_name HAVING count(*) = count(i.closed_at) AND max(i.closed_at) <= %s
+                           ORDER BY max(i.closed_at), b.volume_name LIMIT %s""", (org_id, cutoff, RETENTION_BATCH)).fetchall()
 
 
 def closed_channels(conn, org_id, channels, cutoff):
@@ -329,9 +344,11 @@ def locked_volume_cleanup_activity(conn, org_id, target, *, raw_cutoff, idle_cut
     key = target.removeprefix("cinipal-agent-state-")
     if key == target:
         return None
-    investigations = conn.execute("""SELECT id, status, created_at, closed_at FROM investigations
-                                     WHERE org_id = %s AND (id::text = %s OR COALESCE(slack_channel_id, id::text) = %s)
-                                     ORDER BY id FOR UPDATE""", (org_id, key, key)).fetchall()
+    investigations = conn.execute("""SELECT i.id, i.status, i.created_at, i.closed_at FROM investigations i
+                                     WHERE i.org_id = %s AND (i.id::text = %s OR i.slack_channel_id = %s OR EXISTS (
+                                         SELECT 1 FROM sandboxes b WHERE b.org_id = i.org_id AND b.investigation_id = i.id
+                                         AND b.volume_name = %s)) ORDER BY i.id FOR UPDATE""",
+                                  (org_id, key, key, target)).fetchall()
     if not investigations or any(row["status"] == "stopping" for row in investigations):
         return None
     sessions = conn.execute("""SELECT status, updated_at FROM sessions WHERE org_id = %s AND investigation_id = ANY(%s)

@@ -344,6 +344,8 @@ def queue_followup(flow, investigation_id, *, question, asked_by, actor_role, re
     require_stop_or_follow_up(flow, inv, asked_by, actor_role)
     if inv["status"] == "stopping":
         raise ValueError("The investigation is still stopping.")
+    if inv["status"] == "paused_spend":
+        raise ValueError("The investigation is awaiting spend review.")
     return store_revisions.enqueue_followup(
         flow.store, flow.org_id, inv["id"], question=question, asked_by=asked_by, request_key=request_key,
     )

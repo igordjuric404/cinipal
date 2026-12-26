@@ -41,15 +41,12 @@ HTTPProbe = Callable[[str, float], tuple[bool, str]]
 
 
 def _messages_redact(text: str) -> str:
-    for mod_name in ("connector.app.messages", "app.messages"):
-        try:
-            mod = __import__(mod_name, fromlist=["redact"])
-            fn = getattr(mod, "redact", None)
-            if callable(fn):
-                return fn(text)
-        except Exception:
-            continue
-    return text
+    try:
+        from app.messages import redact
+
+        return redact(text)
+    except Exception:
+        return text
 
 
 def sanitize_detail(text: str) -> str:

@@ -284,6 +284,10 @@ class SeededActorClient:
 def actor_client_from_env() -> ControlActorClient | SeededActorClient | None:
     url = os.environ.get("CINIPAL_CONTROL_URL", "").strip()
     key = os.environ.get("CINIPAL_CONNECTOR_SERVICE_KEY", "").strip()
+    if os.environ.get("CINIPAL_RUNTIME_DATABASE_URL", "").strip():
+        if not key:
+            raise RuntimeError("Production Slack identity resolution requires CINIPAL_CONNECTOR_SERVICE_KEY.")
+        return ControlActorClient(url or "http://web:3100", key)
     client: ControlActorClient | None = ControlActorClient(url, key) if url else None
     if os.environ.get("E2E_TEST_HOOKS", "0") == "1":
         raw_seed = os.environ.get("CINIPAL_E2E_SEED_SLACK_USERS", "").strip()

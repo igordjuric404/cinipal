@@ -9,7 +9,7 @@ from unittest import mock
 
 import pytest
 
-from connector.app import agent
+from app import agent
 from tools.tokens import verify_turn_token
 
 REPO = pathlib.Path(__file__).resolve().parent.parent

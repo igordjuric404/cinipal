@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
-import { type Connection, type ConnectionHealth, listConnections } from "../../api/connections";
+import { type Connection, type ConnectionHealth, listConnections, listConnectionCapabilities } from "../../api/connections";
 import type { PageModule } from "../../app/pages";
 import { can, useMe } from "../../auth/session";
 import { PageHeader } from "../../ui/PageHeader";
@@ -9,7 +9,7 @@ import { ConnectForm } from "./ConnectForm";
 import { ConnectionCard } from "./ConnectionCard";
 import { IntegrationDetailDrawer } from "./IntegrationDetailDrawer";
 import { OpsPanels } from "./OpsPanels";
-import { getVendorAdapter, HEALTH_META, VENDOR_ADAPTERS, type VendorAdapter } from "./vendors";
+import { getVendorAdapter, HEALTH_META, VENDOR_ADAPTERS, PRODUCTION_ADAPTERS, type VendorAdapter } from "./vendors";
 import "./integrations.css";
 
 type HealthFilter = "all" | ConnectionHealth;
@@ -27,8 +27,15 @@ function IntegrationsPage() {
   const [adapterSearch, setAdapterSearch] = useState("");
   const [bannerMessage, setBannerMessage] = useState<string | null>(null);
 
-  const adapterCategories = ["All", ...Array.from(new Set(VENDOR_ADAPTERS.map((a) => a.category)))];
-  const visibleAdapters = VENDOR_ADAPTERS.filter((adapter) => {
+  const capabilities = useQuery({
+    queryKey: ["connection-capabilities"],
+    queryFn: listConnectionCapabilities,
+    enabled: canManage && !__MOCK_API__,
+  });
+  const adapters = __MOCK_API__ ? VENDOR_ADAPTERS : PRODUCTION_ADAPTERS.filter((adapter) =>
+    capabilities.data?.items.some((capability) => capability.id === adapter.id));
+  const adapterCategories = ["All", ...Array.from(new Set(adapters.map((a) => a.category)))];
+  const visibleAdapters = adapters.filter((adapter) => {
     if (categoryFilter !== "All" && adapter.category !== categoryFilter) return false;
     const q = adapterSearch.trim().toLowerCase();
     if (!q) return true;
@@ -42,6 +49,7 @@ function IntegrationsPage() {
   const query = useQuery({
     queryKey: ["connections"],
     queryFn: listConnections,
+    enabled: canManage || __MOCK_API__,
   });
 
   const grafanaAdapter = getVendorAdapter("grafana");
@@ -74,7 +82,7 @@ function IntegrationsPage() {
       <PageHeader
         title="Integrations"
         actions={
-          canManage && !activeAdapter ? (
+          canManage && !activeAdapter && __MOCK_API__ ? (
             <button
               type="button"
               className="button primary"
@@ -96,7 +104,7 @@ function IntegrationsPage() {
 
       {!canManage && (
         <div className="integrations-banner" role="note">
-          <p>Read-only view. Only organization admins can connect, test, rotate, or revoke integrations.</p>
+          <p>Only organization admins can manage integrations.</p>
         </div>
       )}
 
@@ -117,14 +125,14 @@ function IntegrationsPage() {
         />
       )}
 
-      {query.isPending ? (
+      {!canManage && !__MOCK_API__ ? null : query.isPending ? (
         <Loading label="Loading integrations" />
       ) : query.isError ? (
         <ErrorNotice error={query.error} onRetry={() => void query.refetch()} />
       ) : connections.length === 0 ? (
         <EmptyState title="No integrations connected">
           {canManage
-            ? "Connect your local Grafana instance to start querying metrics and logs."
+            ? (__MOCK_API__ ? "Connect your local Grafana instance to start querying metrics and logs." : "Choose an available adapter to add a connection.")
             : "No infrastructure integrations have been configured by an organization admin yet."}
         </EmptyState>
       ) : (
@@ -175,11 +183,9 @@ function IntegrationsPage() {
       {canManage && (
         <section className="integrations-catalog" aria-labelledby="adapters-heading">
           <div>
-            <h2 id="adapters-heading">Available adapters ({VENDOR_ADAPTERS.length})</h2>
-            <p className="integrations-lead">
-              Connect monitoring, observability, tracing, incident paging, cloud, container, ChatOps, and code/ticketing
-              providers with scoped read-only verification.
-            </p>
+            <h2 id="adapters-heading">Available adapters ({adapters.length})</h2>
+            {capabilities.isError && <ErrorNotice error={capabilities.error} />}
+            {!__MOCK_API__ && capabilities.isPending && <Loading label="Loading available adapters" />}
           </div>
           <div className="integrations-catalog-controls">
             <div className="integrations-filters" role="group" aria-label="Filter adapters by category">
@@ -199,7 +205,7 @@ function IntegrationsPage() {
               type="search"
               className="integrations-catalog-search"
               aria-label="Search adapters"
-              placeholder="Search connectors (Prometheus, Teams, Datadog, Jira...)"
+              placeholder="Search adapters"
               value={adapterSearch}
               onChange={(event) => setAdapterSearch(event.target.value)}
             />

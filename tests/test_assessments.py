@@ -10,9 +10,9 @@ import yaml
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from connector.app.agent import docker_command
-from connector.app.assessments import append_assessment, list_assessments
-from connector.app.messages import review_message
+from app.agent import docker_command
+from app.assessments import append_assessment, list_assessments
+from app.messages import review_message
 from evals.tuning_queue import (
     enqueue_assessments,
     enqueue_runbook_diffs,

@@ -5,8 +5,11 @@ REQ-MCP-011: After sign-in, if `orgs.oidc_enabled` is false, return 403 naming t
 REQ-MCP-018: `list_investigations` lists every org investigation only for an Org admin signed in through OAuth.
 """
 
+import asyncio
+from time import monotonic
+from typing import Literal
 from urllib.parse import urlsplit
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Request
 from fastapi.responses import RedirectResponse
@@ -15,11 +18,13 @@ from mcp.server.transport_security import TransportSecuritySettings
 from pydantic import BaseModel, Field
 
 from api.errors import ApiError, ErrorCode
+from app.store import investigations, revisions, sessions
 
 from ..auth import Principal
+from ..authz import has_permission
 from ..store import InvestigationRecord
-from .investigations import get_investigation
-from .sessions import DEFAULT_PAGE_LIMIT, MAX_PAGE_LIMIT, decode_cursor, encode_cursor
+from .investigations import investigation_url, public_investigation, queue_investigation
+from .sessions import DEFAULT_PAGE_LIMIT, MAX_PAGE_LIMIT, decode_cursor, encode_cursor, queue_session_followup
 
 router = APIRouter(prefix="/mcp")
 well_known_router = APIRouter(prefix="/.well-known")
@@ -50,12 +55,80 @@ def build_streamable_server(settings):
         return _run_list_investigations(request, principal, cursor=cursor, limit=limit)
 
     @server.tool()
-    def read_investigation(investigation_id: UUID, ctx: Context) -> dict:
-        """Read an investigation visible to the authenticated user."""
+    async def read_investigation(investigation_id: UUID, ctx: Context, wait_seconds: int = 0) -> dict:
+        """Read by investigation or session ID and optionally wait for a report."""
         request, principal = session(ctx)
-        return get_investigation(investigation_id, request, principal.user)
+        _validate_wait(wait_seconds)
+        return await _wait_for_report(request, principal, str(investigation_id), wait_seconds)
+
+    @server.tool()
+    async def investigate(
+        ctx: Context, source: str | None = None, alertId: UUID | None = None,
+        mode: Literal["default", "lightning"] = "lightning", wait_seconds: int = 0,
+        follow_up_session_id: UUID | None = None,
+    ) -> dict:
+        """Start a durable investigation or ask a follow-up in your existing session."""
+        request, principal = session(ctx)
+        _validate_wait(wait_seconds)
+        if not has_permission(principal.role, "investigations.run"):
+            raise ApiError(ErrorCode.permission_denied, "You do not have permission to run investigations.")
+        if bool(source and source.strip()) == bool(alertId) or (source is not None and len(source) > 10_000):
+            raise ApiError(ErrorCode.invalid_argument, "Provide exactly one of source and alertId.")
+        if follow_up_session_id:
+            if alertId:
+                raise ApiError(ErrorCode.invalid_argument, "A follow-up requires a question.")
+            store = request.app.state.audit_store
+            if store is None or store.is_memory:
+                raise ApiError(ErrorCode.unavailable, "The session queue is unavailable.")
+            inv_id, followup_id = await asyncio.to_thread(
+                queue_session_followup, store, principal.user, follow_up_session_id, source,
+                request_key=str(uuid4()), key_id=principal.key_id,
+            )
+            return await _wait_for_report(request, principal, inv_id, wait_seconds, followup_id=followup_id)
+        row, _, _ = await asyncio.to_thread(
+            queue_investigation, request, principal.user, question=source or "", alert_id=alertId,
+            depth="triage" if mode == "lightning" else "always_deep", origin="mcp", reserve_session=True,
+        )
+        return await _wait_for_report(request, principal, row["id"], wait_seconds)
 
     return server
+
+
+def _validate_wait(wait_seconds):
+    if not 0 <= wait_seconds <= 25:
+        raise ApiError(ErrorCode.invalid_argument, "wait_seconds must be between 0 and 25.")
+
+
+def _read_report(request, principal, request_id, followup_id):
+    store = request.app.state.audit_store
+    org_id = principal.user.org_id
+    if store is None:
+        raise ApiError(ErrorCode.not_found, "Investigation not found.")
+    row = investigations.get_investigation(store, org_id, request_id)
+    if row is None:
+        session = sessions.get_session(store, org_id, request_id)
+        row = investigations.get_investigation(store, org_id, session["investigation_id"]) if session else None
+    if row is None or (principal.role != "admin" and row["owner_id"] != principal.user.id):
+        raise ApiError(ErrorCode.not_found, "Investigation not found.")
+    result = public_investigation(store, org_id, row)
+    result["ui_url"] = investigation_url(request, row["id"])
+    if followup_id:
+        followup = revisions.get_followup(store, org_id, followup_id)
+        if followup is None:
+            raise ApiError(ErrorCode.not_found, "Follow-up not found.")
+        result["followup"] = {"id": followup_id, "state": followup["state"], "answer": followup["answer"]}
+    return result
+
+
+async def _wait_for_report(request, principal, request_id, wait_seconds, *, followup_id=None):
+    deadline = monotonic() + wait_seconds
+    while True:
+        result = await asyncio.to_thread(_read_report, request, principal, request_id, followup_id)
+        done = result["followup"]["state"] != "queued" if followup_id else result["isComplete"]
+        remaining = deadline - monotonic()
+        if done or remaining <= 0:
+            return result
+        await asyncio.sleep(min(1, remaining))
 
 
 class McpToolCallParams(BaseModel):

@@ -66,6 +66,8 @@ def _norm_followup(row: dict, *, crypto=None) -> dict:
         "answer": values["answer"],
         "state": row.get("state") or ("answered" if values["answer"] else None),
         "transcript_expired_at": row.get("transcript_expired_at"),
+        "session_id": str(row["session_id"]) if row.get("session_id") else None,
+        "attempts": row.get("attempts", 0),
         "created_at": row["created_at"],
     }
 
@@ -164,6 +166,15 @@ def list_revisions(store, org_id: str, investigation_id: str) -> list[dict]:
 
 
 def latest_revision(store, org_id: str, investigation_id: str, *, section: str | None = None) -> dict | None:
+    if not store.is_memory:
+        query = "SELECT * FROM report_revisions WHERE org_id = %s AND investigation_id = %s"
+        args = [org_id, investigation_id]
+        if section is not None:
+            query += " AND section = %s"
+            args.append(section)
+        with store.connection() as conn:
+            row = conn.execute(query + " ORDER BY version DESC LIMIT 1", args).fetchone()
+        return _norm_revision(row) if row else None
     rows = list_revisions(store, org_id, investigation_id)
     if section is not None:
         rows = [r for r in rows if r["section"] == section]
@@ -209,7 +220,7 @@ def add_followup(
     return _norm_followup(row, crypto=store.crypto)
 
 
-def list_followups(store, org_id: str, investigation_id: str) -> list[dict]:
+def list_followups(store, org_id: str, investigation_id: str, *, limit: int | None = None) -> list[dict]:
     if store.is_memory:
         with store.db.lock:
             rows = [
@@ -218,18 +229,21 @@ def list_followups(store, org_id: str, investigation_id: str) -> list[dict]:
                 if r["org_id"] == org_id and r["investigation_id"] == investigation_id
             ]
         rows.sort(key=lambda r: (r["created_at"], r["id"]))
-        return rows
+        return rows[-limit:] if limit is not None else rows
     with store.connection() as conn:
-        rows = conn.execute(
+        query = (
             """
             SELECT id, org_id, investigation_id, question, asked_by, answer, created_at, state,
                    question_ciphertext, answer_ciphertext, transcript_expired_at
             FROM investigation_followups
             WHERE org_id = %s AND investigation_id = %s
-            ORDER BY created_at ASC, id ASC
-            """,
-            (org_id, investigation_id),
-        ).fetchall()
+            """
+        )
+        if limit is not None:
+            rows = conn.execute(query + " ORDER BY created_at DESC, id DESC LIMIT %s",
+                                (org_id, investigation_id, limit)).fetchall()[::-1]
+        else:
+            rows = conn.execute(query + " ORDER BY created_at ASC, id ASC", (org_id, investigation_id)).fetchall()
     return [_norm_followup(r, crypto=store.crypto) for r in rows]
 
 
@@ -256,14 +270,66 @@ def enqueue_followup(store, org_id, investigation_id, *, question, asked_by, req
         return saved
 
 
+def get_followup(store, org_id, followup_id):
+    with store.connection() as conn:
+        row = conn.execute("SELECT * FROM investigation_followups WHERE org_id = %s AND id = %s",
+                           (org_id, followup_id)).fetchone()
+    return _norm_followup(row, crypto=store.crypto) if row else None
+
+
 def pending_followups(store, org_id):
     with store.connection() as conn:
         rows = conn.execute(
-            """SELECT * FROM investigation_followups
-               WHERE org_id = %s AND state = 'queued' AND dispatched_at IS NULL
-               ORDER BY created_at, id LIMIT 25""", (org_id,),
+            """SELECT f.* FROM investigation_followups f JOIN investigations i
+                 ON i.org_id = f.org_id AND i.id = f.investigation_id
+               WHERE f.org_id = %s AND f.state = 'queued' AND f.dispatched_at IS NULL AND f.retry_after <= now()
+                 AND i.status NOT IN ('stopping', 'paused_spend')
+                 AND (f.session_id IS NOT NULL OR NOT EXISTS (
+                     SELECT 1 FROM sessions s WHERE s.org_id = f.org_id AND s.investigation_id = f.investigation_id
+                       AND s.status IN ('running', 'follow_up_running')))
+               ORDER BY f.created_at, f.id LIMIT 25""", (org_id,),
         ).fetchall()
     return [_norm_followup(row, crypto=store.crypto) for row in rows]
+
+
+def reserve_followup_session(store, org_id: str, followup_id: str) -> dict | None:
+    from . import sessions
+
+    with store.transaction() as conn:
+        row = conn.execute("""SELECT * FROM investigation_followups WHERE org_id = %s AND id = %s
+                               AND state = 'queued' AND dispatched_at IS NULL FOR UPDATE""",
+                           (org_id, followup_id)).fetchone()
+        if row is None:
+            return None
+        inv_id = str(row["investigation_id"])
+        inv = conn.execute("SELECT status FROM investigations WHERE org_id = %s AND id = %s FOR UPDATE",
+                           (org_id, inv_id)).fetchone()
+        if not inv or inv["status"] in ("stopping", "paused_spend"):
+            return None
+        if row["session_id"]:
+            return sessions.get_session(store, org_id, str(row["session_id"]))
+        session = sessions.get_latest_session(store, org_id, inv_id)
+        if session and session["status"] in sessions.ACTIVE_STATUSES:
+            return None
+        if not session or not session["agent_session_id"]:
+            finish_followup_dispatch(store, org_id, followup_id, failed=True)
+            return None
+        if session["status"] == "idle":
+            reserved = sessions.transition_session(store, org_id, session["id"], "follow_up_running")
+        else:
+            reserved = sessions.create_session(store, org_id, inv_id, status="follow_up_running", started_by="api",
+                                               agent_session_id=session["agent_session_id"], owner_user_id=session["owner_user_id"])
+        conn.execute("UPDATE investigation_followups SET session_id = %s WHERE org_id = %s AND id = %s",
+                     (reserved["id"], org_id, followup_id))
+        return reserved
+
+
+def retry_followup(store, org_id, followup_id, *, capacity=False):
+    with store.connection() as conn:
+        conn.execute("""UPDATE investigation_followups SET attempts = attempts + %s,
+                           retry_after = now() + LEAST(60, power(2, least(attempts + 1, 6))) * interval '1 second'
+                        WHERE org_id = %s AND id = %s AND dispatched_at IS NULL AND state = 'queued'""",
+                     (int(not capacity), org_id, followup_id))
 
 
 def has_queued_followups(store, org_id, investigation_id):

@@ -38,6 +38,7 @@ services:
       TOOLS_EGRESS_ALLOW_ALL: ${TOOLS_EGRESS_ALLOW_ALL:-}
       CINIPAL_DEFAULT_ORG_ID: ${CINIPAL_DEFAULT_ORG_ID:-00000000-0000-4000-8000-000000000001}
       CINIPAL_KMS_KEY_ID: ${CINIPAL_KMS_KEY_ID:-}
+      AWS_DEFAULT_REGION: ${AWS_DEFAULT_REGION:-${AWS_REGION:-}}
       CINIPAL_KEK_PATH: /run/secrets/cinipal_kek
     volumes:
       # The tool server adds MCP auth headers itself (M02-14). As in control/compose.yml.

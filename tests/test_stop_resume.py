@@ -6,14 +6,14 @@ import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
-from connector.app.agent import container_name, docker_command
-from connector.app.sandbox import (
+from app.agent import container_name, docker_command
+from app.sandbox import (
     SandboxManager,
     sandbox_volume_name,
     subagent_container_name,
 )
-from connector.app.store import DEFAULT_ORG_ID, MemoryStore
-from connector.app.store import audit as store_audit
+from app.store import DEFAULT_ORG_ID, MemoryStore
+from app.store import audit as store_audit
 
 
 class FakeDocker:

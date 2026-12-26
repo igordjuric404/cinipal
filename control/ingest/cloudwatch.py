@@ -230,6 +230,12 @@ class DescribeAlarmsReader:
 
         return boto3.client("cloudwatch", **kwargs)
 
+    def probe(self) -> None:
+        self.aws.run_with_read_session(
+            lambda creds: self._client(creds).describe_alarms(MaxRecords=1),
+            session_name="cinipal-connection-check",
+        )
+
     def read(self, tool: str, arguments: Mapping[str, Any] | None = None) -> dict[str, Any]:
         if tool != self.tool_name:
             raise ValueError(f"CloudWatch reader only exposes read tool {self.tool_name!r}")

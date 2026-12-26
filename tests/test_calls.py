@@ -6,11 +6,11 @@ from unittest.mock import patch
 
 import pytest
 
-from connector.app import calls
-from connector.app import flow as flow_mod
-from connector.app.eventlog import EventLog
-from connector.app.flow import Flow
-from connector.app.store import (
+from app import calls
+from app import flow as flow_mod
+from app.eventlog import EventLog
+from app.flow import Flow
+from app.store import (
     DEFAULT_ORG_ID,
     MemoryStore,
     investigations as store_investigations,

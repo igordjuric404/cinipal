@@ -109,3 +109,13 @@ export const getOrgUsage = (window?: string) => api.get<Usage>("/api/v1/usage", 
 export const getAdminLimits = () => api.get<LimitsResponse>("/admin/limits");
 export const getRetention = () => api.get<Retention>("/api/v1/settings/retention");
 export const createSlackLinkCode = () => api.post<SlackLinkCodeResponse>("/api/v1/slack/link-code");
+
+interface SlackIdentity {
+  slack_user_id: string;
+  slack_team_id: string;
+  linked_at: string;
+  confirmed_at: string | null;
+}
+
+export const getSlackIdentity = () => api.get<{ items: SlackIdentity[] }>("/api/v1/slack/identity");
+export const unlinkSlackIdentity = () => api.delete<{ removed: number }>("/api/v1/slack/identity");

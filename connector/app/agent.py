@@ -207,7 +207,9 @@ def run_turn(incident_id: str, turn: str, input_obj: dict, on_line: Callable[[di
             if turn not in CODEX_VERIFICATION_TURNS or not env.get("CODEX_API_KEY", "").strip():
                 return {"type": "cinipal_result", "ok": False, "backend": backend,
                         "error": "Codex requires a verification turn and a configured verification API key."}
-            counter = turn_counter or DailyTurnCounter()
+            counter = turn_counter or DailyTurnCounter(
+                database_url=os.environ.get("CINIPAL_RUNTIME_DATABASE_URL"), org_id=effective_org,
+            )
             allowed, refusal = counter.check_and_increment(backend)
             if not allowed:
                 return {"type": "cinipal_result", "ok": False, "backend": backend, "error": refusal}

@@ -7,12 +7,12 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from connector.app.slack_connection import (  # noqa: E402
+from app.slack_connection import (  # noqa: E402
     check_slack_health,
     get_slack_connection,
 )
-from connector.app.slack_scopes import SLACK_BOT_SCOPES  # noqa: E402
-from connector.app.store import DEFAULT_ORG_ID, MemoryStore  # noqa: E402
+from app.slack_scopes import SLACK_BOT_SCOPES  # noqa: E402
+from app.store import DEFAULT_ORG_ID, MemoryStore  # noqa: E402
 
 MIGRATION_PATH = ROOT / "db" / "migrations" / "1105_slack_connections.sql"
 

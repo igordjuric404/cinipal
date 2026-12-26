@@ -7,6 +7,7 @@ PostgresAuthStore is the real store; MemoryAuthStore has the same behaviour for 
 import threading
 import uuid
 from collections.abc import Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from typing import Protocol
@@ -81,6 +82,9 @@ class User:
     role: str = "member"
     password_hash: str | None = None
     last_sign_in_at: datetime | None = None
+    slack_email_link_disabled: bool = False
+    display_timezone: str = "UTC"
+    display_hour24: bool = True
 
 
 @dataclass(frozen=True)
@@ -180,6 +184,12 @@ class AuthStore(Protocol):
     ) -> Org | None: ...
 
     def get_slack_identity(self, org_id: str, slack_team_id: str, slack_user_id: str) -> SlackIdentity | None: ...
+
+    def slack_transaction(self, org_id: str): ...
+
+    def unlink_slack(self, org_id: str, user_id: str) -> int: ...
+
+    def set_display_preferences(self, org_id: str, user_id: str, timezone: str, hour24: bool) -> None: ...
 
     def list_slack_identities_for_user(self, org_id: str, user_id: str) -> list[SlackIdentity]: ...
 
@@ -381,6 +391,26 @@ class MemoryAuthStore:
                         if cap_thresholds is not None:
                             db_org["cap_thresholds"] = [int(x) for x in cap_thresholds]
             return org
+
+    def slack_transaction(self, org_id: str):
+        return self.lock
+
+    def set_display_preferences(self, org_id, user_id, timezone, hour24):
+        with self.lock:
+            user = self.get_user(org_id, user_id)
+            self.users[user_id] = replace(user, display_timezone=timezone, display_hour24=hour24)
+
+    def unlink_slack(self, org_id: str, user_id: str) -> int:
+        with self.lock:
+            user = self.get_user(org_id, user_id)
+            self.users[user_id] = replace(user, slack_email_link_disabled=True)
+            links = [key for key, row in self.slack_identities.items()
+                     if row.org_id == org_id and row.user_id == user_id]
+            for key in links:
+                del self.slack_identities[key]
+            self.slack_link_codes = {key: row for key, row in self.slack_link_codes.items()
+                                     if (row.org_id, row.user_id) != (org_id, user_id)}
+            return len(links)
 
     def get_slack_identity(self, org_id: str, slack_team_id: str, slack_user_id: str) -> SlackIdentity | None:
         with self.lock:
@@ -740,7 +770,8 @@ API_SESSION_COLUMNS = ("id", "org_id", "investigation_id", "api_version", "statu
 INVESTIGATION_COLUMNS = ("id", "org_id", "owner_id", "status", "slack_channel_id",
                          "thread_ts", "alert_record_id", "created_at", "updated_at", "closed_at",
                          "origin", "starter_id", "name", "started_at", "trigger_class", "trigger_source")
-USER_COLUMNS = "id, org_id, email, oidc_issuer, oidc_subject, status, role, password_hash, last_sign_in_at"
+USER_COLUMNS = ("id, org_id, email, oidc_issuer, oidc_subject, status, role, password_hash, last_sign_in_at,"
+                " slack_email_link_disabled, display_timezone, display_hour24")
 ORG_COLUMNS = (
     "id, org_id, name, local_sign_in_enabled, oidc_enabled, slack_allowed_email_domains, "
     "timezone, block_manual_work, cap_notify_channel, cap_thresholds, created_at"
@@ -805,6 +836,9 @@ def _user(row: dict) -> User:
         role=row["role"],
         password_hash=row["password_hash"],
         last_sign_in_at=row["last_sign_in_at"],
+        slack_email_link_disabled=row["slack_email_link_disabled"],
+        display_timezone=row["display_timezone"],
+        display_hour24=row["display_hour24"],
     )
 
 
@@ -949,6 +983,25 @@ class PostgresAuthStore:
                 tuple(params),
             ).fetchone()
         return _org(row) if row else None
+
+    @contextmanager
+    def slack_transaction(self, org_id: str):
+        with self.db.transaction() as conn:
+            conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"slack-link:{org_id}",))
+            yield
+
+    def set_display_preferences(self, org_id, user_id, timezone, hour24):
+        with self.db.connection() as conn:
+            conn.execute("UPDATE users SET display_timezone = %s, display_hour24 = %s WHERE org_id = %s AND id = %s",
+                         (timezone, hour24, org_id, user_id))
+
+    def unlink_slack(self, org_id: str, user_id: str) -> int:
+        with self.db.connection() as conn:
+            conn.execute("UPDATE users SET slack_email_link_disabled = true WHERE org_id = %s AND id = %s",
+                         (org_id, user_id))
+            conn.execute("DELETE FROM slack_link_codes WHERE org_id = %s AND user_id = %s", (org_id, user_id))
+            return conn.execute("DELETE FROM slack_identities WHERE org_id = %s AND user_id = %s",
+                                (org_id, user_id)).rowcount
 
     def get_slack_identity(self, org_id: str, slack_team_id: str, slack_user_id: str) -> SlackIdentity | None:
         with self.db.connection() as conn:

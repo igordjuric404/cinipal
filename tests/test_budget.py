@@ -11,12 +11,12 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from fastapi.testclient import TestClient
 
-from connector.app import budget, judge
-from connector.app.eventlog import EventLog
-from connector.app.flow import Flow
-from connector.app.store import DEFAULT_ORG_ID, MemoryStore, PostgresStore
-from connector.app.store.db import create_org
-from connector.app.store.migrate import apply_migrations
+from app import budget, judge
+from app.eventlog import EventLog
+from app.flow import Flow
+from app.store import DEFAULT_ORG_ID, MemoryStore, PostgresStore
+from app.store.db import create_org
+from app.store.migrate import apply_migrations
 from control.app import create_app
 from control.authz import check_route_permissions
 from control.passwords import hash_password

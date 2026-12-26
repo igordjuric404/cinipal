@@ -37,6 +37,7 @@ help:
 	@echo "  make mocks-up | mocks-down   start or stop the vendor API mocks and local stand-ins (M09-15)"
 	@echo "  make web-oidc-test           the real web app with a test sign-in provider: http://localhost:3100"
 	@echo "  make smoke-control           build the web image, verify imports, boot with Postgres and check /healthz"
+	@echo "  make check-model-config     validate the configured primary and verification model credentials"
 	@echo "  make admin-create ARGS=...   bootstrap the initial Admin user (e.g. ARGS='--email a@b.test')"
 	@echo "  make plan                    rebuild the board in docs/plan/TRACKER.md and check the plan"
 	@echo "  make e2e-demo                fault -> alert -> direct fix -> alert clears (demo system only)"
@@ -202,6 +203,11 @@ if $(DC) ps --status running --services web | grep -qx web; then \
 	$(DC) run --rm -v "$(CURDIR)/scripts:/checks:ro" e2e /checks/health_check.py --preflight; \
 else echo "Connection health: skipped (web is not running)"; fi
 endef
+
+.PHONY: check-model-config
+check-model-config:
+	$(DC) run --rm --no-deps -T --entrypoint python connector \
+	  -c 'from app.backends import validate_production_backends; validate_production_backends()'
 
 preflight: build
 	-$(DC) stop connector

@@ -26,9 +26,9 @@ export function IntegrationDetailDrawer({ connection, canManage, onClose }: Inte
         prev ? { ...prev, items: prev.items.map((item) => (item.id === updated.id ? updated : item)) } : prev,
       );
       setTestNote(
-        updated.health === "failed"
+        updated.health !== "healthy"
           ? { tone: "error", text: updated.last_error ?? "Health check failed." }
-          : { tone: "success", text: "All read-only health probes passed (118ms)." },
+          : { tone: "success", text: "Health checks passed." },
       );
     },
     onError: (error) => {

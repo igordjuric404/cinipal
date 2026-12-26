@@ -32,7 +32,8 @@ def execution_secret_store(store) -> SecretStore | None:
     if not getattr(store, "database_url", None):
         return None
     key_path = os.environ.get("CINIPAL_KEK_FILE") or os.environ.get("CINIPAL_KEK_PATH")
-    if key_path and Path(key_path).is_file():
+    if (os.environ.get("CINIPAL_KMS_KEY_ID") or os.environ.get("CINIPAL_RUNTIME_DATABASE_URL")
+            or (key_path and Path(key_path).is_file())):
         provider = kek_provider_from_env(create_if_missing=False)
     elif demo_writes_enabled():
         provider = kek_provider_from_env(

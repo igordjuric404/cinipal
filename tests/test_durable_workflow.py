@@ -11,11 +11,11 @@ from unittest.mock import MagicMock, patch
 import pytest
 from conftest import enable_fix_writes
 
-from connector.app import agent as agent_mod
-from connector.app import flow as flow_mod
-from connector.app.eventlog import EventLog
-from connector.app.flow import Flow
-from connector.app.store import (
+from app import agent as agent_mod
+from app import flow as flow_mod
+from app.eventlog import EventLog
+from app.flow import Flow
+from app.store import (
     DEFAULT_ORG_ID,
     MemoryDatabase,
     MemoryStore,
@@ -26,7 +26,7 @@ from connector.app.store import (
     proposals as store_proposals,
     workflows as store_workflows,
 )
-from connector.app.workflow import (
+from app.workflow import (
     WorkflowRuntime,
     dispatch_external_write,
     run_durable_step,

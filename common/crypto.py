@@ -234,6 +234,19 @@ class KmsKekProvider:
         return dek
 
 
+class AwsKmsClient:
+    """Adapter for the AWS SDK. Credentials come from the SDK's provider chain."""
+
+    def __init__(self, sdk_client: Any) -> None:
+        self._client = sdk_client
+
+    def wrap_key(self, key_id: str, plaintext: bytes) -> bytes:
+        return self._client.encrypt(KeyId=key_id, Plaintext=plaintext)["CiphertextBlob"]
+
+    def unwrap_key(self, key_id: str, ciphertext: bytes) -> bytes:
+        return self._client.decrypt(KeyId=key_id, CiphertextBlob=ciphertext)["Plaintext"]
+
+
 def kek_provider_from_env(
     env: Mapping[str, str] | None = None,
     *,
@@ -245,6 +258,13 @@ def kek_provider_from_env(
     src = os.environ if env is None else env
     kms_key_id = (src.get("CINIPAL_KMS_KEY_ID") or "").strip()
     if kms_key_id:
+        if kms_client is None:
+            import boto3
+
+            try:
+                kms_client = AwsKmsClient(boto3.client("kms", region_name=src.get("AWS_REGION") or src.get("AWS_DEFAULT_REGION")))
+            except Exception as exc:
+                raise CryptoConfigError("Could not configure the AWS KMS client") from exc
         return KmsKekProvider(kms_client, kms_key_id)
     kek_file = (src.get("CINIPAL_KEK_FILE") or src.get("CINIPAL_KEK_PATH") or "").strip()
     if not kek_file and default_kek_file is not None:
@@ -470,6 +490,13 @@ class EnvelopeCrypto:
     def __init__(self, kek_provider: KekProvider, key_store: Any | None = None) -> None:
         self.kek_provider = kek_provider
         self.key_repo = org_key_repo_for_store(key_store)
+
+    def verify_ready(self, org_id: str) -> None:
+        """Check access to this organization's key before accepting production requests."""
+        sample = b"cinipal-startup-check"
+        ciphertext = self.encrypt(org_id, "startup", "keystore", sample)
+        if self.decrypt(org_id, "startup", "keystore", ciphertext) != sample:
+            raise CryptoConfigError("The configured key provider did not round-trip the startup check.")
 
     def get_or_create_active_key(self, org_id: str) -> OrgKey:
         active = self.key_repo.get_active(org_id)

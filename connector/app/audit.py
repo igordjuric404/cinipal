@@ -87,6 +87,7 @@ EVENT_MAP: dict[str, tuple[str, str, str]] = {
     "stop_requested": ("investigation", "stop_requested", "user"),
     "ended": ("investigation", "ended", "user"),
     "investigation_stopped": ("investigation", "investigation_stopped", "user"),
+    "investigation_session_timed_out": ("investigation", "investigation_session_timed_out", "system"),
     "ask_received": ("chat", "question_received", "user"),
     "ask_answered": ("chat", "question_answered", "agent"),
     "ask_failed": ("chat", "question_failed", "system"),

@@ -2,6 +2,7 @@ import { api } from "../../api/client";
 import type { Connection } from "../../api/connections";
 
 export type CatalogVendorId =
+  | "mcp"
   | "grafana"
   | "prometheus"
   | "loki"

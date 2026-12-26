@@ -290,6 +290,7 @@ def list_ledger_entries(
     *,
     kind: str | None = None,
     step_run_id: str | None = None,
+    limit: int | None = None,
     crypto=None,
 ) -> list[dict]:
     if kind is not None:
@@ -297,7 +298,7 @@ def list_ledger_entries(
     enc = _resolve_crypto(store, crypto)
     if store.is_memory:
         with store.db.lock:
-            return [
+            rows = [
                 _norm_ledger(r, crypto=enc)
                 for r in store.db.ledger_entries
                 if r["org_id"] == org_id
@@ -305,6 +306,7 @@ def list_ledger_entries(
                 and (kind is None or r["kind"] == kind)
                 and (step_run_id is None or r["step_run_id"] == step_run_id)
             ]
+        return rows if limit is None else rows[:limit]
 
     clauses = ["org_id = %s", "investigation_id = %s"]
     params: list = [org_id, investigation_id]
@@ -319,6 +321,9 @@ def list_ledger_entries(
         "payload_ciphertext, payload_aad_id, created_at "
         f"FROM ledger_entries WHERE {' AND '.join(clauses)} ORDER BY id ASC"
     )
+    if limit is not None:
+        sql += " LIMIT %s"
+        params.append(limit)
     with store.connection() as conn:
         rows = conn.execute(sql, params).fetchall()
     return [_norm_ledger(r, crypto=enc) for r in rows]

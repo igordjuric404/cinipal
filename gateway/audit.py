@@ -104,29 +104,18 @@ _SENSITIVE_BODY_KEYS = frozenset({
 
 
 def _load_messages_redact() -> Callable[[str], str] | None:
-    for mod_name in ("connector.app.messages", "app.messages"):
-        try:
-            mod = __import__(mod_name, fromlist=["redact"])
-            fn = getattr(mod, "redact", None)
-            if callable(fn):
-                return fn
-        except Exception:
-            continue
-    return None
+    try:
+        from app.messages import redact
+    except ImportError:
+        return None
+    return redact
 
 
 def _load_audit_modules() -> tuple[Any, Any]:
-    for audit_mod_name, store_mod_name in (
-        ("connector.app.audit", "connector.app.store.audit"),
-        ("app.audit", "app.store.audit"),
-    ):
-        try:
-            audit_mod = __import__(audit_mod_name, fromlist=["AuditEvent"])
-            store_mod = __import__(store_mod_name, fromlist=["insert_audit_events"])
-            return audit_mod, store_mod
-        except Exception:
-            continue
-    raise ImportError("Could not import Cinipal M06 audit modules")
+    from app import audit as audit_model
+    from app.store import audit as audit_store
+
+    return audit_model, audit_store
 
 
 def is_sensitive_header(name: str) -> bool:

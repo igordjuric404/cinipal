@@ -23,6 +23,7 @@ from tools.registry import registry_for_store
 
 from .api import actions, alert_connections, alert_filters, analytics, approval_authz, approvals, auth, connections, github_identity, keys, mcp, slack_actor, users
 from .api import knowledge as knowledge_api
+from .api import knowledge_files as knowledge_files_api
 from .api import events as events_api
 from .api import evidence as evidence_api
 from .api import investigations as investigations_api
@@ -241,6 +242,7 @@ def create_app(settings: Settings, store: AuthStore, org_id: str, *, oidc: OidcC
     app.include_router(sessions_api.router)
     app.include_router(analytics.router)
     app.include_router(knowledge_api.router)
+    app.include_router(knowledge_files_api.router)
     app.include_router(actions.router)
     app.include_router(tools_api.router)
     app.include_router(events_api.router)

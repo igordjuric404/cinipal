@@ -10,7 +10,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from api.errors import ApiError, ErrorCode  # noqa: E402
-from connector.app.slack_channels import ChannelSettingsStore  # noqa: E402
+from app.slack_channels import ChannelSettingsStore  # noqa: E402
 
 ORG_ID = "00000000-0000-0000-0000-000000000001"
 

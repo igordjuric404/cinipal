@@ -9,6 +9,7 @@ import {
   type InvestigationStatus,
   listInvestigations,
   reinvestigate,
+  reviewSpend,
   sendFeedback,
   steerInvestigation,
   type Theory,
@@ -45,6 +46,7 @@ import type {
 const STATUS_LABEL: Record<InvestigationStatus, string> = {
   queued: "Queued",
   running: "Running",
+  paused_spend: "Awaiting spend review",
   stopping: "Stopping",
   completed: "Completed",
   failed: "Failed",
@@ -128,6 +130,7 @@ export function InvestigationRunPage() {
   const me = useMe();
   const canRun = can(me, "investigations.run");
   const canReadAll = can(me, "investigations.read_all");
+  const canReviewSpend = can(me, "limits.manage");
   const client = useQueryClient();
   const navigate = useNavigate();
   const location = useLocation();
@@ -157,9 +160,14 @@ export function InvestigationRunPage() {
     enabled: Boolean(id),
     refetchInterval: (query) => !__MOCK_API__ && (
       query.state.data?.status === "queued" || query.state.data?.status === "running"
-      || query.state.data?.status === "stopping"
+      || query.state.data?.status === "stopping" || query.state.data?.status === "paused_spend"
       || query.state.data?.followups?.some((item) => item.state === "queued")
     ) ? 3000 : false,
+  });
+
+  const spendDecision = useMutation({
+    mutationFn: (approve: boolean) => reviewSpend(id!, approve),
+    onSuccess: () => void client.invalidateQueries({ queryKey: ["investigation", id] }),
   });
 
   const milestonesQuery = useQuery({
@@ -498,6 +506,21 @@ export function InvestigationRunPage() {
           <div className="inv-run-title-row">
             <h1>{inv.title}</h1>
             <span className={`inv-badge status-${inv.status}`}>{STATUS_LABEL[inv.status]}</span>
+            {inv.status === "paused_spend" && (
+              <div aria-label="Spend review">
+                <p>This run needs administrator approval to continue.</p>
+                {canReviewSpend && !spendDecision.isSuccess && (
+                  <>
+                    <button className="button primary" disabled={spendDecision.isPending}
+                      onClick={() => spendDecision.mutate(true)}>Approve and continue</button>
+                    <button className="button" disabled={spendDecision.isPending}
+                      onClick={() => spendDecision.mutate(false)}>Reject and stop</button>
+                  </>
+                )}
+                {spendDecision.isSuccess && <p role="status">Decision submitted.</p>}
+                {spendDecision.isError && <ErrorNotice error={spendDecision.error} />}
+              </div>
+            )}
             {inv.confidence !== undefined && (
               <span
                 className={`inv-badge confidence-${inv.confidence >= 85 ? "high" : inv.confidence >= 60 ? "med" : "low"}`}

@@ -13,13 +13,14 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
+for path in (ROOT, ROOT / "connector"):
+    if str(path) not in sys.path:
+        sys.path.insert(0, str(path))
 
-from connector.app.scheduler import WorkerScheduler  # noqa: E402
-from connector.app.store import DEFAULT_ORG_ID, PostgresStore  # noqa: E402
-from connector.app.store import schedules as store_schedules  # noqa: E402
-from connector.app.store import scratchpad as store_scratchpad  # noqa: E402
+from app.scheduler import WorkerScheduler  # noqa: E402
+from app.store import DEFAULT_ORG_ID, PostgresStore  # noqa: E402
+from app.store import schedules as store_schedules  # noqa: E402
+from app.store import scratchpad as store_scratchpad  # noqa: E402
 
 
 def main() -> int:

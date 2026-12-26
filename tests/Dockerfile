@@ -14,7 +14,11 @@ COPY control/requirements.txt /req/control.txt
 COPY demo/requirements.txt /req/demo.txt
 COPY tools/requirements.txt /req/tools.txt
 COPY tests/requirements.txt /req/tests.txt
-RUN pip install --no-cache-dir -r /req/connector.txt -r /req/control.txt -r /req/demo.txt -r /req/tools.txt -r /req/tests.txt
+COPY requirements-runtime.lock /req/runtime.lock
+COPY demo/requirements.lock /req/demo.lock
+RUN pip install --no-cache-dir -c /req/runtime.lock -c /req/demo.lock \
+    -r /req/connector.txt -r /req/control.txt -r /req/demo.txt -r /req/tools.txt -r /req/tests.txt \
+    && pip check
 COPY --from=query-parser /usr/local/bin/node /usr/local/bin/node
 COPY --from=query-parser /parser/node_modules /opt/query-parser/node_modules
 ENV NODE_PATH=/opt/query-parser/node_modules

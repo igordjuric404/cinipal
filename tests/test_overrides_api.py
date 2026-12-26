@@ -3,7 +3,7 @@ from uuid import uuid4
 import pytest
 from starlette.testclient import TestClient
 
-from connector.app.store import DEFAULT_ORG_ID, MemoryStore, investigations
+from app.store import DEFAULT_ORG_ID, MemoryStore, investigations
 from tools.mcp_app import create_asgi_app
 from tools.overrides import overrides_for_store
 from tools.registry import InMemoryToolRegistry, ToolPermission

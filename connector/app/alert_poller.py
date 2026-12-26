@@ -61,11 +61,13 @@ class AlertPollService:
         self.reader_factory = reader_factory
         self.on_alert = on_alert
 
-    def _aws_connection(self) -> Any | None:
+    def _aws_connection(self, connection_id: str | None = None) -> Any | None:
         if self.connection_store is None:
             return None
         for row in self.connection_store.list_connections(self.org_id):
-            if str(getattr(row, "plugin", "")).lower() in AWS_CONNECTOR_PLUGINS and getattr(row, "status", "") == "healthy":
+            if (str(getattr(row, "plugin", "")).lower() in AWS_CONNECTOR_PLUGINS
+                    and getattr(row, "status", "") == "healthy" and not getattr(row, "disabled_at", None)
+                    and (connection_id is None or row.id == connection_id)):
                 return row
         return None
 
@@ -73,7 +75,7 @@ class AlertPollService:
         if self.reader_factory is not None:
             return self.reader_factory(connection)
         if connection.kind == "cloudwatch":
-            aws = self._aws_connection()
+            aws = self._aws_connection((connection.poll_config or {}).get("connection_id"))
             if aws is None:
                 return None  # poll_connection reports the clear disabled message before touching the reader.
             return DescribeAlarmsReader(dict(aws.config or {}))

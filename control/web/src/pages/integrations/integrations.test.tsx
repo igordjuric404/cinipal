@@ -131,7 +131,7 @@ describe("Integrations setup page (M04-15)", () => {
     renderApp("/integrations", "member");
 
     expect(await screen.findByRole("heading", { name: "Integrations" })).toBeVisible();
-    expect(screen.getByText(/Only organization admins can connect, test, rotate, or revoke/)).toBeVisible();
+    expect(screen.getByText(/Only organization admins can manage integrations/)).toBeVisible();
     expect(await screen.findByRole("article", { name: "Grafana connection" })).toBeVisible();
 
     expect(screen.queryByRole("button", { name: "Connect Grafana" })).not.toBeInTheDocument();
@@ -221,7 +221,7 @@ describe("Integrations setup page (M04-15)", () => {
     expect(within(drawer).getByText("Health checks")).toBeVisible();
     expect(within(drawer).getByText("datasources:read")).toBeVisible();
     await user.click(within(drawer).getByRole("button", { name: "Run test connection" }));
-    expect(await within(drawer).findByText(/All read-only health probes passed/)).toBeVisible();
+    expect(await within(drawer).findByText(/Health checks passed/)).toBeVisible();
     await user.click(within(drawer).getByRole("button", { name: "Close" }));
 
     // Expanded catalog includes Datadog, PagerDuty, AWS, Kubernetes, Opsgenie.

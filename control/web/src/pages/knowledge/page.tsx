@@ -5,6 +5,7 @@ import type { PageModule } from "../../app/pages";
 import { can, useMe } from "../../auth/session";
 import { PageHeader } from "../../ui/PageHeader";
 import { BankWikiTab } from "./BankWikiTab";
+import { ProductionFilesTab } from "./ProductionFilesTab";
 import { FilesTab } from "./FilesTab";
 import { PostmortemRequest } from "./PostmortemRequest";
 import { GuidanceTab } from "./GuidanceTab";
@@ -85,7 +86,9 @@ function KnowledgePage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const location = useLocation();
   const navigate = useNavigate();
-  const activeTab = location.pathname === "/knowledge/skills" ? "skills" : parseTab(searchParams.get("tab"));
+  const selectedTab = location.pathname === "/knowledge/skills" ? "skills" : parseTab(searchParams.get("tab"));
+  const tabs = [...BANK_TABS, ...EXTRA_TABS.filter((tab) => __MOCK_API__ || tab.id === "files")];
+  const activeTab = tabs.some((tab) => tab.id === selectedTab) ? selectedTab : "wiki";
 
   const memoriesQuery = useQuery({
     queryKey: KNOWLEDGE_MEMORIES_QUERY_KEY,
@@ -95,7 +98,7 @@ function KnowledgePage() {
   const proposalsQuery = useQuery({
     queryKey: KNOWLEDGE_PROPOSALS_QUERY_KEY,
     queryFn: listMemoryProposals,
-    enabled: can(me, "knowledge.read"),
+    enabled: __MOCK_API__ && can(me, "knowledge.read"),
   });
 
   const pendingMemories = memoriesQuery.data?.items.filter((item) => item.status === "pending").length ?? 0;
@@ -121,8 +124,6 @@ function KnowledgePage() {
     }
     setSearchParams(next, { replace: true });
   };
-
-  const tabs = [...BANK_TABS, ...EXTRA_TABS];
 
   return (
     <>
@@ -184,7 +185,7 @@ function KnowledgePage() {
       )}
       {activeTab === "files" && (
         <div id="knowledge-panel-files" role="tabpanel" aria-labelledby="knowledge-tab-files">
-          <FilesTab />
+          {__MOCK_API__ ? <FilesTab /> : <ProductionFilesTab />}
         </div>
       )}
       {activeTab === "guidance" && (

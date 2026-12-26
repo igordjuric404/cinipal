@@ -41,10 +41,14 @@ def main() -> None:
     migrate.check_startup_schema(database_url)
     pg_store = PostgresStore(database_url, pool_size=8)
     try:
-        crypto = EnvelopeCrypto(kek_provider_from_env(), pg_store)
+        crypto = EnvelopeCrypto(kek_provider_from_env(create_if_missing=False), pg_store)
+        if os.environ.get("CINIPAL_RUNTIME_DATABASE_URL", "").strip():
+            crypto.verify_ready(DEFAULT_ORG_ID)
         secret_store = SecretStore(crypto, pg_store)
         pg_store.crypto = crypto
     except Exception as exc:
+        if os.environ.get("CINIPAL_RUNTIME_DATABASE_URL", "").strip():
+            raise RuntimeError("The production control service requires a readable KEK or configured KMS.") from exc
         # A missing bind-mounted KEK must not take the web app down (control/compose.yml);
         # the credential APIs then answer 503 until the key file or KMS is configured.
         logging.getLogger("cinipal.control").warning("credential store is off: %s", redact_text(str(exc)))

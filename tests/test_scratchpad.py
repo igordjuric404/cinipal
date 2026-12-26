@@ -12,12 +12,12 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from connector.app import agent as agent_mod  # noqa: E402
-from connector.app import scratchpad  # noqa: E402
-from connector.app.store import DEFAULT_ORG_ID, MemoryStore  # noqa: E402
-from connector.app.store import investigations as store_investigations  # noqa: E402
-from connector.app.store import ledger as store_ledger  # noqa: E402
-from connector.app.store import scratchpad as store_scratchpad  # noqa: E402
+from app import agent as agent_mod  # noqa: E402
+from app import scratchpad  # noqa: E402
+from app.store import DEFAULT_ORG_ID, MemoryStore  # noqa: E402
+from app.store import investigations as store_investigations  # noqa: E402
+from app.store import ledger as store_ledger  # noqa: E402
+from app.store import scratchpad as store_scratchpad  # noqa: E402
 
 MIGRATION_PATH = ROOT / "db" / "migrations" / "1504_incident_scratchpad.sql"
 SCHEMA_INVESTIGATE = ROOT / "agent" / "schema-investigate.json"

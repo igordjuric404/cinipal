@@ -291,6 +291,24 @@ def get_action_history(
     return _get_history(proposal_id, request, user=user)
 
 
+@router.get("/api/v1/actions/activity/{proposal_id}/audit")
+def get_activity_audit(proposal_id: str, request: Request, user: User = Depends(require("actions.policy"))):
+    entry = _get_history(proposal_id, request, user=user)
+    return {
+        "id": proposal_id,
+        "runs_as": entry.get("approver_id") or "Cinipal",
+        "policy_snapshot": entry.get("policy_applied") or "Unavailable",
+        "redacted_arguments": {},
+        "redacted_fields": [],
+        "audit_trail": [
+            {"timestamp": event["time"], "stage": event["activity_type"],
+             "actor": event.get("actor_id") or event.get("actor_type") or "",
+             "detail": event.get("outcome") or ""}
+            for event in entry["audit_events"]
+        ],
+    }
+
+
 @router.get("/admin/actions/history/{proposal_id}")
 def get_admin_action_history(
     proposal_id: str,

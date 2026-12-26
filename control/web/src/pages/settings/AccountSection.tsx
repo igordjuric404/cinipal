@@ -1,36 +1,9 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
-import { createSlackLinkCode, getRetention, type SlackLinkCodeResponse } from "../../api/settings";
+import { createSlackLinkCode, getRetention, getSlackIdentity, unlinkSlackIdentity, type SlackLinkCodeResponse } from "../../api/settings";
 import { useFormatTime } from "../../app/time";
 import { useSession, useSignOut } from "../../auth/session";
 import { ErrorNotice, Loading } from "../../ui/states";
-
-interface SlackLinkState {
-  handle: string;
-  linkedAt: string;
-}
-
-function slackStorageKey(userId: string): string {
-  return `cinipal.account.slackLink.${userId}`;
-}
-
-function loadSlackLink(userId: string): SlackLinkState | null {
-  try {
-    const raw = window.localStorage.getItem(slackStorageKey(userId));
-    return raw ? (JSON.parse(raw) as SlackLinkState) : null;
-  } catch {
-    return null;
-  }
-}
-
-function saveSlackLink(userId: string, state: SlackLinkState | null): void {
-  try {
-    if (state) window.localStorage.setItem(slackStorageKey(userId), JSON.stringify(state));
-    else window.localStorage.removeItem(slackStorageKey(userId));
-  } catch {
-    // Ignore storage failures in restricted browsers.
-  }
-}
 
 export function AccountSection() {
   const { data: me } = useSession();
@@ -41,9 +14,23 @@ export function AccountSection() {
     queryFn: getRetention,
   });
 
-  const userId = me?.user.id ?? "";
-  const [slackLink, setSlackLink] = useState<SlackLinkState | null>(() => (userId ? loadSlackLink(userId) : null));
   const [pendingCode, setPendingCode] = useState<SlackLinkCodeResponse | null>(null);
+  const identity = useQuery({
+    queryKey: ["settings", "slack-identity", me?.user.id],
+    queryFn: getSlackIdentity,
+    enabled: Boolean(me),
+    refetchInterval: (query) => pendingCode && new Date(pendingCode.expires_at).getTime() > Date.now()
+      && !query.state.data?.items.some((item) => item.confirmed_at) ? 3000 : false,
+  });
+  const slackLinks = identity.data?.items ?? [];
+  const confirmed = slackLinks.some((item) => item.confirmed_at);
+  const unlink = useMutation({
+    mutationFn: unlinkSlackIdentity,
+    onSuccess: async () => {
+      setPendingCode(null);
+      await identity.refetch();
+    },
+  });
   const [copiedCode, setCopiedCode] = useState(false);
 
   const linkCodeMutation = useMutation({
@@ -57,7 +44,6 @@ export function AccountSection() {
   if (!me) return null;
 
   const roleLabel = me.role === "admin" ? "Admin" : me.role === "member" ? "Member" : "—";
-  const defaultHandle = `@${(me.user.email.split("@")[0] ?? "sre").replace(/[^a-z0-9._-]/gi, "")}`;
 
   const handleGenerateCode = () => {
     linkCodeMutation.mutate();
@@ -74,23 +60,6 @@ export function AccountSection() {
     }
     setCopiedCode(true);
     window.setTimeout(() => setCopiedCode(false), 2000);
-  };
-
-  const handleVerifyLink = () => {
-    const linked: SlackLinkState = {
-      handle: defaultHandle,
-      linkedAt: new Date().toISOString(),
-    };
-    saveSlackLink(me.user.id, linked);
-    setSlackLink(linked);
-    setPendingCode(null);
-    setCopiedCode(false);
-  };
-
-  const handleUnlink = () => {
-    saveSlackLink(me.user.id, null);
-    setSlackLink(null);
-    setPendingCode(null);
   };
 
   return (
@@ -144,30 +113,36 @@ export function AccountSection() {
               Link your Slack user so @Cinipal mentions and incident approvals attribute directly to your account.
             </p>
           </div>
-          <span className={`settings-badge ${slackLink ? "settings-badge-active" : "settings-badge-revoked"}`}>
-            {slackLink ? "Linked" : "Not linked"}
-          </span>
+          {identity.data && (
+            <span className={`settings-badge ${confirmed ? "settings-badge-active" : "settings-badge-revoked"}`}>
+              {confirmed ? "Linked" : slackLinks.length ? "Slack confirmation required" : "Not linked"}
+            </span>
+          )}
         </div>
 
-        {slackLink ? (
+        {identity.isPending && <Loading label="Loading Slack identity" />}
+        {identity.isError && <ErrorNotice error={identity.error} onRetry={() => void identity.refetch()} />}
+        {slackLinks.length > 0 && (
           <>
             <dl className="settings-dl">
-              <dt>Slack handle</dt>
-              <dd>
-                <code className="settings-code">{slackLink.handle}</code>
-              </dd>
-              <dt>Linked at</dt>
-              <dd>
-                <time dateTime={slackLink.linkedAt}>{formatTime(slackLink.linkedAt)}</time>
-              </dd>
+              {slackLinks.map((link) => (
+                <div key={`${link.slack_team_id}/${link.slack_user_id}`}>
+                  <dt>Slack user</dt>
+                  <dd><code className="settings-code">{link.slack_user_id}</code></dd>
+                  <dt>Linked at</dt>
+                  <dd><time dateTime={link.linked_at}>{formatTime(link.linked_at)}</time></dd>
+                </div>
+              ))}
             </dl>
             <div className="settings-actions">
-              <button type="button" className="button" onClick={handleUnlink}>
+              <button type="button" className="button" disabled={unlink.isPending} onClick={() => unlink.mutate()}>
                 Unlink Slack
               </button>
             </div>
+            {unlink.isError && <ErrorNotice error={unlink.error} />}
           </>
-        ) : (
+        )}
+        {identity.data && !confirmed && (
           <>
             {pendingCode ? (
               <div className="settings-secret-banner" role="region" aria-label="Slack link code">
@@ -184,8 +159,8 @@ export function AccountSection() {
                   </button>
                 </div>
                 <div className="settings-actions">
-                  <button type="button" className="button primary" onClick={handleVerifyLink}>
-                    Verify &amp; complete link
+                  <button type="button" className="button primary" onClick={() => void identity.refetch()}>
+                    Check link status
                   </button>
                   <button
                     type="button"

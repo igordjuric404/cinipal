@@ -1,6 +1,6 @@
 import { api, type Page } from "./client";
 
-export type InvestigationStatus = "queued" | "running" | "stopping" | "completed" | "failed" | "cancelled";
+export type InvestigationStatus = "queued" | "running" | "paused_spend" | "stopping" | "completed" | "failed" | "cancelled";
 export type InvestigationSource = "alert" | "manual" | "worker" | "api" | "slack";
 
 export type InvestigationDecision = "closed" | "escalated" | "would_close" | "would_escalate" | "none";
@@ -84,6 +84,7 @@ export interface Extraction {
 export interface StartInvestigation {
   question?: string;
   alert_id?: string;
+  depth?: "triage" | "adaptive" | "always_deep";
   extraction?: Extraction;
 }
 
@@ -108,3 +109,6 @@ export const getCitation = (id: string, investigationId?: string) => api.get<Cit
   ? `${BASE}/${encodeURIComponent(investigationId)}/evidence/${encodeURIComponent(id)}`
   : `/api/v1/citations/${encodeURIComponent(id)}`);
 export const listAlerts = () => api.get<Page<Alert>>("/api/v1/alerts");
+
+export const reviewSpend = (id: string, approve: boolean) =>
+  api.post<{ state: "approved" | "rejected" }>(`/api/v1/investigations/${id}/spend-review`, { approve });

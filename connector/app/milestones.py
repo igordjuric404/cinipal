@@ -310,9 +310,9 @@ def get_milestones(store, org_id: str, investigation_id: str) -> dict | None:
     investigation = store_investigations.get_investigation(store, org_id, investigation_id)
     if investigation is None:
         return None
-    revisions = store_revisions.list_revisions(store, org_id, investigation_id)
+    latest = store_revisions.latest_revision(store, org_id, investigation_id)
     stored = store_revisions.list_milestones(store, org_id, investigation_id)
-    if revisions:
+    if latest:
         # VIS-035 / acceptance: never fall back to the event log when revisions exist.
         if stored and all(row["measured"] for row in stored):
             return api_payload(stored, measured=True)

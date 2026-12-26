@@ -34,6 +34,7 @@ from ..ingest.store import (
     VALID_MIN_SEVERITIES,
     AlertConnection,
     AlertStore,
+    MemoryAlertStore,
     generate_ingest_token,
     hash_ingest_token,
     ingest_token_prefix,
@@ -98,18 +99,18 @@ def _alert_store(request: Request) -> AlertStore:
     return store
 
 
-def _store_encrypted_token(request: Request, org_id: str, connection_id: str, token: str, *, rotate: bool) -> str | None:
+def _store_encrypted_token(request: Request, org_id: str, connection_id: str, token: str) -> str | None:
     secret_store = getattr(request.app.state, "secret_store", None)
     if secret_store is None:
         return None
     try:
-        if rotate:
-            secret_store.revoke_all(connection_id, org=org_id)
-        ver = secret_store.put(org_id, connection_id, "read", token)
-        return ver.secret_id
+        # Alert connections are distinct from tool connections. Bind the credential by
+        # its stable name and keep the foreign-key reference on the alert connection.
+        name = f"ALERT_TOKEN_{connection_id.replace('-', '_')}"
+        return secret_store.put(org_id, None, "read", token, name=name).secret_id
     except Exception as exc:
-        log.warning("alert connection secret store write failed: %s", redact_text(str(exc), (token,)))
-        return None
+        log.error("alert connection secret store write failed: %s", redact_text(str(exc), (token,)))
+        raise ApiError(ErrorCode.unavailable, "The alert credential could not be stored.") from None
 
 
 def _serialize_connection(request: Request, store: AlertStore, conn: AlertConnection) -> dict[str, Any]:
@@ -234,24 +235,30 @@ def create_alert_connection(
     plain_token = generate_ingest_token()
     prefix = ingest_token_prefix(plain_token)
     token_hash = hash_ingest_token(plain_token)
-    token_ref = _store_encrypted_token(request, user.org_id, connection_id, plain_token, rotate=False)
-
     try:
-        conn = store.create_connection(
-            user.org_id,
-            name=name,
-            kind=kind,
-            template=body.template,
-            token_hash=token_hash,
-            token_ref=token_ref,
-            token_prefix=prefix,
-            source=source,
-            auto_investigate=body.auto_investigate,
-            min_severity=min_severity,
-            connection_id=connection_id,
-            poll_every_s=poll_every_s,
-            poll_config=body.poll_config,
-        )
+        with store.credential_transaction():
+            if isinstance(store, MemoryAlertStore) and any(
+                row.name == name for row in store.list_connections(user.org_id)
+            ):
+                raise ApiError(ErrorCode.conflict, f"An alert connection named {name!r} already exists.")
+            token_ref = _store_encrypted_token(request, user.org_id, connection_id, plain_token)
+            conn = store.create_connection(
+                user.org_id,
+                name=name,
+                kind=kind,
+                template=body.template,
+                token_hash=token_hash,
+                token_ref=token_ref,
+                token_prefix=prefix,
+                source=source,
+                auto_investigate=body.auto_investigate,
+                min_severity=min_severity,
+                connection_id=connection_id,
+                poll_every_s=poll_every_s,
+                poll_config=body.poll_config,
+            )
+    except ApiError:
+        raise
     except ValueError as exc:
         msg = str(exc)
         if "duplicate" in msg.lower():
@@ -326,26 +333,23 @@ def rotate_alert_connection_token(
 ):
     """Rotate a connection's webhook token, invalidating the old token immediately; returns the new token once."""
     store = _alert_store(request)
-    existing = store.get_connection(user.org_id, connection_id)
-    if existing is None:
-        raise ApiError(ErrorCode.not_found, "Alert connection not found.")
-
     plain_token = generate_ingest_token()
     prefix = ingest_token_prefix(plain_token)
     token_hash = hash_ingest_token(plain_token)
-    token_ref = _store_encrypted_token(request, user.org_id, existing.id, plain_token, rotate=True)
     now = request.app.state.sessions.clock()
-
-    updated = store.rotate_connection_token(
-        user.org_id,
-        existing.id,
-        token_hash=token_hash,
-        token_prefix=prefix,
-        token_ref=token_ref,
-        rotated_at=now,
-    )
-    if updated is None:
-        raise ApiError(ErrorCode.not_found, "Alert connection not found.")
+    with store.credential_transaction():
+        existing = store.get_connection(user.org_id, connection_id, lock=True)
+        if existing is None:
+            raise ApiError(ErrorCode.not_found, "Alert connection not found.")
+        token_ref = _store_encrypted_token(request, user.org_id, existing.id, plain_token)
+        if existing.token_ref and not token_ref:
+            raise ApiError(ErrorCode.unavailable, "The alert credential store is unavailable.")
+        updated = store.rotate_connection_token(
+            user.org_id, existing.id, token_hash=token_hash,
+            token_prefix=prefix, token_ref=token_ref, rotated_at=now,
+        )
+        if updated is None:
+            raise ApiError(ErrorCode.not_found, "Alert connection not found.")
 
     log.info(
         "alert connection token rotated: id=%s prefix=%s by=%s",

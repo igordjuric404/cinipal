@@ -130,16 +130,28 @@ describe("shell", () => {
   });
 
   it("supports the Slack account link code flow in Settings Account management", async () => {
-    window.localStorage.clear();
+    let redeemed = false;
+    server.use(
+      http.get("/api/v1/slack/identity", () => HttpResponse.json({ items: redeemed
+        ? [{ slack_user_id: "UTEST", slack_team_id: "TTEST", linked_at: new Date().toISOString(),
+          confirmed_at: new Date().toISOString() }] : [] })),
+      http.delete("/api/v1/slack/identity", () => {
+        redeemed = false;
+        return HttpResponse.json({ removed: 1 });
+      }),
+    );
     const { user } = renderApp("/settings/account", "admin");
     expect(await screen.findByRole("heading", { name: "Account management" })).toBeVisible();
-    expect(screen.getByText("Not linked")).toBeVisible();
+    expect(await screen.findByText("Not linked")).toBeVisible();
 
     await user.click(screen.getByRole("button", { name: "Generate link code" }));
     const codeEl = await screen.findByTestId("slack-link-code");
     expect(codeEl.textContent).toMatch(/^\/cinipal link CINIPAL-[A-Z0-9]{4}-[A-Z0-9]{4}$/);
 
-    await user.click(screen.getByRole("button", { name: "Verify & complete link" }));
+    await user.click(screen.getByRole("button", { name: "Check link status" }));
+    expect(screen.getByText("Not linked")).toBeVisible();
+    redeemed = true;
+    await user.click(screen.getByRole("button", { name: "Check link status" }));
     expect(await screen.findByText("Linked")).toBeVisible();
     expect(screen.getByRole("button", { name: "Unlink Slack" })).toBeVisible();
 

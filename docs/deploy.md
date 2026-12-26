@@ -153,7 +153,7 @@ sudo systemctl start docker
 
 Postgres stores sensitive columns encrypted with AES-256-GCM through the shared `common/crypto.py` module and the `org_keys` table:
 - **Key hierarchy:** one versioned 256-bit DEK per org in `org_keys.wrapped_dek`, wrapped with RFC 3394 AES-256 key wrap by the KEK.
-- **KEK source:** `CINIPAL_KMS_KEY_ID` selects the KMS adapter; otherwise `CINIPAL_KEK_FILE` loads (or creates with mode `0600`) a 32-byte key file outside the repository. Mount the KEK only into the control-plane service (`control/compose.yml`), the connector that runs the action executor (`connector/compose.yml`) and the tool server (`tools/compose.yml`), which adds MCP auth headers; `cinipal-agent` containers never mount the KEK path or any volume holding it.
+- **KEK source:** Set `CINIPAL_KMS_KEY_ID` to an AWS KMS key and `AWS_DEFAULT_REGION` to its region. Give each service workload credentials with `kms:Encrypt` and `kms:Decrypt` on that key. For file provisioning, generate 32 random bytes in base64 outside the repository and set `CINIPAL_KEK_FILE`. On Linux use owner-only write access and group 1000 read access (`chgrp 1000` and `chmod 0640`). The control plane, connector and tool server mount the file read-only. Provision the key before starting production services.
 - **Per-record protection:** fresh 96-bit random nonce per encryption and canonical `(org_id, purpose, record_id)` Additional Authenticated Data (AAD).
 - **O(1) key rotation:** rotating the KEK re-wraps `org_keys.wrapped_dek` in place without re-encrypting stored ciphertext rows; rotating an org DEK activates a new version while keeping previous DEKs readable.
 - **Covered columns:** `secrets.ciphertext` (integration credentials) plus customer/tool text columns (`evidence.query_text_ciphertext`, `evidence.result_ciphertext`, `ledger_entries.payload_ciphertext`, `events.data_ciphertext`).
@@ -165,3 +165,11 @@ Observability queries to Loki and Prometheus run live and are never cached to `/
 - **`RAW_RETENTION_HOURS`** (default `24`; `0` deletes immediately on close): controls how long raw `/state/claude/` files remain after close.
 - **Schedule:** the connector runs a sweep on startup and hourly thereafter; run `make retention-sweep` to trigger a manual sweep.
 - **Preserved artifacts:** findings (`cinipal_result` in `events.jsonl`), the evidence ledger, and the session ID marker remain intact. Follow-up `ask` turns on a swept incident reply with a clear retention notice instead of starting an agent container.
+
+### Pre-release verification
+
+Use `make web-oidc-test` to exercise the built browser app with synthetic identities. The production contracts in CI also start a queued replay, read its evidence and run retention against PostgreSQL. The replay uses synthetic model output and makes no model-provider calls.
+
+`make eval-gate` runs deterministic intake replays for every scenario in `evals/replay-manifest.json`. A scenario can declare a reason why it lacks a recorded model replay. For a fresh model comparison, record `python3 evals/gate.py --input-digest` before the model run. Include that value as `input_digest` and the mapping of scenario IDs to scored case IDs as `case_manifest` in the report passed to `python3 evals/gate.py --results <file>`. Historical model scores can be inspected with `--historical`.
+
+The raw evidence scrub applies at the investigation's 24-hour close deadline. If a follow-up has used the same agent volume since the investigation closed, volume removal waits until 24 hours after the latest session activity. A shared volume is kept while any investigation using it is still active.

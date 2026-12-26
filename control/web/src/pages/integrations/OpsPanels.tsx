@@ -67,7 +67,7 @@ interface RevealedTokenBanner {
 
 export function OpsPanels() {
   const queryClient = useQueryClient();
-  const [subTab, setSubTab] = useState<OpsSubTab>("mcp");
+  const [subTab, setSubTab] = useState<OpsSubTab>(__MOCK_API__ ? "mcp" : "webhooks");
 
   // Custom MCP state
   const [mcpName, setMcpName] = useState("");
@@ -95,6 +95,7 @@ export function OpsPanels() {
   const mcpQuery = useQuery({
     queryKey: ["integrations", "mcp-servers"],
     queryFn: listCustomMcpServers,
+    enabled: __MOCK_API__,
   });
 
   const whQuery = useQuery({
@@ -105,6 +106,7 @@ export function OpsPanels() {
   const slackQuery = useQuery({
     queryKey: ["integrations", "slack-behavior"],
     queryFn: getSlackBehavior,
+    enabled: __MOCK_API__,
   });
 
   useEffect(() => {
@@ -222,7 +224,7 @@ export function OpsPanels() {
       </div>
 
       <div className="integrations-subtabs" role="tablist" aria-label="Integration routing tools">
-        <button
+        {__MOCK_API__ && <button
           type="button"
           role="tab"
           aria-selected={subTab === "mcp"}
@@ -230,7 +232,7 @@ export function OpsPanels() {
           onClick={() => setSubTab("mcp")}
         >
           Custom MCP servers
-        </button>
+        </button>}
         <button
           type="button"
           role="tab"
@@ -240,7 +242,7 @@ export function OpsPanels() {
         >
           Alert webhooks
         </button>
-        <button
+        {__MOCK_API__ && <button
           type="button"
           role="tab"
           aria-selected={subTab === "slack"}
@@ -248,7 +250,7 @@ export function OpsPanels() {
           onClick={() => setSubTab("slack")}
         >
           Slack channel behavior
-        </button>
+        </button>}
       </div>
 
       {subTab === "mcp" && (

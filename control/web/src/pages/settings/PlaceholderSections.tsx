@@ -260,6 +260,7 @@ export function ConnectorsSection() {
   const gatewayQuery = useQuery({
     queryKey: ["settings", "connectors", "gateway"],
     queryFn: getConnectorGateway,
+    enabled: __MOCK_API__,
   });
 
   const connQuery = useQuery({
@@ -281,8 +282,7 @@ export function ConnectorsSection() {
         <div>
           <h2 id="settings-connectors-heading">Infrastructure (Connectors)</h2>
           <p className="settings-lead">
-            Manage connector credentials, gateway tunnels, health checks, and read/write guardrails for connected
-            infrastructure.
+            Manage connector credentials and check the health of connected infrastructure.
           </p>
         </div>
         <Link to="/integrations" className="button">
@@ -290,7 +290,7 @@ export function ConnectorsSection() {
         </Link>
       </div>
 
-      {gatewayQuery.isPending ? (
+      {__MOCK_API__ && (gatewayQuery.isPending ? (
         <Loading label="Loading connector gateway" />
       ) : gatewayQuery.isError ? (
         <ErrorNotice error={gatewayQuery.error} />
@@ -299,18 +299,18 @@ export function ConnectorsSection() {
           <h3>Connector runtime &amp; security posture</h3>
           <dl className="settings-dl">
             <dt>Gateway version</dt>
-            <dd className="settings-code">{gatewayQuery.data.gateway_version}</dd>
+            <dd className="settings-code">{gatewayQuery.data?.gateway_version}</dd>
             <dt>Egress policy</dt>
-            <dd>{gatewayQuery.data.egress_mode}</dd>
+            <dd>{gatewayQuery.data?.egress_mode}</dd>
             <dt>Credential vault</dt>
-            <dd>{gatewayQuery.data.credential_vault}</dd>
+            <dd>{gatewayQuery.data?.credential_vault}</dd>
             <dt>Rotation cadence</dt>
-            <dd>Every {gatewayQuery.data.rotation_cadence_days} days</dd>
+            <dd>Every {gatewayQuery.data?.rotation_cadence_days} days</dd>
           </dl>
 
           <div className="settings-bindings-list">
             <h4>Active connector tunnels</h4>
-            {gatewayQuery.data.active_tunnels.map((tunnel) => (
+            {gatewayQuery.data?.active_tunnels.map((tunnel) => (
               <div key={tunnel.id} className="settings-binding-row">
                 <div>
                   <strong className="settings-code">{tunnel.name}</strong>
@@ -329,7 +329,7 @@ export function ConnectorsSection() {
             ))}
           </div>
         </div>
-      )}
+      ))}
 
       <div className="settings-card">
         <h3>Connected infrastructure tools</h3>

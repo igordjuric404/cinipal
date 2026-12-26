@@ -1,5 +1,6 @@
 """Repository functions and status transition rules for investigation sessions."""
 
+import os
 import uuid
 
 from .db import now_utc
@@ -35,8 +36,12 @@ class SessionCapacityError(RuntimeError):
 
 
 def _check_capacity(count):
-    if count >= MAX_ACTIVE_SESSIONS:
-        raise SessionCapacityError("Cinipal is busy. Try again in 30 seconds.")
+    cap = int(os.getenv("API_SESSION_CONCURRENCY_CAP", str(MAX_ACTIVE_SESSIONS)))
+    if count >= max(1, cap):
+        retry_after = max(1, int(os.getenv("API_RETRY_AFTER_DEFAULT_S", "30")))
+        error = SessionCapacityError(f"Cinipal is busy. Try again in {retry_after} seconds.")
+        error.retry_after = retry_after
+        raise error
 
 
 def _check_database_capacity(conn, org_id):

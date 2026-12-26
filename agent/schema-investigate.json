@@ -17,6 +17,11 @@
   ],
   "dependentRequired": {"verdict": ["verdict_basis"]},
   "properties": {
+    "next_steps": {
+      "type": "array",
+      "items": {"type": "string", "minLength": 1},
+      "description": "Follow-up checks or remediation steps that a human can take."
+    },
     "decision": {
       "type": "object",
       "additionalProperties": false,

@@ -15,7 +15,6 @@ on:
       - "docs/*"
       - "docs/history/**"
       - "docs/product/**"
-      - "kb/**"
       - "slack/**"
   workflow_dispatch:
 
@@ -78,7 +77,21 @@ jobs:
       - name: Test migrations, intake, MCP, retention, durable state, and action history
         run: |
           command -v psql
-          python -m pytest -q tests/test_production_contracts.py tests/test_budget.py tests/test_durable_workflow.py tests/test_audit_event.py tests/test_action_history.py
+          python -m pytest -q tests/test_production_contracts.py tests/test_budget.py tests/test_durable_workflow.py tests/test_audit_event.py tests/test_action_history.py tests/test_m12_01_action_audit.py control/tests/test_retention.py
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: control/web/package-lock.json
+      - name: Run the built browser app against the deployed API and synthetic identity provider
+        env:
+          CINIPAL_TEST_WEB_DIST: ${{ github.workspace }}/control/web/dist
+        run: |
+          npm --prefix control/web ci
+          npm --prefix control/web run build
+          python -m pip install playwright==1.55.0
+          python -m playwright install --with-deps chromium
+          python -m pytest -q tests/test_production_contracts.py -k shipped_browser
       - name: Check default edge configuration bind
         env:
           POSTGRES_PASSWORD: compose-contract
@@ -110,6 +123,47 @@ jobs:
         run: docker compose config -q
       - name: Build every image
         run: make build
+      - name: Check isolated connector and tools image imports
+        run: |
+          docker run --rm --network none --entrypoint python cinipal-connector:latest -c 'import app.main'
+          docker run --rm --network none --entrypoint python cinipal-tools:latest -c 'import tools.mcp_app'
+      - name: Start the final tools application with synthetic configuration
+        run: |
+          container=$(docker run -d --network none cinipal-tools:latest)
+          trap 'docker rm -f "$container" >/dev/null' EXIT
+          for attempt in {1..20}; do
+            if docker exec "$container" python -c 'import urllib.request; urllib.request.urlopen("http://127.0.0.1:8075/healthz", timeout=2)'; then exit 0; fi
+            sleep 1
+          done
+          docker logs "$container"
+          exit 1
+      - name: Run an authorized telemetry read inside the final tools image
+        run: |
+          docker run --rm -i --network none --entrypoint python cinipal-tools:latest - <<'PY'
+          from app.store import DEFAULT_ORG_ID, MemoryStore
+          from starlette.testclient import TestClient
+          from tools.mcp_app import create_asgi_app
+          from tools.registry import InMemoryToolRegistry
+          from tools.server import ConnectorReadOutput, ToolServer, register_builtin_read_tools
+          from tools.tokens import mint_turn_token
+          registry = InMemoryToolRegistry()
+          register_builtin_read_tools(registry, DEFAULT_ORG_ID)
+          investigation_id = "11111111-1111-1111-1111-111111111111"
+          secret = "synthetic-image-smoke-test"
+          server = ToolServer(tool_registry=registry, evidence_store=MemoryStore(), token_secret=secret,
+                              connectors={"loki_query_range": lambda _: ConnectorReadOutput("synthetic log", 1)})
+          with TestClient(create_asgi_app(server)) as client:
+              token = mint_turn_token(DEFAULT_ORG_ID, investigation_id, secret=secret)
+              response = client.post("/mcp", headers={"Authorization": f"Bearer {token}",
+                                     "Accept": "application/json, text/event-stream"}, json={
+                  "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "read", "arguments": {
+                      "connection": "loki", "tool": "loki_query_range",
+                      "arguments": {"query": '{service_name="orders-sync"}'},
+                  }},
+              })
+              assert response.status_code == 200 and not response.json()["result"]["isError"], response.text
+              assert "synthetic log" in response.text
+          PY
       - name: Control image smoke test (imports and /healthz)
         run: make smoke-control
       - name: Demo test (fault, alert, direct fix, alert clears)

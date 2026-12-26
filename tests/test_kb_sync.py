@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from connector.app import kb
-from connector.app.kb_sync import SourcePathError, SourceSyncEngine
+from app import kb
+from app.kb_sync import SourcePathError, SourceSyncEngine
 
 
 def test_initial_recurring_and_manual_sync_plus_depth_4_and_non_md_skip(tmp_path: Path):

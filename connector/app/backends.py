@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import datetime as dt
+import fcntl
 import json
 import os
 import re
 import sys
+import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable
 
@@ -372,40 +375,87 @@ def normalize_cursor_stream(
 
 
 class DailyTurnCounter:
-    """Per-UTC-day turn counter persisted to JSON (enforces Codex's 30-turn/day cap in code)."""
+    """Enforce the UTC daily backend cap across processes."""
 
     def __init__(
         self,
         path: Path = DEFAULT_USAGE_FILE,
         *,
         clock: Callable[[], dt.datetime] | None = None,
+        database_url: str | None = None,
+        org_id: str | None = None,
     ) -> None:
         self.path = Path(path)
         self._clock = clock or (lambda: dt.datetime.now(dt.timezone.utc))
+        self.database_url = database_url
+        self.org_id = org_id
 
     def _today_key(self) -> str:
         return self._clock().astimezone(dt.timezone.utc).strftime("%Y-%m-%d")
 
     def _load(self) -> dict[str, Any]:
-        if not self.path.exists():
-            return {}
         try:
             data = json.loads(self.path.read_text(encoding="utf-8"))
-            return data if isinstance(data, dict) else {}
-        except (OSError, json.JSONDecodeError):
+        except FileNotFoundError:
             return {}
+        if not isinstance(data, dict):
+            raise ValueError("invalid usage counter")
+        return data
+
+    @contextmanager
+    def _file_lock(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self.path.with_name(self.path.name + ".lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            yield
 
     def _save(self, data: dict[str, Any]) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-        os.replace(tmp, self.path)
+        with tempfile.NamedTemporaryFile(mode="w", dir=self.path.parent, delete=False, encoding="utf-8") as temp:
+            tmp = Path(temp.name)
+            try:
+                json.dump(data, temp, sort_keys=True)
+                temp.flush()
+                os.fsync(temp.fileno())
+                os.replace(tmp, self.path)
+            finally:
+                tmp.unlink(missing_ok=True)
 
     def count_today(self, backend: str) -> int:
         b = normalize_backend(backend)
-        data = self._load()
         day = self._today_key()
-        return int((data.get(b) or {}).get(day, 0))
+        if self.database_url:
+            import psycopg
+
+            with psycopg.connect(self.database_url, connect_timeout=5) as conn:
+                row = conn.execute(
+                    "SELECT turns FROM backend_daily_turns WHERE org_id = %s AND backend = %s AND usage_day = %s",
+                    (self.org_id, b, day),
+                ).fetchone()
+            return row[0] if row else 0
+        return int((self._load().get(b) or {}).get(day, 0))
+
+    def _increment(self, backend: str, day: str, cap: int) -> bool:
+        if self.database_url:
+            import psycopg
+
+            with psycopg.connect(self.database_url, connect_timeout=5) as conn:
+                return conn.execute(
+                    "INSERT INTO backend_daily_turns (org_id, backend, usage_day, turns) VALUES (%s, %s, %s, 1)"
+                    " ON CONFLICT (org_id, backend, usage_day) DO UPDATE SET turns = backend_daily_turns.turns + 1"
+                    " WHERE backend_daily_turns.turns < %s RETURNING turns",
+                    (self.org_id, backend, day, cap),
+                ).fetchone() is not None
+        with self._file_lock():
+            data = self._load()
+            per_day = data.setdefault(backend, {})
+            current = per_day.get(day, 0)
+            if type(current) is not int or current < 0:
+                raise ValueError("invalid usage count")
+            if current >= cap:
+                return False
+            per_day[day] = current + 1
+            self._save(data)
+            return True
 
     def check_and_increment(self, backend: str) -> tuple[bool, str]:
         """Check whether `backend` is within its daily cap; increment if allowed."""
@@ -414,16 +464,17 @@ class DailyTurnCounter:
         if cap is None:
             return True, ""
 
-        data = self._load()
         day = self._today_key()
-        per_day = data.setdefault(b, {})
-        current = int(per_day.get(day, 0))
-        if current >= int(cap):
+        import psycopg
+
+        try:
+            granted = self._increment(b, day, int(cap))
+        except (OSError, ValueError, AttributeError, psycopg.Error):
+            return False, "Verification usage could not be recorded. No verification turn was started."
+        if not granted:
             return (
                 False,
-                f"Codex daily turn cap reached ({current}/{cap} turns on {day} UTC). "
+                f"Codex daily turn cap reached ({cap}/{cap} turns on {day} UTC). "
                 "Codex is verification-only; try again tomorrow or switch AGENT_BACKEND.",
             )
-        per_day[day] = current + 1
-        self._save(data)
         return True, ""

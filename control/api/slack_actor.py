@@ -14,6 +14,8 @@ from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel
 
 from api.errors import ApiError, ErrorCode
+from app.audit import AuditEvent
+from app.store.audit import insert_audit_events
 
 from ..authz import ROLE_RANK, permissions_for_role, require
 from ..security import hash_token
@@ -104,6 +106,11 @@ def _email_domain(email: str) -> str:
 @router.post("/api/v1/internal/slack/resolve", dependencies=[Depends(require_connector_service_key)])
 def resolve_slack_actor(request: Request, body: ResolveSlackActorRequest):
     """Resolve a Slack user id to an org principal, role, and bot flag."""
+    with request.app.state.store.slack_transaction(request.app.state.org_id):
+        return _resolve_slack_actor(request, body)
+
+
+def _resolve_slack_actor(request: Request, body: ResolveSlackActorRequest):
     slack_user_id = body.slack_user_id.strip()
     slack_team_id = body.slack_team_id.strip()
     if not slack_user_id:
@@ -130,7 +137,7 @@ def resolve_slack_actor(request: Request, body: ResolveSlackActorRequest):
         allowed_domains = {d.strip().lower().lstrip("@") for d in (org.slack_allowed_email_domains if org else ())}
         if allowed_domains and _email_domain(email_norm) in allowed_domains:
             user = store.get_user_by_email(org_id, email_norm)
-            if user is not None and user.status == "active":
+            if user is not None and user.status == "active" and not user.slack_email_link_disabled:
                 identity = store.upsert_slack_identity(
                     SlackIdentity(
                         org_id=org_id,
@@ -150,6 +157,11 @@ def resolve_slack_actor(request: Request, body: ResolveSlackActorRequest):
 @router.post("/api/v1/internal/slack/link", dependencies=[Depends(require_connector_service_key)])
 def redeem_slack_link(request: Request, body: RedeemSlackLinkRequest):
     """Redeem a one-time link code from `/cinipal link <code>` to bind a Slack user to an org user."""
+    with request.app.state.store.slack_transaction(request.app.state.org_id):
+        return _redeem_slack_link(request, body)
+
+
+def _redeem_slack_link(request: Request, body: RedeemSlackLinkRequest):
     slack_user_id = body.slack_user_id.strip()
     slack_team_id = body.slack_team_id.strip()
     code = body.code.strip()
@@ -209,18 +221,40 @@ def create_slack_link_code(request: Request, user: User = Depends(require("inves
     now = app.sessions.clock()
     code = secrets.token_urlsafe(12)
     expires_at = now + LINK_CODE_TTL
-    app.store.create_slack_link_code(
-        SlackLinkCode(
-            code_hash=hash_token(code),
-            org_id=user.org_id,
-            user_id=user.id,
-            created_at=now,
-            expires_at=expires_at,
-        ),
-        now,
-    )
+    with app.store.slack_transaction(user.org_id):
+        app.store.create_slack_link_code(
+            SlackLinkCode(
+                code_hash=hash_token(code),
+                org_id=user.org_id,
+                user_id=user.id,
+                created_at=now,
+                expires_at=expires_at,
+            ),
+            now,
+        )
     return {
         "code": code,
         "expires_at": expires_at.isoformat(),
         "command": f"/cinipal link {code}",
     }
+
+
+@router.get("/api/v1/slack/identity")
+def list_slack_identity(request: Request, user: User = Depends(require("investigations.read_own"))):
+    return {"items": [
+        {"slack_user_id": row.slack_user_id, "slack_team_id": row.slack_team_id,
+         "linked_at": row.linked_at, "confirmed_at": _confirmed_at(row)}
+        for row in request.app.state.store.list_slack_identities_for_user(user.org_id, user.id)
+    ]}
+
+
+@router.delete("/api/v1/slack/identity")
+def unlink_slack_identity(request: Request, user: User = Depends(require("investigations.read_own"))):
+    store = request.app.state.store
+    with store.slack_transaction(user.org_id):
+        removed = store.unlink_slack(user.org_id, user.id)
+        event = AuditEvent(org_id=user.org_id, category="system", activity_type="slack_identity_unlinked",
+                           actor_type="user", actor_id=user.id, actor_surface="web", origin="web",
+                           payload={"removed_links": removed})
+        insert_audit_events(store.db, [event.to_row()])
+    return {"removed": removed}

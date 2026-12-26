@@ -13,6 +13,7 @@ services:
       PYTHONDONTWRITEBYTECODE: "1"
     volumes:
       - ../pyproject.toml:/repo/pyproject.toml:ro
+      - ../requirements-runtime.lock:/repo/requirements-runtime.lock:ro
       - ../.env.example:/repo/.env.example:ro
       - ../Makefile:/repo/Makefile:ro
       - ../docker-compose.yml:/repo/docker-compose.yml:ro
@@ -29,15 +30,11 @@ services:
       - ../kb:/repo/kb:ro
       - ../slack:/repo/slack:ro
       - ../standin:/repo/standin:ro
-      - ../slack:/repo/slack:ro
       - ../agent:/repo/agent:ro
       - ../gateway:/repo/gateway:ro
-      - ../kb:/repo/kb:ro
-      - ../slack:/repo/slack:ro
       - ../evals:/repo/evals:ro
       - ../mocks:/repo/mocks:ro
       - ../e2e:/repo/e2e:ro
-      - ../evals:/repo/evals:ro
       - ../deploy:/repo/deploy:ro
       - ../scripts:/repo/scripts:ro
       - ../secrets_store:/repo/secrets_store:ro

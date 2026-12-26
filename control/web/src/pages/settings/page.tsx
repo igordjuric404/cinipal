@@ -16,6 +16,7 @@ function RequireSection({ id, children }: { id: SettingsSectionId; children: Rea
   const { data: me } = useSession();
   if (!me) return null;
   const section = SETTINGS_SECTIONS.find((candidate) => candidate.id === id)!;
+  if (!__MOCK_API__ && id === "channels") return <EmptyState title="Section unavailable" />;
   if (!canAccessSection(me, section)) {
     return (
       <EmptyState title="You do not have access to this section">

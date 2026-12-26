@@ -75,17 +75,28 @@ def run_retention(
         for workflow_id in sorted(set(workflow_ids)):
             forget_workflow(workflow_id)
 
-    counts["volumes"] = 0
+    volumes: dict[str, dict[str, dict]] = {}
     for cid, group in channels.items():
+        for inv in group:
+            inv_id = inv["id"]
+            sandbox = store_investigations.get_sandbox(store, org_id, inv_id)
+            targets = {state_volume(cid), sandbox_volume_name(inv_id)}
+            if sandbox is not None:
+                targets.add(sandbox["volume_name"])
+            for target in targets:
+                volumes.setdefault(target, {})[inv_id] = inv
+
+    counts["volumes"] = 0
+    for target, references in volumes.items():
+        group = references.values()
         rows = [s for inv in group for s in sessions.get(inv["id"], [])]
         if any(s["status"] in _RUNNING and now - s["updated_at"] < TURN_GRACE for s in rows):
             continue
-        used = [s["updated_at"] for s in rows] + [inv["closed_at"] for inv in group if inv["closed_at"]]
-        expired = bool(rows) and session_state_expired(max(used), now, days)
-        names = [sandbox_volume_name(inv["id"]) for inv in group if inv["id"] in due or expired]
-        if expired or cid in due_channels:
-            names.append(state_volume(cid))
-        counts["volumes"] += sum(1 for name in names if remove_volume(name))
+        latest = max([s["updated_at"] for s in rows] + [inv["closed_at"] or inv["created_at"] for inv in group])
+        expired = bool(rows) and session_state_expired(latest, now, days)
+        raw_due = all(inv["id"] in due for inv in group) and now - latest >= RAW_EVIDENCE_DEADLINE
+        if (expired or raw_due) and not any(inv["status"] == "stopping" for inv in group):
+            counts["volumes"] += int(remove_volume(target) is True)
 
     event = from_legacy(org_id, "", "retention_run", counts)
     store_audit.insert_audit_events(store, [event.to_row()])
@@ -101,8 +112,8 @@ def _run_postgres(store, org_id, now, days, remove_volume, forget_workflow):
         counts, workflow_ids = store_retention.purge_raw(store, org_id, ids, {row["channel"] for row in channels})
         conn.execute("UPDATE investigations SET raw_purged_at = %s WHERE org_id = %s AND id = ANY(%s::uuid[])",
                      (now, org_id, sorted(ids)))
-        for row in due:
-            store_retention.queue_cleanup(conn, org_id, "volume", sandbox_volume_name(row["id"]), row["closed_at"])
+        for row in due + store_retention.untracked_closed_sandboxes(conn, org_id, cutoff):
+            store_retention.queue_cleanup(conn, org_id, "volume", row["volume_name"], row["closed_at"])
         for row in channels + store_retention.expired_session_channels(conn, org_id, now - timedelta(days=days)):
             store_retention.queue_cleanup(conn, org_id, "volume", state_volume(row["channel"]), row["last_activity"])
         for workflow_id in set(workflow_ids):

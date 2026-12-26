@@ -9,13 +9,13 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from connector.app import flow as flow_mod
-from connector.app import judge as judge_mod
-from connector.app import kb
-from connector.app.actions import ActionState, transition
-from connector.app.eventlog import EventLog
-from connector.app.flow import Flow
-from connector.app.store import (
+from app import flow as flow_mod
+from app import judge as judge_mod
+from app import kb
+from app.actions import ActionState, transition
+from app.eventlog import EventLog
+from app.flow import Flow
+from app.store import (
     DEFAULT_ORG_ID,
     MemoryDatabase,
     MemoryStore,
@@ -24,7 +24,7 @@ from connector.app.store import (
     proposals as store_proposals,
     tasks as store_tasks,
 )
-from connector.app.workflow import WorkflowRuntime
+from app.workflow import WorkflowRuntime
 from conftest import enable_fix_writes
 
 pytestmark = pytest.mark.usefixtures("approvers")
@@ -212,7 +212,7 @@ def test_second_worker_finishes_a_dead_workers_verify_turn_once(parked, db, tmp_
     assert first.flow.outbound.request.call_count == 1
 
     second = Connector(db, tmp_path, "w2", lease_ttl=0.6)
-    with patch("connector.app.agent.remove_volume_agents") as cleanup:
+    with patch("app.agent.remove_volume_agents") as cleanup:
         second.resume()
     assert second.task()["state"] == "done"
     assert [t for t, _ in second.turns].count("verify") == 1

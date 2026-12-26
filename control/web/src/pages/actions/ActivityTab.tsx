@@ -54,21 +54,21 @@ function ActivityAuditPanel({ activityId }: { activityId: string }) {
         <div>
           <span className="muted">Policy snapshot:</span> <code>{detail.policy_snapshot}</code>
         </div>
-        <div>
+        {detail.redacted_fields.length > 0 && <div>
           <span className="muted">Scrubbed fields:</span>{" "}
           {detail.redacted_fields.map((field) => (
             <code key={field} className="actions-perm">
               {field}
             </code>
           ))}
-        </div>
+        </div>}
       </div>
 
       <div className="actions-audit-grid">
-        <div className="actions-audit-block">
+        {Object.keys(detail.redacted_arguments).length > 0 && <div className="actions-audit-block">
           <h4>Redacted arguments</h4>
           <pre className="actions-audit-pre">{JSON.stringify(detail.redacted_arguments, null, 2)}</pre>
-        </div>
+        </div>}
 
         <div className="actions-audit-block">
           <h4>Audit trail</h4>
@@ -131,6 +131,7 @@ export function ActivityTab() {
   const policiesQuery = useQuery({
     queryKey: POLICIES_QUERY_KEY,
     queryFn: listPolicies,
+    enabled: __MOCK_API__,
   });
 
   const baselineActivityQuery = useQuery({

@@ -1,6 +1,7 @@
 """Repository functions for investigations and sandbox volume assignments."""
 
 import uuid
+from datetime import datetime
 
 from psycopg.types.json import Jsonb
 
@@ -24,7 +25,7 @@ _INV_COLS = (
     "alert_record_id, trigger_class, trigger_source, starter_id, "
     "parent_investigation_id, parent_id, reinvestigation_of, metered, origin, name, started_at, "
     "root_cause_key, investigation_mode, metered_as, created_at, updated_at, closed_at, "
-    "stop_requested, stop_requested_at, stop_requested_by, triage_outcome, triage_reason"
+    "stop_requested, stop_requested_at, stop_requested_by, triage_outcome, triage_reason, manual_alert_id"
 )
 
 
@@ -65,6 +66,7 @@ def _norm_investigation(row: dict) -> dict:
         "slack_channel_id": row["slack_channel_id"],
         "thread_ts": row["thread_ts"],
         "alert_record_id": row["alert_record_id"],
+        "manual_alert_id": str_uuid(row.get("manual_alert_id")),
         "trigger_class": row.get("trigger_class", "auto"),
         "trigger_source": row.get("trigger_source", "alert"),
         "starter_id": row.get("starter_id"),
@@ -108,6 +110,7 @@ def create_investigation(
     slack_channel_id: str | None = None,
     thread_ts: str | None = None,
     alert_record_id: str | None = None,
+    manual_alert_id: str | None = None,
     trigger_class: str = "auto",
     trigger_source: str = "alert",
     starter_id: str | None = None,
@@ -149,6 +152,7 @@ def create_investigation(
                 "slack_channel_id": slack_channel_id,
                 "thread_ts": thread_ts,
                 "alert_record_id": alert_record_id,
+                "manual_alert_id": manual_alert_id,
                 "trigger_class": trigger_class,
                 "trigger_source": trigger_source,
                 "starter_id": starter_id,
@@ -179,15 +183,15 @@ def create_investigation(
                 (id, org_id, owner_id, status, slack_channel_id, thread_ts, alert_record_id,
                  trigger_class, trigger_source, starter_id, parent_investigation_id, parent_id,
                  reinvestigation_of, metered,
-                 origin, name, started_at, root_cause_key, investigation_mode, metered_as)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, COALESCE(%s, now()), %s, %s, %s)
+                 origin, name, started_at, root_cause_key, investigation_mode, metered_as, manual_alert_id)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, COALESCE(%s, now()), %s, %s, %s, %s)
             RETURNING {_INV_COLS}
             """,
             (
                 inv_id, org_id, owner_id, status, slack_channel_id, thread_ts, alert_record_id,
                 trigger_class, trigger_source, starter_id, parent_investigation_id, parent_id,
                 reinvestigation_of, bool(metered),
-                origin, name, started_at, root_cause_key, investigation_mode, metered_as,
+                origin, name, started_at, root_cause_key, investigation_mode, metered_as, manual_alert_id,
             ),
         ).fetchone()
     return _norm_investigation(row)
@@ -431,6 +435,35 @@ def list_investigations(
     with store.connection() as conn:
         rows = conn.execute(sql, params).fetchall()
     return [_norm_investigation(r) for r in rows]
+
+
+def resumable_slack_investigations(store, org_id):
+    from .sessions import _norm_session, list_sessions
+
+    if store.is_memory:
+        latest = {}
+        for session in list_sessions(store, org_id):
+            latest.setdefault(session["investigation_id"], session)
+        return [(row, latest.get(row["id"])) for row in list_investigations(store, org_id) if row["slack_channel_id"]]
+    with store.connection() as conn:
+        rows = conn.execute(
+            """SELECT i.*, to_jsonb(s) AS session FROM investigations i
+               LEFT JOIN LATERAL (
+                    SELECT id, org_id, investigation_id, agent_session_id, status, owner_user_id, started_by, updated_at
+                    FROM sessions WHERE org_id = i.org_id AND investigation_id = i.id
+                    ORDER BY updated_at DESC, id DESC LIMIT 1
+               ) s ON true
+               WHERE i.org_id = %s AND i.slack_channel_id IS NOT NULL AND i.raw_purged_at IS NULL
+                 AND (i.closed_at IS NULL OR s.agent_session_id <> '')
+               ORDER BY i.created_at DESC, i.id DESC""", (org_id,),
+        ).fetchall()
+    active = []
+    for row in rows:
+        session = row["session"]
+        if session:
+            session["updated_at"] = datetime.fromisoformat(session["updated_at"])
+        active.append((_norm_investigation(row), _norm_session(session) if session else None))
+    return active
 
 
 def list_root_cause_candidates(store, org_id: str, *, limit: int = 100) -> list[dict]:
@@ -823,7 +856,7 @@ def page_investigations(store, org_id, *, owner_id=None, since=None, until=None,
                 if row["org_id"] != org_id or (owner_id is not None and row["owner_id"] != owner_id):
                     continue
                 key = (row["created_at"], row["id"])
-                alert = store.db.alerts.get(row.get("alert_record_id")) or {}
+                alert = store.db.alerts.get(row.get("alert_record_id") or row.get("manual_alert_id")) or {}
                 alert_labels = (alert.get("labels") or {}) if alert.get("org_id") == org_id else {}
                 results = [item for item in store.db.page_decisions.values()
                            if item["org_id"] == org_id and item["investigation_id"] == row["id"]]
@@ -851,10 +884,12 @@ def page_investigations(store, org_id, *, owner_id=None, since=None, until=None,
         params.extend(cursor)
     with store.connection() as conn:
         rows = conn.execute(
-            f"""SELECT i.*, COALESCE(a.labels, '{{}}'::jsonb) AS labels, COALESCE(d.decision, 'none') AS decision
+            f"""SELECT i.*, COALESCE(a.labels, '{{}}'::jsonb) AS labels, COALESCE(d.decision, 'none') AS decision,
+                       r.investigation_id IS NOT NULL AND r.dispatched_at IS NULL AS dispatch_pending
                 FROM investigations i
+                LEFT JOIN investigation_start_requests r ON r.org_id = i.org_id AND r.investigation_id = i.id
                 LEFT JOIN LATERAL (
-                    SELECT labels FROM alerts WHERE org_id = i.org_id AND id = i.alert_record_uuid
+                    SELECT labels FROM alerts WHERE org_id = i.org_id AND id = COALESCE(i.alert_record_uuid, i.manual_alert_id)
                     ORDER BY alert_time DESC LIMIT 1
                 ) a ON true
                 LEFT JOIN LATERAL (
@@ -864,7 +899,8 @@ def page_investigations(store, org_id, *, owner_id=None, since=None, until=None,
                 WHERE {' AND '.join(where)} ORDER BY i.created_at DESC, i.id DESC LIMIT %s""",
             (*params, limit + 1),
         ).fetchall()
-    return [{**_norm_investigation(row), "labels": row["labels"], "decision": row["decision"]} for row in rows]
+    return [{**_norm_investigation(row), "labels": row["labels"], "decision": row["decision"],
+             "dispatch_pending": row["dispatch_pending"]} for row in rows]
 
 
 def set_triage_outcome(store, org_id, investigation_id, outcome, reason):

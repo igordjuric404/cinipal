@@ -10,7 +10,6 @@ import pytest
 from app.agent import state_volume
 from app.eventlog import EventLog
 from app.flow import Flow
-from app.sandbox import sandbox_volume_name
 from app.store import MemoryStore, PostgresStore, create_org, migrate
 from app.store import audit as store_audit
 from app.store import investigations as store_investigations
@@ -59,7 +58,7 @@ def incident(store, org, *, closed_at=None):
     """An investigation with raw evidence in every place the job cleans."""
     cid = "C" + uuid.uuid4().hex[:10]
     inv = store_investigations.get_or_create_by_slack_thread(store, org, cid, "1.0")["id"]
-    session = store_sessions.create_session(store, org, inv)
+    session = store_sessions.create_session(store, org, inv, status="idle" if closed_at else "running")
     item = {"kind": "log", "query": "{app='x'}", "excerpt": RAW, "ts": "2030-01-01T00:00:00Z"}
     body = {"root_cause": {"summary": "bad config"}, "evidence": [item]}
     EventLog(store=store, org_id=org).add(cid, "recovery_posted", {"result": body}, investigation_id=inv)
@@ -73,6 +72,13 @@ def incident(store, org, *, closed_at=None):
     store_workflows.complete_step_run(store, org, step["id"], result={"result": body})
     if closed_at:
         store_investigations.update_investigation(store, org, inv, status="closed", closed_at=closed_at)
+        # The deadline fixture represents a completed session with no post-close activity.
+        if store.is_memory:
+            with store.db.lock:
+                store.db.sessions[session["id"]]["updated_at"] = closed_at
+        else:
+            with store.connection() as conn:
+                conn.execute("UPDATE sessions SET updated_at = %s WHERE org_id = %s AND id = %s", (closed_at, org, session["id"]))
     return cid, inv, session
 
 
@@ -96,7 +102,9 @@ def test_raw_evidence_is_purged_at_the_deadline_and_the_rest_stays(store, org):
     closed_at = now_utc()
     cid, inv, _ = incident(store, org, closed_at=closed_at)
     active_cid, active_inv, _ = incident(store, org)
-    volumes = Volumes(state_volume(cid), sandbox_volume_name(inv), state_volume(active_cid))
+    assigned = f"cinipal-agent-state-rca-{inv}"
+    store_investigations.assign_sandbox(store, org, inv, assigned)
+    volumes = Volumes(state_volume(cid), assigned, state_volume(active_cid))
     forgotten = []
     audit_before = len(audit_rows(store, org))
     assert RAW in stored_text(store, org, cid, inv)

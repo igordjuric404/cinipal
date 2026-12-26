@@ -144,3 +144,4 @@ on frequency. For a paged alert, apply the supplied escalation criteria and reco
 escalate with a reason and resolvable evidence IDs. Include would_worsen and evidence_refs on any
 proposed fix so a reviewer can assess the worst outcome.
 For verdict_basis name the sources used: telemetry, prior_investigation, linked_ticket, or channel_context.
+Use next_steps for follow-up checks or remediation a responder can carry out after reading the report.

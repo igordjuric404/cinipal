@@ -9,6 +9,8 @@ from common.alert_filters import DEFAULT_CHANNEL_PATTERN, conditions_match, effe
 
 from .store import AlertConnection, AlertFilter
 
+SEVERITY_PRIORITY = {"info": 0, "warning": 1, "critical": 2}
+
 
 @dataclass(frozen=True)
 class AlertFilterDecision:
@@ -35,6 +37,9 @@ def evaluate_alert_filters(
         filters,
         key=lambda f: (f.position, f.created_at.isoformat() if f.created_at else "", f.id),
     )
+    severity = str(labels.get("severity") or "warning").strip().lower()
+    severity = {"warn": "warning", "fatal": "critical", "informational": "info"}.get(severity, severity)
+    eligible = SEVERITY_PRIORITY.get(severity, 0) >= SEVERITY_PRIORITY[connection.min_severity]
     source = connection.source or connection.kind
     if source == "custom" and connection.kind not in ("generic", "channel"):
         # Rows created before M05-02 have source='custom' even when their kind names the source.
@@ -52,8 +57,8 @@ def evaluate_alert_filters(
         level = first.level
         return AlertFilterDecision(
             filter=first,
-            auto_investigate=level != "off",
-            investigable=level == "off",
+            auto_investigate=eligible and level != "off",
+            investigable=not eligible or level == "off",
             slack_channel_pattern=first.slack_channel_pattern or DEFAULT_CHANNEL_PATTERN,
             matched=True,
             level=level,
@@ -62,7 +67,7 @@ def evaluate_alert_filters(
         )
 
     defaulted = not any(filt.conditions is None for filt in filters)
-    auto = defaulted and connection.auto_investigate
+    auto = eligible and defaulted and connection.auto_investigate
     return AlertFilterDecision(
         filter=None,
         auto_investigate=auto,

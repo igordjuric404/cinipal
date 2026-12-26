@@ -439,10 +439,33 @@ export const VENDOR_ADAPTERS: readonly VendorAdapter[] = [
   },
 ];
 
+const MCP_ADAPTER: VendorAdapter = {
+  id: "mcp", label: "External MCP", category: "Tools",
+  description: "Connect an allowlisted MCP server and discover its tools.",
+  setupSupported: true, defaultName: "", urlPlaceholder: "https://tools.example.com/mcp",
+  urlHint: "HTTPS streamable HTTP endpoint on an approved host.",
+  tokenLabel: "Bearer token", tokenPlaceholder: "", tokenHint: "Leave blank for public tools.",
+  testSummary: "Discover the server's available tools.", scopes: [], healthChecks: ["MCP initialization and discovery"],
+};
+
+const AWS_ALARM_ADAPTER: VendorAdapter = {
+  ...VENDOR_ADAPTERS.find((item) => item.id === "aws")!,
+  description: "Poll CloudWatch alarms through an IAM read role. Requires workload AWS credentials.",
+  scopes: ["cloudwatch:DescribeAlarms"], healthChecks: ["Assume IAM role", "Describe CloudWatch alarms"],
+};
+
+export const PRODUCTION_ADAPTERS = [
+  ...VENDOR_ADAPTERS.filter((item) => ["loki", "prometheus"].includes(item.id)),
+  MCP_ADAPTER, AWS_ALARM_ADAPTER,
+];
+
 const ADAPTER_BY_ID = new Map<string, VendorAdapter>(VENDOR_ADAPTERS.map((adapter) => [adapter.id, adapter]));
 
 export function getVendorAdapter(vendor: string): VendorAdapter {
-  return ADAPTER_BY_ID.get(vendor) ?? VENDOR_ADAPTERS[0]!;
+  if (vendor === "mcp") return MCP_ADAPTER;
+  if (vendor === "aws" && !__MOCK_API__) return AWS_ALARM_ADAPTER;
+  return ADAPTER_BY_ID.get(vendor) ?? { ...MCP_ADAPTER, label: vendor, category: "Integration",
+    scopes: [], healthChecks: [], description: "" };
 }
 
 export interface HealthMeta {

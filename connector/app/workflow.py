@@ -278,27 +278,15 @@ def run_durable_step(
         raise
     except Exception as exc:
         try:
-            store_workflows.fail_step_run(
-                store,
-                org_id,
-                step_run_id,
-                error=str(exc),
-                worker_id=worker_id,
-                lease_epoch=lease_epoch,
-            )
+            _fail_stage(store, org_id, investigation_id, step_run_id, str(exc),
+                        worker_id, lease_epoch, close=fail_on_error_result)
         except StaleWorkerError:
             pass
-        else:
-            if fail_on_error_result:
-                _mark_stage_failed(store, org_id, investigation_id)
         raise
 
     if fail_on_error_result and isinstance(result, dict) and result.get("ok") is False:
-        store_workflows.fail_step_run(
-            store, org_id, step_run_id, error=result.get("error") or "Step failed",
-            worker_id=worker_id, lease_epoch=lease_epoch,
-        )
-        _mark_stage_failed(store, org_id, investigation_id)
+        _fail_stage(store, org_id, investigation_id, step_run_id, result.get("error") or "Step failed",
+                    worker_id, lease_epoch, close=True)
         return result
 
     store_workflows.complete_step_run(
@@ -312,13 +300,22 @@ def run_durable_step(
     return result
 
 
-def _mark_stage_failed(store, org_id, investigation_id):
-    from .store import investigations
+def _fail_stage(store, org_id, investigation_id, step_run_id, error, worker_id, lease_epoch, *, close):
+    from .store import investigation_start, investigations, sessions
     from .store.db import now_utc
 
-    investigations.update_investigation(
-        store, org_id, investigation_id, status="failed", closed_at=now_utc(), expected_active_status="open",
-    )
+    with investigation_start.intake_transaction(store):
+        store_workflows.fail_step_run(store, org_id, step_run_id, error=error,
+                                      worker_id=worker_id, lease_epoch=lease_epoch)
+        if not close:
+            return
+        updated = investigations.update_investigation(
+            store, org_id, investigation_id, status="failed", closed_at=now_utc(), expected_active_status="open",
+        )
+        if updated:
+            session = sessions.get_latest_session(store, org_id, investigation_id)
+            if session and session["status"] in sessions.ACTIVE_STATUSES:
+                sessions.transition_session(store, org_id, session["id"], "failed")
 
 
 def dispatch_external_write(
@@ -476,7 +473,7 @@ def agent_turn_workflow(
         and store_investigations.is_stop_requested(runtime.store, org_id, investigation_id)
     ):
         return {"type": "cinipal_result", "ok": False, "error": "stopped", "stopped": True}
-    lease = runtime.acquire_lease(org_id, investigation_id, workflow_id=wf_id)
+    lease = runtime.require_lease(org_id, investigation_id, workflow_id=wf_id)
     lease_epoch = lease["lease_epoch"] if lease else None
     try:
         return dbos_run_agent_turn_step(
@@ -509,6 +506,7 @@ def web_followup_workflow(runtime_id, org_id, investigation_id, cid, followup_id
     from .store import revisions
 
     if revisions.followup_was_cancelled(get_runtime(runtime_id).store, org_id, followup_id):
+        save_web_followup(runtime_id, org_id, followup_id, session_row_id, {"ok": False})
         return {"ok": False, "stopped": True}
     try:
         result = agent_turn_workflow(runtime_id, org_id, investigation_id, cid, "ask", followup_id, command)
@@ -633,10 +631,18 @@ def _spend_boundary(runtime, org_id, investigation_id, cid, session_row_id):
         ):
             return "rejected"
     elif state == "rejected":
-        investigations.set_stop_requested(runtime.store, org_id, investigation_id, requested=True, actor_id="spend_review")
-        investigations.update_investigation(runtime.store, org_id, investigation_id, status="stopped")
-        if session.get("status") in ("running", "idle"):
-            sessions.transition_session(runtime.store, org_id, session_row_id, "cancelled")
+        from .store import investigation_start
+        from .store.db import now_utc
+
+        with investigation_start.intake_transaction(runtime.store):
+            updated = investigations.update_investigation(
+                runtime.store, org_id, investigation_id, status="stopped", closed_at=now_utc(),
+                expected_active_status=row.get("status") if row.get("status") in ("open", "paused_spend") else "paused_spend",
+            )
+            if updated:
+                investigations.set_stop_requested(runtime.store, org_id, investigation_id, requested=True, actor_id="spend_review")
+                if session.get("status") in ("running", "idle", "follow_up_running"):
+                    sessions.transition_session(runtime.store, org_id, session_row_id, "cancelled")
     return state
 
 
@@ -678,7 +684,7 @@ def investigate_workflow(
     from .store import investigations as store_investigations
     if store_investigations.is_stop_requested(runtime.store, org_id, investigation_id):
         return {"ok": False, "error": "stopped", "stopped": True}
-    lease = runtime.acquire_lease(org_id, investigation_id, workflow_id=wf_id)
+    lease = runtime.require_lease(org_id, investigation_id, workflow_id=wf_id)
     lease_epoch = lease["lease_epoch"] if lease else None
     try:
         with workflow_partition_context(investigation_id):
@@ -693,7 +699,7 @@ def investigate_workflow(
                 runtime_id, org_id, investigation_id, cid, channel_name, alert_text, status_ts, wf_id, lease_epoch,
                 alert_route,
             )
-            if not inv_res.get("ok"):
+            if not inv_res.get("ok") or inv_res.get("triage_only"):
                 return inv_res
             spend_state, lease = _await_spend_review(
                 runtime, org_id, investigation_id, wf_id, lease,
@@ -756,7 +762,7 @@ def ask_workflow(
 ) -> dict:
     runtime = get_runtime(runtime_id)
     wf_id = DBOS.workflow_id or f"ask-{cid}-{event.get('ts', '')}"
-    lease = runtime.acquire_lease(org_id, investigation_id, workflow_id=wf_id)
+    lease = runtime.require_lease(org_id, investigation_id, workflow_id=wf_id)
     lease_epoch = lease["lease_epoch"] if lease else None
     try:
         return dbos_ask_agent_step(
@@ -894,6 +900,12 @@ class WorkflowRuntime:
             workflow_id=workflow_id,
             ttl_seconds=self.lease_ttl_seconds,
         )
+
+    def require_lease(self, org_id: str, investigation_id: str | None, *, workflow_id: str) -> dict | None:
+        lease = self.acquire_lease(org_id, investigation_id, workflow_id=workflow_id)
+        if investigation_id and lease is None:
+            raise StaleWorkerError("The investigation is already owned by another workflow")
+        return lease
 
     def release_lease(
         self, org_id: str, investigation_id: str | None, *, lease_epoch: int
@@ -1081,7 +1093,7 @@ class WorkflowRuntime:
         call_id: str,
         wf_id: str,
     ) -> dict:
-        lease = self.acquire_lease(org_id, investigation_id or None, workflow_id=wf_id)
+        lease = self.require_lease(org_id, investigation_id or None, workflow_id=wf_id)
         lease_epoch = lease["lease_epoch"] if lease else None
         try:
             return self._execute_registered_turn(
@@ -1223,7 +1235,7 @@ class WorkflowRuntime:
         from .store import investigations as store_investigations
         if store_investigations.is_stop_requested(self.store, org_id, investigation_id):
             return {"ok": False, "error": "stopped", "stopped": True}
-        lease = self.acquire_lease(org_id, investigation_id, workflow_id=wf_id)
+        lease = self.require_lease(org_id, investigation_id, workflow_id=wf_id)
         lease_epoch = lease["lease_epoch"] if lease else None
         try:
             with workflow_partition_context(investigation_id):
@@ -1245,7 +1257,7 @@ class WorkflowRuntime:
                     lease_epoch=lease_epoch,
                     alert_route=alert_route,
                 )
-                if not inv_res.get("ok"):
+                if not inv_res.get("ok") or inv_res.get("triage_only"):
                     return inv_res
                 spend_state, lease = _await_spend_review(
                     self, org_id, investigation_id, wf_id, lease,
@@ -1331,6 +1343,21 @@ class WorkflowRuntime:
     ) -> dict:
         if self.flow is None:
             raise RuntimeError("WorkflowRuntime has no Flow bound")
+        from . import depth
+
+        mode = depth.resolve_mode((alert_route or {}).get("filter_level"), (alert_route or {}).get("filter_mode"))
+        if cid == investigation_id and (alert_route or {}).get("filter_mode"):
+            self.flow.record_investigation_depth(investigation_id, mode, escalated=False)
+            if depth.starts_with_triage(mode):
+                triage_result = run_durable_step(
+                    self.store, org_id, investigation_id=investigation_id, workflow_id=workflow_id,
+                    step_name="standalone_triage", worker_id=self.worker_id, lease_epoch=lease_epoch,
+                    fn=lambda _sr: self.flow.run_standalone_triage(investigation_id, channel_name, alert_text, mode),
+                    fail_on_error_result=True,
+                )
+                if not triage_result.get("ok") or triage_result.get("triage_only"):
+                    return triage_result
+                self.flow.record_investigation_depth(investigation_id, mode, escalated=True)
         return run_durable_step(
             self.store,
             org_id,
@@ -1343,6 +1370,7 @@ class WorkflowRuntime:
             worker_id=self.worker_id,
             is_safe=True,
             lease_epoch=lease_epoch,
+            fail_on_error_result=True,
         )
 
     def _step_post_root_cause(

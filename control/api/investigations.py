@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import os
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from typing import Literal
 from urllib.parse import quote
 from uuid import UUID, uuid4
 
@@ -34,6 +35,9 @@ class FollowUpBody(BaseModel):
 class InvestigationStart(BaseModel):
     question: str = Field(default="", max_length=10_000)
     alert_id: UUID | None = None
+    depth: Literal["triage", "adaptive", "always_deep"] = "always_deep"
+    source: str | None = Field(default=None, max_length=10_000)
+    alertId: UUID | None = None
 
 
 def _summary(row, *, status=None, alert=None, owner=None):
@@ -48,11 +52,12 @@ def _summary(row, *, status=None, alert=None, owner=None):
         "title": row["name"] or "Investigation",
         "service": labels.get("service"),
         "status": status or {
-            "open": "running", "paused_spend": "queued", "closed": "completed", "stopped": "cancelled",
+            "open": "queued" if row.get("dispatch_pending") else "running",
+            "paused_spend": "paused_spend", "closed": "completed", "stopped": "cancelled",
         }.get(row["status"], row["status"]),
         "source": source,
         "started_by": {"id": owner.id, "email": owner.email} if owner else None,
-        "alert_id": row["alert_record_id"] or (alert or {}).get("id"),
+        "alert_id": row.get("manual_alert_id") or row["alert_record_id"] or (alert or {}).get("id"),
         "created_at": row["created_at"],
         "closed_at": row["closed_at"],
         "decision": row.get("decision") or "none",
@@ -61,6 +66,28 @@ def _summary(row, *, status=None, alert=None, owner=None):
 
 @router.post("", status_code=202)
 def start_investigation(body: InvestigationStart, request: Request, user: User = Depends(require("investigations.run"))):
+    principal = getattr(request.state, "principal", None)
+    public = principal is not None and principal.key_kind == "personal"
+    if public:
+        if bool(body.source and body.source.strip()) == bool(body.alertId) or body.question or body.alert_id:
+            raise ApiError(ErrorCode.invalid_argument, "Provide exactly one of source and alertId.")
+    elif body.source is not None or body.alertId is not None:
+        raise ApiError(ErrorCode.unauthenticated, "This operation requires a personal API key.")
+    row, alert, _ = queue_investigation(
+        request, user, question=body.source or body.question, alert_id=body.alertId or body.alert_id,
+        depth=body.depth, origin="api" if public else "web",
+    )
+    if public:
+        return {"canvasId": row["id"], "canvasUrl": investigation_url(request, row["id"])}
+    return _summary(row, status="queued", owner=user, alert=alert)
+
+
+def investigation_url(request: Request, investigation_id: str) -> str:
+    return f"{request.app.state.settings.public_url}/investigations/{investigation_id}"
+
+
+def queue_investigation(request, user, *, question="", alert_id=None, depth="always_deep",
+                        origin="web", reserve_session=False, title=None):
     store = request.app.state.audit_store
     if store is None or store.is_memory:
         raise ApiError(ErrorCode.unavailable, "The investigation queue is unavailable.")
@@ -68,22 +95,35 @@ def start_investigation(body: InvestigationStart, request: Request, user: User =
         raise ApiError(ErrorCode.permission_denied, "Manual work is disabled for this organization.")
     if spend.org_limit_reached(store, user.org_id):
         raise ApiError(ErrorCode.resource_exhausted, "The organization spending limit has been reached.")
-    question = redact(body.question.strip())
-    alert = alerts.find_alert(store, user.org_id, str(body.alert_id)) if body.alert_id else None
-    if body.alert_id and not alert:
+    question = redact(question.strip())
+    alert = alerts.find_alert(store, user.org_id, str(alert_id)) if alert_id else None
+    if alert_id and not alert:
         raise ApiError(ErrorCode.not_found, "Alert not found.")
     if not question and not alert:
         raise ApiError(ErrorCode.invalid_argument, "A question or alert is required.")
-    name = str((alert or {}).get("labels", {}).get("alertname") or question.split("\n", 1)[0] or "Alert investigation")
-    with store.transaction():
-        row = investigations.create_investigation(
-            store, user.org_id, owner_id=user.id, starter_id=user.id,
-            trigger_class="human", trigger_source="web", origin="web", name=name[:160],
-        )
-        investigation_start.enqueue(store, user.org_id, row["id"], question=question, alert_route=(
-            {"alert_record_id": str(body.alert_id)} if body.alert_id else None
-        ))
-    return _summary(row, status="queued", owner=user, alert=alert)
+    name = redact(str(title or (alert or {}).get("labels", {}).get("alertname")
+                      or question.split("\n", 1)[0] or "Alert investigation"))
+    try:
+        with store.transaction() as conn:
+            row = investigations.create_investigation(
+                store, user.org_id, owner_id=user.id, starter_id=user.id,
+                trigger_class="human", trigger_source="web", origin=origin, name=name[:160],
+                manual_alert_id=str(alert_id) if alert_id else None, investigation_mode=depth,
+            )
+            session = None
+            if reserve_session:
+                session = sessions.create_session(store, user.org_id, row["id"], owner_user_id=user.id,
+                                                   started_by="api")
+                conn.execute("UPDATE sessions SET created_by_user_id = %s WHERE org_id = %s AND id = %s",
+                             (user.id, user.org_id, session["id"]))
+                if question:
+                    ledger.append_ledger_entry(store, user.org_id, row["id"], "message",
+                                               {"role": "user", "excerpt": question})
+            investigation_start.enqueue(store, user.org_id, row["id"], question=question,
+                                        alert_route={"filter_mode": depth}, session_id=session["id"] if session else None)
+    except sessions.SessionCapacityError as exc:
+        raise ApiError(ErrorCode.resource_exhausted, str(exc), retry_after=exc.retry_after) from exc
+    return row, alert, session
 
 
 def _connector_post(request: Request, path: str, payload: dict) -> dict:
@@ -173,6 +213,20 @@ def list_investigations(
     scope: str = "mine",
     user: User = Depends(require("investigations.read_own")),
 ):
+    principal = getattr(request.state, "principal", None)
+    public = principal is not None and principal.key_kind == "personal"
+    if public:
+        try:
+            end = request.query_params.get("endTime")
+            start = request.query_params.get("startTime")
+            until = datetime.fromisoformat(end) if end else datetime.now(timezone.utc)
+            since = datetime.fromisoformat(start) if start else until - timedelta(hours=1)
+        except ValueError as exc:
+            raise ApiError(ErrorCode.invalid_argument, "startTime and endTime must be ISO-8601 times.") from exc
+        label = [f"{key.removeprefix('label.')}={value}" for key, value in request.query_params.multi_items()
+                 if key.startswith("label.")]
+        if user.role == "admin" and "scope" not in request.query_params:
+            scope = "all"
     since, until = _utc_date(since), _utc_date(until)
     if since and until and since > until:
         raise ApiError(ErrorCode.invalid_argument, "from must precede to.")
@@ -202,6 +256,13 @@ def list_investigations(
         row["labels"] = public_alert_labels(row["labels"])
         row.update(_summary(row), alert_labels=row["labels"])
     next_cursor = encode_cursor(page[-1]["created_at"], page[-1]["id"]) if len(rows) > limit else None
+    if public:
+        return {"items": [
+            {"canvasId": row["id"], "name": row["title"], "createdAt": row["created_at"],
+             "alert": {"id": row["alert_id"], "name": row["labels"].get("alertname"),
+                       "labels": row["labels"]} if row["alert_id"] else None}
+            for row in page
+        ], "nextCursor": next_cursor}
     return {"items": page, "next_cursor": next_cursor}
 
 
@@ -265,6 +326,57 @@ def review_spend(
     return {"state": "approved" if body.approve else "rejected"}
 
 
+def _public_report(content):
+    confidence = str(content.get("confidence") or "").title()
+    return {
+        **content,
+        "confidence": confidence if confidence in ("High", "Medium", "Low") else None,
+        "citations": [
+            {"id": item["citation_id"], "kind": item.get("kind")}
+            for item in content.get("evidence", []) if isinstance(item, dict) and item.get("citation_id")
+        ],
+        "anomalies": content.get("anomalies") or [],
+        "timeline": content.get("timeline") or [],
+        "nextSteps": content.get("next_steps") or [],
+    }
+
+
+def public_investigation(store, org_id, row, *, full_history=False):
+    from app.milestones import get_milestones
+
+    inv_id = row["id"]
+    session = sessions.get_latest_session(store, org_id, inv_id)
+    report = revisions.latest_revision(store, org_id, inv_id)
+    status = _summary(row)["status"]
+    if row["status"] == "open":
+        if (session or {}).get("status") == "failed":
+            status = "failed"
+        elif report and (session or {}).get("status") == "idle":
+            status = "completed"
+        elif investigation_start.is_pending(store, org_id, inv_id):
+            status = "queued"
+    complete = status in {"completed", "failed", "cancelled"}
+    history = revisions.list_revisions(store, org_id, inv_id) if full_history else ([report] if report else [])
+    mttr = None
+    if full_history and complete:
+        values = get_milestones(store, org_id, inv_id) or {}
+        mttr = {"measured": bool(values.get("measured"))}
+        for key, public_key in (("first_hypothesis", "firstHypothesis"), ("converged_root_cause", "convergedRca"),
+                                ("investigation_end", "investigationEnd")):
+            stage = values.get(key)
+            mttr[public_key] = {"at": stage["at"], "elapsedSeconds": stage["elapsed_seconds"]} if stage else None
+    return {
+        "id": inv_id, "canvasId": inv_id, "session_id": session["id"] if session else None, "status": status,
+        "isComplete": complete, "reportFinishedAt": report["created_at"] if report and complete else None,
+        "mttrMetrics": mttr,
+        "report": _public_report(report["content"]) if report else None,
+        "reports": [{"filePath": "report.json", "versions": [
+            {"versionId": item["id"], "createdAt": item["created_at"], "content": _public_report(item["content"])}
+            for item in history
+        ]}] if history else [],
+    }
+
+
 @router.get("/{investigation_id}")
 def get_investigation(investigation_id: UUID, request: Request, user: User = Depends(require("investigations.read_own"))):
     store = request.app.state.audit_store
@@ -272,6 +384,9 @@ def get_investigation(investigation_id: UUID, request: Request, user: User = Dep
     row = investigations.get_investigation(store, user.org_id, inv_id) if store is not None else None
     if row is None or (user.role != "admin" and row["owner_id"] != user.id):
         raise ApiError(ErrorCode.not_found, "Investigation not found.")
+    principal = getattr(request.state, "principal", None)
+    if principal is not None and principal.key_kind == "personal":
+        return public_investigation(store, user.org_id, row, full_history=True)
     org_id = user.org_id
     owner = request.app.state.store.get_user(org_id, row["starter_id"]) if _is_user_id(row["starter_id"]) else None
     session = sessions.get_latest_session(store, org_id, inv_id)
@@ -282,9 +397,10 @@ def get_investigation(investigation_id: UUID, request: Request, user: User = Dep
             status = "failed"
         elif report and (session or {}).get("status") == "idle":
             status = "completed"
-        elif session is None and row["origin"] in ("web", "api"):
+        elif investigation_start.is_pending(store, org_id, inv_id):
             status = "queued"
-    alert = alerts.find_alert(store, org_id, row["alert_record_id"]) if row["alert_record_id"] else None
+    alert_id = row.get("manual_alert_id") or row["alert_record_id"]
+    alert = alerts.find_alert(store, org_id, alert_id) if alert_id else None
     content = (report or {}).get("content") or {}
     root = content.get("root_cause") or {}
     items = [{**entry, "summary": redact(str(entry["summary"] or entry["source"])),
@@ -292,7 +408,7 @@ def get_investigation(investigation_id: UUID, request: Request, user: User = Dep
     evidence_ids = {entry["id"] for entry in items}
     links = hypotheses.investigation_evidence_links(store, org_id, inv_id)
     vote = feedback.get_user_feedback(store, org_id, inv_id, user.id) or {}
-    followups = revisions.list_followups(store, org_id, inv_id)
+    followups = revisions.list_followups(store, org_id, inv_id, limit=50)
     return {
         **_summary(row, status=status, alert=alert, owner=owner),
         "theories": [
@@ -311,7 +427,7 @@ def get_investigation(investigation_id: UUID, request: Request, user: User = Dep
         } if root else None,
         "followups": [{**item, "answer": item["answer"] or ""} for item in followups],
         "followups_available": bool(
-            row["status"] != "stopping" and session and session["agent_session_id"]
+            row["status"] not in ("stopping", "paused_spend") and session and session["agent_session_id"]
             and session["status"] in ("idle", "failed", "cancelled")
         ),
         "my_feedback": vote.get("direction"),

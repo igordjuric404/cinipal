@@ -13,14 +13,14 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from connector.app.scheduler import (  # noqa: E402
+from app.scheduler import (  # noqa: E402
     SchedulePermissionError,
     WorkerScheduler,
     apply_schedule_turn_result,
 )
-from connector.app.store import DEFAULT_ORG_ID, MemoryStore  # noqa: E402
-from connector.app.store import schedules as store_schedules  # noqa: E402
-from connector.app.store import scratchpad as store_scratchpad  # noqa: E402
+from app.store import DEFAULT_ORG_ID, MemoryStore  # noqa: E402
+from app.store import schedules as store_schedules  # noqa: E402
+from app.store import scratchpad as store_scratchpad  # noqa: E402
 
 MIGRATION_PATH = ROOT / "db" / "migrations" / "1505_worker_schedules.sql"
 SCHEMA_PATH = ROOT / "agent" / "schema-schedule.json"

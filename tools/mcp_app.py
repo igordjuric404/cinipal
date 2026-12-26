@@ -30,8 +30,8 @@ from starlette.responses import JSONResponse
 from starlette.routing import Mount, Route
 
 from common.crypto import EnvelopeCrypto, kek_provider_from_env
-from connector.app.store import DEFAULT_ORG_ID, MemoryStore, PostgresStore
-from connector.app.store.migrate import check_startup_schema
+from app.store import DEFAULT_ORG_ID, MemoryStore, PostgresStore
+from app.store.migrate import check_startup_schema
 from connectors.store import ConnectionConflictError, PostgresConnectionStore, parse_destination_url
 from gateway.http import EgressConfig
 from secrets_store import SecretStore, redact_text
@@ -196,10 +196,15 @@ def _egress_config_from_env() -> EgressConfig:
     return EgressConfig(domain_allow_list=domains, allow_all_domains=allow_all)
 
 
-def _secret_store(store: PostgresStore) -> SecretStore | None:
+def _secret_store(store: PostgresStore, org_id: str = DEFAULT_ORG_ID) -> SecretStore | None:
     try:
-        return SecretStore(EnvelopeCrypto(kek_provider_from_env(create_if_missing=False), store), store)
+        crypto = EnvelopeCrypto(kek_provider_from_env(create_if_missing=False), store)
+        if os.environ.get("CINIPAL_RUNTIME_DATABASE_URL", "").strip():
+            crypto.verify_ready(org_id)
+        return SecretStore(crypto, store)
     except Exception as exc:
+        if os.environ.get("CINIPAL_RUNTIME_DATABASE_URL", "").strip():
+            raise RuntimeError("The production tools service requires a readable KEK or configured KMS.") from exc
         log.warning("credential store is off, so MCP auth cannot load secrets: %s", redact_text(str(exc)))
         return None
 
@@ -241,7 +246,7 @@ def create_default_app() -> Starlette:
 
     register_builtin_read_tools(registry, default_org)
 
-    secrets = _secret_store(store) if dsn else None
+    secrets = _secret_store(store, default_org) if dsn else None
     if secrets is not None:
         store.crypto = secrets.crypto
     server = ToolServer(

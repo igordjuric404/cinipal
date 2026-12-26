@@ -1,0 +1,9 @@
+{
+  "bad-feature-flag": {"model_exclusion": "Synthetic case has no approved provider replay."},
+  "db-pool-exhausted": {"record": "kb/incidents/2026-09-17-db-pool.md", "model_exclusion": "No raw provider replay for this case."},
+  "queue-consumer-stuck": {"model_exclusion": "Synthetic case has no approved provider replay."},
+  "stale-price-import": {"record": "kb/incidents/2026-11-06-stale-prices.md", "fixture": "agent/fixtures/replay-investigate.jsonl"},
+  "supplier-outage": {"model_exclusion": "Synthetic case has no approved provider replay."},
+  "supplier-rate-limit": {"model_exclusion": "Synthetic case has no approved provider replay."},
+  "webhook-key-rotated": {"record": "kb/incidents/2026-10-21-webhook-signing-key.md", "model_exclusion": "No raw provider replay for this case."}
+}

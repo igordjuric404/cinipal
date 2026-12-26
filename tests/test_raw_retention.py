@@ -8,9 +8,9 @@ import shutil
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
-from connector.app.eventlog import EventLog
-from connector.app.flow import Flow
-from connector.app.retention import (
+from app.eventlog import EventLog
+from app.flow import Flow
+from app.retention import (
     RETENTION_DELETED_MESSAGE,
     RetentionManager,
     raw_retention_hours_from_env,

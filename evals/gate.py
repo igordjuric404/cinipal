@@ -208,9 +208,11 @@ def _git_changed_files(base_ref: str, cwd: Path = REPO_ROOT) -> list[str]:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Cinipal M13-04 eval change gate")
-    parser.add_argument("--offline", action="store_true", help="Check committed recorded results without model calls")
+    parser.add_argument("--offline", action="store_true", help="Run current deterministic replays without model calls")
     parser.add_argument("--baseline", type=Path, default=DEFAULT_BASELINE)
-    parser.add_argument("--results", type=Path, default=DEFAULT_RECORDED)
+    parser.add_argument("--results", type=Path, help="A model-backed report bound to the current inputs")
+    parser.add_argument("--input-digest", action="store_true", help="Print the current model-evaluation input digest")
+    parser.add_argument("--historical", action="store_true", help="Compare archived scores for diagnostics")
     parser.add_argument("--thresholds", type=Path, default=DEFAULT_THRESHOLDS)
     parser.add_argument("--critical", type=Path, default=DEFAULT_CRITICAL)
     parser.add_argument("--models", type=Path, default=DEFAULT_MODELS)
@@ -218,16 +220,48 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--write-baseline", action="store_true", help="Update baseline.json (make eval-baseline only)")
     args = parser.parse_args(argv)
 
+    if str(REPO_ROOT) not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT))
+    if str(REPO_ROOT / "connector") not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT / "connector"))
+    from evals.lib.offline import case_manifest, input_digest, replay_cases
+
+    if args.input_digest:
+        print(input_digest(REPO_ROOT))
+        return 0
+    if args.offline:
+        try:
+            _enforce_no_codex(load_yaml(args.models))
+            cases = replay_cases(REPO_ROOT)
+        except (ValueError, RuntimeError) as exc:
+            print(f"eval-replay FAIL: {exc}", file=sys.stderr)
+            return 1
+        print(f"eval-replay PASS ({cases} cases checked; inputs {input_digest(REPO_ROOT)})")
+        if args.results is None and not args.write_baseline:
+            return 0
     if args.write_baseline:
-        write_baseline(args.results, args.baseline)
+        write_baseline(args.results or DEFAULT_RECORDED, args.baseline)
         print(f"updated {args.baseline}")
         return 0
 
     baseline = json.loads(args.baseline.read_text(encoding="utf-8"))
-    candidate = json.loads(args.results.read_text(encoding="utf-8"))
+    candidate = json.loads((args.results or DEFAULT_RECORDED).read_text(encoding="utf-8"))
     thresholds = load_yaml(args.thresholds)
     critical = load_yaml(args.critical)
     models_cfg = load_yaml(args.models)
+
+    if not args.historical:
+        cases, manifest = case_manifest(REPO_ROOT)
+        if candidate.get("input_digest") != input_digest(REPO_ROOT):
+            print("eval-gate FAIL: model results do not match the current inputs.", file=sys.stderr)
+            return 1
+        coverage = candidate.get("case_manifest") or {}
+        required = {case_id for case_id, item in manifest.items() if not item.get("model_exclusion")}
+        if set(coverage) - set(cases) or not required <= set(coverage) or any(
+            score_id not in candidate["cases"] for score_id in coverage.values()
+        ):
+            print("eval-gate FAIL: model results do not cover the current case manifest.", file=sys.stderr)
+            return 1
 
     selected: list[str] | None = None
     if args.base:

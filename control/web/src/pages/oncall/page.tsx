@@ -5,6 +5,7 @@ import { PageHeader } from "../../ui/PageHeader";
 import { getOnCallDashboard } from "./api";
 import { DecisionDashboardTab, ONCALL_DASHBOARD_KEY } from "./DecisionDashboardTab";
 import { DigestSettingsTab } from "./DigestSettingsTab";
+import { ProductionCriteria } from "./ProductionCriteria";
 import { EscalationCriteriaTab } from "./EscalationCriteriaTab";
 import "./oncall.css";
 
@@ -112,5 +113,6 @@ export const page: PageModule = {
   title: "On-call",
   path: "on-call",
   navOrder: 17,
-  element: <OnCallPage />,
+  permission: __MOCK_API__ ? undefined : "actions.policy",
+  element: __MOCK_API__ ? <OnCallPage /> : <div className="oc-page"><PageHeader title="On-call" /><ProductionCriteria /></div>,
 };

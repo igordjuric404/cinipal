@@ -14,7 +14,7 @@ def intake_transaction(store):
     return store.transaction() if store is not None and not store.is_memory else nullcontext()
 
 
-def enqueue(store, org_id, investigation_id, *, question="", alert_route=None):
+def enqueue(store, org_id, investigation_id, *, question="", alert_route=None, session_id=None):
     if store.is_memory:
         return
     question = redact_text(question)
@@ -26,10 +26,11 @@ def enqueue(store, org_id, investigation_id, *, question="", alert_route=None):
         question, route = "", {}
     with store.connection() as conn:
         conn.execute(
-            """INSERT INTO investigation_start_requests (org_id, investigation_id, question, alert_route, intent_ciphertext)
-               VALUES (%s, %s, %s, %s, %s)
+            """INSERT INTO investigation_start_requests
+                   (org_id, investigation_id, question, alert_route, intent_ciphertext, session_id)
+               VALUES (%s, %s, %s, %s, %s, %s)
                ON CONFLICT (org_id, investigation_id) DO NOTHING""",
-            (org_id, investigation_id, question, Jsonb(route), ciphertext),
+            (org_id, investigation_id, question, Jsonb(route), ciphertext, session_id),
         )
 
 
@@ -37,7 +38,7 @@ def pending(store, org_id):
     with store.connection() as conn:
         rows = conn.execute(
             """SELECT investigation_id FROM investigation_start_requests
-               WHERE org_id = %s AND dispatched_at IS NULL
+               WHERE org_id = %s AND dispatched_at IS NULL AND retry_after <= now()
                ORDER BY created_at, investigation_id LIMIT 25""",
             (org_id,),
         ).fetchall()
@@ -59,7 +60,7 @@ def prepare(store, org_id, investigation):
     inv_id = investigation["id"]
     with store.transaction() as conn:
         row = conn.execute(
-            """SELECT question, alert_route, session_id, intent_ciphertext FROM investigation_start_requests
+            """SELECT question, alert_route, session_id, intent_ciphertext, attempts FROM investigation_start_requests
                WHERE org_id = %s AND investigation_id = %s AND dispatched_at IS NULL FOR UPDATE""",
             (org_id, inv_id),
         ).fetchone()
@@ -96,3 +97,11 @@ def mark_dispatched(store, org_id, investigation_id):
                WHERE org_id = %s AND investigation_id = %s AND dispatched_at IS NULL""",
             (org_id, investigation_id),
         )
+
+
+def retry_start(store, org_id, investigation_id, *, capacity=False):
+    with store.connection() as conn:
+        conn.execute("""UPDATE investigation_start_requests SET attempts = attempts + %s,
+                           retry_after = now() + LEAST(60, power(2, least(attempts + 1, 6))) * interval '1 second'
+                        WHERE org_id = %s AND investigation_id = %s AND dispatched_at IS NULL""",
+                     (int(not capacity), org_id, investigation_id))

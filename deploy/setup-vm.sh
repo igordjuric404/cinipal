@@ -20,7 +20,7 @@ as_root() { if [ "$(id -u)" = 0 ]; then "$@"; else sudo -n "$@"; fi; }
 [ -f "$DIR/.env" ] || die "no .env in $DIR. Copy it next to the code first."
 [ -f "$DIR/docker-compose.yml" ] || die "$DIR is not the Cinipal code folder"
 chmod 600 "$DIR/.env"
-for k in SLACK_TEAM_DOMAIN SLACK_BOT_TOKEN SLACK_APP_TOKEN STANDIN_SLACK_BOT_TOKEN CLAUDE_CODE_OAUTH_TOKEN; do
+for k in SLACK_TEAM_DOMAIN SLACK_BOT_TOKEN SLACK_APP_TOKEN STANDIN_SLACK_BOT_TOKEN; do
   grep -Eq "^${k}=.+" "$DIR/.env" || die ".env has no value for $k"
 done
 
@@ -40,6 +40,7 @@ docker info >/dev/null 2>&1 || die "user $ME cannot use Docker"
 # ---------------------------------------------------------------- 2. build (on this VM)
 log "step 2/4: build the images here ($(uname -m))"
 make -C "$DIR" --no-print-directory build
+make -C "$DIR" --no-print-directory check-model-config
 
 # ---------------------------------------------------------------- 3. start
 # The normal settings, like `make up`: test hooks off, the person is invited.

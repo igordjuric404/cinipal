@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from connector.app.messages import repeat_message
-from connector.app.repeat import find_repeat_match, gate_or_investigate
+from app.messages import repeat_message
+from app.repeat import find_repeat_match, gate_or_investigate
 
 
 def _seed_kb(tmp_path: Path, *, with_permalink: bool = False) -> Path:

@@ -33,5 +33,5 @@ export function canAccessSection(me: Me, section: SettingsSection): boolean {
 }
 
 export function visibleSections(me: Me): SettingsSection[] {
-  return SETTINGS_SECTIONS.filter((section) => canAccessSection(me, section));
+  return SETTINGS_SECTIONS.filter((section) => (__MOCK_API__ || section.id !== "channels") && canAccessSection(me, section));
 }

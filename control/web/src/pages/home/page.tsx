@@ -113,7 +113,7 @@ function HomePage() {
   });
 
   const startInvMutation = useMutation({
-    mutationFn: (body: { question?: string; alert_id?: string }) => startInvestigation(body),
+    mutationFn: startInvestigation,
     onSuccess: (created) => {
       void client.invalidateQueries({ queryKey: ["investigations"] });
       void client.invalidateQueries({ queryKey: ["alerts"] });
@@ -126,7 +126,7 @@ function HomePage() {
     const trimmed = prompt.trim();
     if (!trimmed || !canRun) return;
     if (__MOCK_API__) navigate("/chat", { state: { initialPrompt: trimmed, depth } });
-    else if (!startInvMutation.isPending) startInvMutation.mutate({ question: trimmed });
+    else if (!startInvMutation.isPending) startInvMutation.mutate({ question: trimmed, depth: depth === "lightning" ? "triage" : "always_deep" });
   };
 
   const handleDeepInvestigate = () => {

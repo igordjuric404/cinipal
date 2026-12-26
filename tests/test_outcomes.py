@@ -9,14 +9,14 @@ from unittest.mock import MagicMock
 import pytest
 import test_background_tasks
 
-from connector.app import messages as M
-from connector.app.actions import ActionState, transition
-from connector.app.eventlog import EventLog
-from connector.app.flow import Flow
-from connector.app.outbound import OutboundClient
-from connector.app.store import MemoryStore, PostgresStore, StaleWorkerError, action_history, alerts, investigations, proposals
-from connector.app.store.migrate import apply_migrations
-from connector.app.workflow import dispatch_external_write
+from app import messages as M
+from app.actions import ActionState, transition
+from app.eventlog import EventLog
+from app.flow import Flow
+from app.outbound import OutboundClient
+from app.store import MemoryStore, PostgresStore, StaleWorkerError, action_history, alerts, investigations, proposals
+from app.store.migrate import apply_migrations
+from app.workflow import dispatch_external_write
 from demo.app.faults import Demo
 from test_background_tasks import CID, ORG, PROPOSAL, Connector, Response, WorkerDied
 from tools.executor import ActionNotSentError, execution_outcome

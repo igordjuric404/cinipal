@@ -2,7 +2,7 @@
 
 from dataclasses import asdict
 from typing import Annotated, TypeVar
-from uuid import UUID, uuid4
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, StringConstraints
@@ -11,7 +11,7 @@ from api.errors import ApiError, ErrorCode
 
 from ..auth import SERVICE_ACCOUNT_PATH
 from ..authz import require
-from ..service_account_store import ServiceAccount, ServiceAccountKey
+from ..service_account_store import ServiceAccountKey
 from ..store import User
 
 router = APIRouter(prefix=SERVICE_ACCOUNT_PATH)
@@ -48,9 +48,7 @@ def _key_metadata(row: ServiceAccountKey) -> dict:
 
 @router.post("", status_code=201)
 def create_account(body: CreateAccountRequest, request: Request, user: Admin):
-    store = request.app.state.store.service_accounts
-    row = ServiceAccount(str(uuid4()), user.org_id, body.name, request.app.state.sessions.clock())
-    return asdict(store.add_account(row))
+    raise ApiError(ErrorCode.precondition_failed, "Service-account provisioning is disabled.")
 
 
 @router.get("")
@@ -66,11 +64,7 @@ def get_account(id: UUID, request: Request, user: Admin):
 
 @router.post("/{id}/keys", status_code=201)
 def create_key(id: UUID, request: Request, user: Admin):
-    auth = request.app.state.service_account_auth
-    if user.org_id != auth.org_id:
-        raise ApiError(ErrorCode.not_found, "This service account does not exist.")
-    row, raw = _account_or_404(auth.issue_key(str(id), request.app.state.sessions.clock()))
-    return {**_key_metadata(row), "plain_key": raw}
+    raise ApiError(ErrorCode.precondition_failed, "Service-account key issuance is disabled.")
 
 
 @router.get("/{id}/keys")

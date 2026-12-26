@@ -2,11 +2,15 @@
 
 import argparse
 import os
+import sys
+from pathlib import Path
 
-from connector.app.skill_git_import import import_github_directory
-from connector.app.skills import SkillStore
-from connector.app.store import MemoryStore, PostgresStore
-from control.connectors.github_readonly import GitHubReadOnlyConnector
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "connector"))
+
+from app.skill_git_import import import_github_directory  # noqa: E402
+from app.skills import SkillStore  # noqa: E402
+from app.store import MemoryStore, PostgresStore  # noqa: E402
+from control.connectors.github_readonly import GitHubReadOnlyConnector  # noqa: E402
 
 
 def main() -> int:

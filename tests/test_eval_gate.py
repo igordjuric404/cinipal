@@ -37,6 +37,29 @@ def test_committed_recorded_results_pass_offline_gate():
     assert gate_main(["--offline"]) == 0
 
 
+def test_legacy_model_results_are_rejected_as_stale():
+    assert gate_main(["--results", str(DEFAULT_RECORDED)]) == 1
+
+
+def test_digest_and_manifest_change_with_replay_inputs(tmp_path):
+    from shutil import copytree
+
+    from evals.lib.offline import case_manifest, input_digest
+
+    repo = DEFAULT_RECORDED.parents[2]
+    copytree(repo / "evals/cases", tmp_path / "evals/cases")
+    manifest = tmp_path / "evals/replay-manifest.json"
+    manifest.write_bytes((repo / "evals/replay-manifest.json").read_bytes())
+    original = input_digest(tmp_path)
+    prompt = tmp_path / "agent/prompt-investigate.md"
+    prompt.parent.mkdir()
+    prompt.write_text("Check the affected deployment.", encoding="utf-8")
+    assert input_digest(tmp_path) != original
+    (tmp_path / "evals/cases/db-pool-exhausted.json").unlink()
+    with pytest.raises(ValueError, match="db-pool-exhausted"):
+        case_manifest(tmp_path)
+
+
 def test_pass_rate_below_floor_fails_gate():
     base, cand, thresholds, models, _crit = _base_inputs()
     cand["cases"]["stale-prices"]["pass_rate"] = 0.60
@@ -96,7 +119,7 @@ def test_gate_never_modifies_baseline_only_write_baseline_does(tmp_path: Path):
     res_file.write_text(json.dumps(cand2), encoding="utf-8")
 
     before = base_file.read_text(encoding="utf-8")
-    assert gate_main(["--offline", "--baseline", str(base_file), "--results", str(res_file)]) == 0
+    assert gate_main(["--historical", "--baseline", str(base_file), "--results", str(res_file)]) == 0
     assert base_file.read_text(encoding="utf-8") == before
 
     write_baseline(res_file, base_file)

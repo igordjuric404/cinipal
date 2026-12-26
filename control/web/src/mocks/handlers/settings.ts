@@ -330,6 +330,7 @@ export const handlers = [
     return channelSettings;
   }),
   route("get", "/api/v1/settings/connectors/gateway", { permission: "connections.manage" }, () => CONNECTOR_GATEWAY),
+  route("get", "/api/v1/slack/identity", { permission: "investigations.read_own" }, () => ({ items: [] })),
   route("post", "/api/v1/slack/link-code", { permission: "investigations.read_own" }, (): SlackLinkCodeResponse => {
     const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
     const segment = (len: number) =>

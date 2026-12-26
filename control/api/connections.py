@@ -118,7 +118,7 @@ def _serialize_connection(row: ConnectionRecord, health=None) -> dict[str, Any]:
         "last_health": health_payload,
         # Compatibility fields consumed by the existing integrations web client.
         "vendor": row.plugin,
-        "url": row.config.get("base_url", ""),
+        "url": row.config.get("base_url") or row.config.get("url") or row.config.get("region", ""),
         "access": row.access_level,
         "health": legacy_health,
         "last_checked_at": row.last_health_at.isoformat() if row.last_health_at else None,
@@ -214,6 +214,18 @@ def list_connections(request: Request, user: User = Depends(require("connections
     return {"items": items, "next_cursor": None}
 
 
+@router.get("/capabilities")
+def list_connection_capabilities(request: Request, user: User = Depends(require("connections.manage"))):
+    _, service = _connection_parts(request)
+    return {"items": [
+        {"id": name, "health": True, "intake": list(getattr(plugin, "intake", ())),
+         "read": [tool.name for tool in plugin.tools() if tool.kind == "read"],
+         "write": [tool.name for tool in plugin.tools() if tool.kind == "write"],
+         "external_mcp": name == "mcp"}
+        for name, plugin in sorted(service.plugins.items())
+    ]}
+
+
 class McpHostRequest(BaseModel):
     host: str
 
@@ -295,6 +307,14 @@ def get_connection_health(connection_id: str, request: Request,
         "detail_redacted": health.detail_redacted if health else None,
         "badge": health_badge(health, request.app.state.sessions.clock(), health_period_s()),
     }
+
+
+@router.post("/{connection_id}/test")
+def recheck_connection(connection_id: str, request: Request, user: User = Depends(require("connections.manage"))):
+    store, service = _connection_parts(request)
+    row = _get_connection(store, user.org_id, connection_id)
+    result = service.check_health(user.org_id, row.id)
+    return _serialize_connection(result.connection, store.latest_health(user.org_id, row.id))
 
 
 @router.post("/{connection_id}/test-query")

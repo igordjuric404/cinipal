@@ -131,6 +131,7 @@ def list_events(
     incident_id: str | None = None,
     investigation_id: str | None = None,
     event_type: str | None = None,
+    event_types: tuple[str, ...] | None = None,
     crypto=None,
 ) -> list[dict]:
     enc = _resolve_crypto(store, crypto)
@@ -143,6 +144,7 @@ def list_events(
                 and (incident_id is None or r["incident_id"] == incident_id)
                 and (investigation_id is None or r["investigation_id"] == investigation_id)
                 and (event_type is None or r["type"] == event_type)
+                and (event_types is None or r["type"] in event_types)
             ]
             return rows
 
@@ -157,6 +159,9 @@ def list_events(
     if event_type is not None:
         clauses.append("type = %s")
         params.append(event_type)
+    if event_types is not None:
+        clauses.append("type = ANY(%s)")
+        params.append(list(event_types))
     sql = (
         "SELECT id, org_id, investigation_id, incident_id, step_run_id, ts, type, data, data_ciphertext "
         f"FROM events WHERE {' AND '.join(clauses)} ORDER BY seq ASC"

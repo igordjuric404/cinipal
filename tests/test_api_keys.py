@@ -17,7 +17,6 @@ from psycopg import errors
 from control.app import create_app
 from control.auth import (
     ServiceAccountAuth,
-    ServiceAccountPrincipal,
     authenticate_bearer,
     extract_bearer_token,
     generate_api_key,
@@ -95,57 +94,45 @@ def service_account_client(tmp_path):
         yield client, store, clock
 
 
-def test_service_account_key_creation_returns_secret_once(service_account_client):
-    client, store, _ = service_account_client
+def test_service_account_api_disables_issuance_and_keeps_inventory(service_account_client):
+    client, store, clock = service_account_client
+    refused = client.post("/service-accounts", json={"name": "automation"})
+    assert refused.status_code == 412
     assert client.get("/service-accounts").json()["items"] == []
-    account = client.post("/service-accounts", json={"name": "automation"})
-    assert account.status_code == 201
-    account_id = account.json()["id"]
-    url = f"/service-accounts/{account_id}"
-    assert client.get(url).json() == account.json()
-    assert client.get("/service-accounts").json()["items"] == [account.json()]
-    assert client.get(f"{url}/keys").json()["items"] == []
 
-    created = client.post(f"{url}/keys")
-    assert created.status_code == 201
-    assert created.headers["Cache-Control"] == "no-store"
-    data = created.json()
-    raw = data.pop("plain_key")
-    assert "key_hash" not in data
+    account = store.service_accounts.add_account(ServiceAccount(str(uuid4()), DEFAULT_ORG_ID, "legacy", clock()))
+    existing, raw = client.app.state.service_account_auth.issue_key(account.id, clock())
+    url = f"/service-accounts/{account.id}"
+    assert client.post(f"{url}/keys").status_code == 412
+    [data] = client.get(f"{url}/keys").json()["items"]
+    assert data["id"] == existing.id and "plain_key" not in data and "key_hash" not in data
     assert data["prefix"] == raw[:8]
     assert client.get(f"{url}/keys/{data['id']}").json() == data
-    assert client.get(f"{url}/keys").json()["items"] == [data]
-    row = store.service_accounts.get_key(DEFAULT_ORG_ID, account_id, data["id"])
-    assert row.key_hash == hmac.digest(SERVICE_ACCOUNT_PEPPER.encode(), raw.encode(), "sha256").hex()
-    assert raw not in repr(row)
-    assert client.app.state.service_account_auth.check_key(raw) == ServiceAccountPrincipal(
-        account_id, DEFAULT_ORG_ID, row.id,
-    )
 
 
 def test_service_account_reenable_restores_only_active_keys(service_account_client):
-    client, _, clock = service_account_client
-    account_id = client.post("/service-accounts", json={"name": "automation"}).json()["id"]
-    url = f"/service-accounts/{account_id}"
-    revoked = client.post(f"{url}/keys").json()
-    active = client.post(f"{url}/keys").json()
-    check = client.app.state.service_account_auth.check_key
-    assert check(revoked["plain_key"]) is not None
-    assert check(active["plain_key"]) is not None
+    client, store, clock = service_account_client
+    account = store.service_accounts.add_account(ServiceAccount(str(uuid4()), DEFAULT_ORG_ID, "legacy", clock()))
+    auth = client.app.state.service_account_auth
+    revoked, revoked_raw = auth.issue_key(account.id, clock())
+    active, active_raw = auth.issue_key(account.id, clock())
+    url = f"/service-accounts/{account.id}"
+    assert auth.check_key(revoked_raw) is not None
+    assert auth.check_key(active_raw) is not None
 
-    revoked_url = f"{url}/keys/{revoked['id']}/revoke"
+    revoked_url = f"{url}/keys/{revoked.id}/revoke"
     revoked_data = client.post(revoked_url).json()
     assert revoked_data["status"] == "revoked"
     assert revoked_data["revoked_at"] is not None
-    assert check(revoked["plain_key"]) is None
+    assert auth.check_key(revoked_raw) is None
     clock.advance(seconds=1)
     assert client.post(revoked_url).json() == revoked_data
     assert client.post(f"{url}/disable").json()["status"] == "disabled"
-    assert check(active["plain_key"]) is None
-    assert client.get(f"{url}/keys/{active['id']}").json()["status"] == "active"
+    assert auth.check_key(active_raw) is None
+    assert client.get(f"{url}/keys/{active.id}").json()["status"] == "active"
     assert client.post(f"{url}/enable").json()["disabled_at"] is None
-    assert check(active["plain_key"]) is not None
-    assert check(revoked["plain_key"]) is None
+    assert auth.check_key(active_raw) is not None
+    assert auth.check_key(revoked_raw) is None
 
 
 def test_service_account_management_errors_and_tenant_isolation(service_account_client):
@@ -157,7 +144,7 @@ def test_service_account_management_errors_and_tenant_isolation(service_account_
     assert client.get("/service-accounts", headers={"Authorization": f"Bearer {member_key}"}).status_code == 403
     assert client.post("/service-accounts", json={"name": " "}).status_code == 400
     assert client.get(url).status_code == 404
-    assert client.post(f"{url}/keys").status_code == 404
+    assert client.post(f"{url}/keys").status_code == 412
     assert client.get(f"{url}/keys").status_code == 404
     assert client.get(f"{url}/keys/{uuid4()}").status_code == 404
     assert client.post(f"{url}/keys/{uuid4()}/revoke").status_code == 404

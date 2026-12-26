@@ -318,7 +318,7 @@ def test_streamable_mcp_initializes_and_lists_tools(world):
         })
         assert response.status_code == 200
         assert {tool["name"] for tool in response.json()["result"]["tools"]} == {
-            "list_investigations", "read_investigation",
+            "list_investigations", "read_investigation", "investigate",
         }
 
 

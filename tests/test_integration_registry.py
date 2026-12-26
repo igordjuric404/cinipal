@@ -18,8 +18,8 @@ from common.integration_registry import (
     IntegrationRegistry,
     join_by_environment,
 )
-from connector.app.audit_redact import redact_payload
-from connector.app.messages import redact as slack_redact
+from app.audit_redact import redact_payload
+from app.messages import redact as slack_redact
 from secrets_store import MemorySecretRepo, SecretRevokedError, SecretStore
 
 REPO_ROOT = Path(__file__).resolve().parents[1]

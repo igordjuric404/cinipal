@@ -65,11 +65,12 @@ Nothing else is installed on the host. All Python runs in containers.
    | `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN` | Cinipal's bot token and app-level token |
    | `STANDIN_SLACK_BOT_TOKEN` | the stand-in's bot token |
    | `CURSOR_API_KEY` | from step 4 |
-   | `CINIPAL_KEK_FILE` | path to a 32-byte key file outside the repo, mode 600 (`openssl rand -base64 32`) |
+   | `CINIPAL_KEK_FILE` | Path to a base64-encoded 32-byte key file outside the repo. For Linux, use group 1000 and mode 0640. See [deployment key provisioning](docs/deploy.md). |
    | `CINIPAL_ADMIN_SLACK_IDS` | your Slack user ID; only the people listed here can Approve or Deny a fix |
 
    The other keys have working defaults (commented out in `.env.example`).
-6. **Check the setup:** `make preflight`. It checks the tokens, scopes, Socket Mode and the Claude token.
+6. **Check model configuration:** Run `make build` and then `make check-model-config`. For a Claude-backed demo,
+   `make preflight` also runs the live Slack and Claude checks.
 7. **Start:** `make up`. The stand-in creates `#incidents` if it does not exist.
    Grafana: <http://localhost:3000> (admin / admin).
 8. **Try it:** `make incident`. A channel `#inc-0001-…` opens, and Cinipal posts a root cause and a fix
@@ -117,7 +118,7 @@ with the skill attribution and needs the test workspace's `SLACK_TEAM_DOMAIN` an
 
 Three levels, from cheap to expensive:
 
-1. **Unit and consistency tests** (`tests/`, `make test`). No `.env`, no network, under a second.
+1. **Unit and consistency tests** (`tests/`, `make test`). Runs offline without an `.env` file and can take several minutes.
    `tests/test_consistency.py` fails when the incident kinds and fix lists in the demo, connector,
    agent schema, prompt and test oracle drift apart. Run this after every change.
 2. **Hermetic e2e** (`make e2e-demo`, `make e2e-scenarios-hermetic`). Docker only, with a `.env`
