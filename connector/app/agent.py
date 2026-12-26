@@ -61,6 +61,20 @@ def remove_volume_agents(volume: str) -> None:
         print(f"could not look for left-over agents: {e}", flush=True)
 
 
+def remove_state_volume(volume: str) -> bool:
+    """Remove an agent volume. False when there is none, or a container still uses it."""
+    try:
+        if subprocess.run(["docker", "volume", "inspect", volume], capture_output=True).returncode:
+            return False
+        removed = subprocess.run(["docker", "volume", "rm", volume], capture_output=True, text=True)
+    except OSError as e:
+        print(f"could not remove volume {volume}: {e}", flush=True)
+        return False
+    if removed.returncode:
+        print(f"could not remove volume {volume}: {removed.stderr.strip()}", flush=True)
+    return removed.returncode == 0
+
+
 def docker_command(
     incident_id: str,
     turn: str,

@@ -99,6 +99,7 @@ EVENT_MAP: dict[str, tuple[str, str, str]] = {
     "post_skipped": ("system", "post_skipped", "system"),
     "summary_posted": ("investigation", "summary_posted", "agent"),
     "bot_joined": ("system", "bot_joined", "system"),
+    "retention_run": ("system", "retention_run", "system"),
     "error": ("system", "error", "system"),
     # Identity, role, and API events (M06-06)
     "auth.login": ("auth", "auth.login", "user"),

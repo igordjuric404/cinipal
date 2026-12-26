@@ -14,6 +14,8 @@ COPY gateway ./gateway
 COPY secrets_store ./secrets_store
 COPY tools ./tools
 COPY connectors ./connectors
+COPY control/__init__.py ./control/__init__.py
+COPY control/jobs ./control/jobs
 COPY db/migrations /opt/cinipal/migrations
 ENV PYTHONUNBUFFERED=1
 EXPOSE 8070

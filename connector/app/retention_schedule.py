@@ -1,0 +1,41 @@
+"""Runs control/jobs/retention.py on the M01 DBOS job queue (M04-09)."""
+
+from datetime import datetime
+from typing import Any
+
+from dbos import DBOS
+
+from control.jobs import retention
+
+from . import agent, workflow
+
+SCHEDULE_NAME = "cinipal-retention"
+CRON = "*/15 * * * *"
+_TARGET: tuple | None = None
+
+
+def _forget_workflow(workflow_id: str) -> None:
+    """DBOS keeps each step's output: a copy of the raw turn result."""
+    DBOS.delete_workflow(workflow_id, delete_children=True)
+
+
+@DBOS.workflow()
+def retention_workflow(scheduled_at: datetime, context: Any) -> None:
+    store, org_id = _TARGET
+    counts = retention.run_retention(
+        store, org_id, remove_volume=agent.remove_state_volume, forget_workflow=_forget_workflow
+    )
+    print(f"retention run: {counts}", flush=True)
+
+
+def start(store, org_id: str) -> None:
+    """Call after `workflow.init_dbos`."""
+    global _TARGET
+    _TARGET = (store, org_id)
+    DBOS.apply_schedules([{
+        "schedule_name": SCHEDULE_NAME,
+        "workflow_fn": retention_workflow,
+        "schedule": CRON,
+        "context": None,
+        "queue_name": workflow.TASK_QUEUE_NAME,
+    }])
