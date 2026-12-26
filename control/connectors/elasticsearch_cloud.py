@@ -19,12 +19,11 @@ from __future__ import annotations
 import base64
 import binascii
 import json
+import re
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping
 
 import httpx
-
-from connector.app.messages import redact
 
 PLUGIN_TYPE = "elasticsearch_cloud"
 
@@ -32,6 +31,10 @@ CREDENTIAL_KINDS: frozenset[str] = frozenset({"encoded_read_key", "user_key"})
 ALLOWED_CLUSTER_PRIVILEGES: frozenset[str] = frozenset({"monitor"})
 ALLOWED_INDEX_PRIVILEGES: frozenset[str] = frozenset({"read"})
 _CROSS_CLUSTER_MARKERS: tuple[str, ...] = ("cross_cluster", "cross-cluster", "crosscluster")
+_SECRET_TOKEN_RE = re.compile(
+    r"(?:ApiKey\s+[A-Za-z0-9+/=_-]{8,}|Bearer\s+\S+|xox[baprs]-[A-Za-z0-9-]+|sk-[A-Za-z0-9_-]{12,})",
+    re.IGNORECASE,
+)
 
 
 class ElasticsearchCloudConfigError(ValueError):
@@ -39,7 +42,7 @@ class ElasticsearchCloudConfigError(ValueError):
 
 
 def _scrub(text: str, *secrets: str) -> str:
-    cleaned = redact(text)
+    cleaned = _SECRET_TOKEN_RE.sub("[REDACTED]", text)
     for secret in secrets:
         if secret:
             cleaned = cleaned.replace(secret, "[REDACTED]")
