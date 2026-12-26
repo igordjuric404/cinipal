@@ -65,7 +65,18 @@ def _unmapped_response(*, is_bot: bool, reason: str) -> dict:
     }
 
 
+def _confirmed_at(identity: SlackIdentity):
+    if identity.slack_confirmed_at is not None:
+        return identity.slack_confirmed_at
+    # Rows written before the confirmation column existed: explicit and admin links were
+    # already confirmation flows; email-domain matches were not.
+    if identity.linked_by in ("explicit_link", "admin"):
+        return identity.linked_at
+    return None
+
+
 def _mapped_response(user: User, identity: SlackIdentity) -> dict:
+    confirmed_at = _confirmed_at(identity)
     return {
         "mapped": True,
         "is_bot": False,
@@ -78,6 +89,8 @@ def _mapped_response(user: User, identity: SlackIdentity) -> dict:
         "role": user.role,
         "permissions": permissions_for_role(user.role),
         "can_approve": user.role in ROLE_RANK,
+        "slack_confirmed": confirmed_at is not None,
+        "slack_confirmed_at": confirmed_at.isoformat() if confirmed_at else None,
         "reason": "",
     }
 
@@ -159,6 +172,12 @@ def redeem_slack_link(request: Request, body: RedeemSlackLinkRequest):
         raise ApiError(ErrorCode.permission_denied, "This account is disabled.")
 
     email_norm = (body.email or "").strip().lower() or None
+    existing = store.get_slack_identity(org_id, slack_team_id, slack_user_id)
+    if existing is not None:
+        if existing.user_id != user.id:
+            raise ApiError(ErrorCode.conflict, "This Slack account is already linked to another user.")
+        if existing.linked_by != "email_match":
+            raise ApiError(ErrorCode.conflict, "This Slack account is already linked.")
     identity = store.upsert_slack_identity(
         SlackIdentity(
             org_id=org_id,
@@ -166,8 +185,9 @@ def redeem_slack_link(request: Request, body: RedeemSlackLinkRequest):
             slack_user_id=slack_user_id,
             user_id=user.id,
             linked_by="explicit_link",
-            linked_at=now,
-            verified_email=email_norm,
+            linked_at=existing.linked_at if existing is not None else now,
+            verified_email=(existing.verified_email if existing is not None else email_norm),
+            slack_confirmed_at=now,
         )
     )
     return {

@@ -16,6 +16,7 @@ from . import audit
 from . import messages as M
 from .actions import ActionState
 from .actor import ActorResult
+from .policy import approver_denial_reason
 from .store import proposals
 
 if TYPE_CHECKING:
@@ -114,12 +115,53 @@ def _decide(request_id, actor, source, state, flow, reply, on_ended, background)
     if actor is None:
         identity = ActorResult(mapped=False, is_bot=False, reason=DENIAL_NOT_LINKED)
         user_id = ""
+        actor_name = ""
     else:
         identity, user_id = actor.identity, actor.id
+        actor_name = actor.name
+    chat_click = source not in ("web", "api")
+    confirmation_required = bool(
+        approve and chat_click and getattr(flow, "require_confirmed_slack_approval", False)
+    )
+    rule_reason = approver_denial_reason(
+        identity, row, surface=source, require_confirmed_slack=confirmation_required,
+    )
+    approver_id = identity.user_id or user_id
     allowed = identity.has_role() and identity.can_approve and identity.org_id in (None, flow.org_id)
     refusal = "You do not have permission to decide approval requests."
     if not allowed and reply:
         refusal = flow._refusal_message(identity, action="approve actions")
+
+    def refusal_event(reason: str, extra: dict | None = None) -> dict:
+        data = {
+            "proposal_id": request_id, "approve": approve, "source": source, "actor_surface": origin,
+            "stage": "approve" if approve else "decide", "actor": approver_id, "actor_id": approver_id,
+            "user_id": user_id, "slack_user_id": user_id if chat_click else None,
+            "reason": reason, "approval_denied_reason": reason, "outcome": "denied",
+        }
+        if extra:
+            data.update(extra)
+        return data
+
+    def refuse(reason: str, text: str, extra: dict | None = None) -> Decision:
+        if approve:
+            stored = reason if reason in {"not_linked", "bot", "no_run_right", "missing_action_rights"} else (
+                "bot" if reason in ("bot", "not_person") else "not_linked"
+            )
+            proposals.record_approval_denial(flow.store, flow.org_id, request_id, stored)
+        if reply:
+            reply(cid, text)
+        event_type = "approval_refused" if approve else "fix_click_rejected"
+        flow.events.add(cid, event_type, refusal_event(reason, extra), investigation_id=inv_id)
+        return Decision("refused", text)
+
+    if confirmation_required and rule_reason in ("slack_unconfirmed", "not_linked", "missing_actor"):
+        text = flow.web_approval_message(request_id, linked=identity.mapped)
+        return refuse(rule_reason if rule_reason != "missing_actor" else "not_linked", text)
+    if rule_reason in ("bot", "not_person"):
+        return refuse("bot" if rule_reason == "bot" else rule_reason,
+                      _authority_message(flow, identity, DENIAL_BOT if rule_reason == "bot" else rule_reason))
+
     if approve:
         authority = evaluate_approval(identity, row, flow.tool_registry)
         authority_reason = authority.reason
@@ -127,17 +169,12 @@ def _decide(request_id, actor, source, state, flow, reply, on_ended, background)
             authority_reason = DENIAL_NOT_LINKED
         elif authority.allowed and not identity.can_approve:
             authority_reason = DENIAL_NO_RUN_RIGHT
+        elif rule_reason == "no_run_right":
+            authority_reason = DENIAL_NO_RUN_RIGHT
         if not authority.allowed or not allowed or authority_reason is not None:
-            reason = authority_reason or DENIAL_NOT_LINKED
-            proposals.record_approval_denial(flow.store, flow.org_id, request_id, reason)
+            reason = authority_reason or rule_reason or DENIAL_NOT_LINKED
             refusal = _authority_message(flow, identity, reason, authority.missing_permissions)
-            decision = respond("refused", refusal)
-            flow.events.add(cid, "approval_refused", {
-                "proposal_id": request_id, "approve": True, "source": source, "actor_surface": origin,
-                "user_id": user_id, "approval_denied_reason": reason,
-                "required_permissions": list(authority.required_permissions),
-            }, investigation_id=inv_id)
-            return decision
+            return refuse(reason, refusal, {"required_permissions": list(authority.required_permissions)})
         check = flow._check_policy(
             "approve", p["plan"], cid=cid, inv_id=inv_id, task_id=inv_id, actor=identity,
             stored_permission=p.get("frozen_permission"), approval_record=row, log_event=False,
@@ -158,6 +195,7 @@ def _decide(request_id, actor, source, state, flow, reply, on_ended, background)
             decision = respond("refused", refusal)
             flow.events.add(cid, "approval_refused", {
                 **event_data, "approve": approve, "source": source, "actor_surface": origin,
+                "reason": check.reason, "outcome": "denied",
             }, investigation_id=inv_id)
             return decision
         flow.events.add(cid, "policy_check", event_data, investigation_id=inv_id)
@@ -175,7 +213,7 @@ def _decide(request_id, actor, source, state, flow, reply, on_ended, background)
             approver_id=None if state == ActionState.DISMISSED else (identity.user_id or user_id),
             origin=origin,
         ),
-        "user_name": actor.name, "click_source": source, "actor_surface": origin,
+        "user_name": actor_name, "click_source": source, "actor_surface": origin,
     }
     if state != ActionState.DISMISSED:
         event_data["approver"] = identity.user_id or user_id

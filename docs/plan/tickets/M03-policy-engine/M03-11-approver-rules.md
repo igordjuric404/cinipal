@@ -3,7 +3,7 @@ id: M03-11
 title: Approver rules
 epic: M03
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M03-03, M04-02, M04-06]
 reqs: [REQ-ADM-022, REQ-ENG-120, REQ-ENG-201, REQ-INT-066, REQ-GOV-051, REQ-GOV-047, REQ-INT-301, REQ-SLK-038, REQ-ADM-024]

@@ -17,7 +17,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 from slack_sdk import WebClient
 
@@ -108,6 +108,13 @@ ASK_TIMEOUT = 170          # seconds; the agent script stops claude after 150 s
 MAX_QUESTION_CHARS = 2000
 
 
+def env_flag(name: str, default: bool = False) -> bool:
+    raw = os.environ.get(name)
+    if raw is None or raw.strip() == "":
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
 def parse_rca_command(text: str) -> str | None:
     """Return the alert reference of `@Cinipal /rca <ref>`, '' for a missing one, or None."""
     parts = str(text or "").split()
@@ -139,6 +146,8 @@ class Flow:
         sleep: Callable[[float], None] = time.sleep,
         secret_store: SecretStore | None = None,
         setup_required_integrations=None,
+        require_confirmed_slack_approval: bool | None = None,
+        public_url: str | None = None,
     ):
         self.client = client
         self.bot_user_id = bot_user_id
@@ -153,6 +162,17 @@ class Flow:
         self.org_id = org_id
         self.outbound = OutboundClient(self.store, org_id)
         self.actor_client = actor_client
+        self.require_confirmed_slack_approval = (
+            env_flag("CINIPAL_REQUIRE_CONFIRMED_SLACK_APPROVAL", False)
+            if require_confirmed_slack_approval is None
+            else bool(require_confirmed_slack_approval)
+        )
+        self.public_url = (
+            public_url
+            or os.environ.get("CINIPAL_PUBLIC_URL")
+            or os.environ.get("WEB_APP_URL")
+            or "http://localhost:3100"
+        ).rstrip("/")
         self.secret_store = secret_store
         self.tool_registry = tool_registry or registry_for_store(self.store)
         self.tool_overrides = overrides_for_store(self.store)
@@ -636,6 +656,18 @@ class Flow:
             self.client.chat_postEphemeral(channel=channel, user=user_id, text=M.redact(text))
         except Exception as e:
             print(f"ephemeral post failed: {M.redact(e)}", flush=True)
+
+    def approval_web_url(self, request_id: str) -> str:
+        """The web approval fallback required for an unconfirmed chat identity."""
+        return f"{self.public_url}/approve/{quote(str(request_id), safe='')}"
+
+    def web_approval_message(self, request_id: str, *, linked: bool) -> str:
+        url = self.approval_web_url(request_id)
+        state = "linked but not confirmed" if linked else "not linked to a confirmed Cinipal user"
+        return (
+            f"This Slack account is {state}, so the click did not run anything. "
+            f"Approve the request in the web app instead: <{url}|Approve in Cinipal>."
+        )
 
     def _not_linked_message(self, reason: str, *, action: str = "approve actions") -> str:
         if reason == "account_disabled":
@@ -2986,11 +3018,19 @@ class Flow:
         if org_user_id(user_id):
             return org_approval_actor(self.store, self.org_id, user_id)
         if self.actor_client is None:
-            return access.approval_actor(user_id)
-        _user, actor, why = self.resolve_slack_actor(user_id)
-        if actor is None:
-            print(f"approver not resolved before the run: {why}", flush=True)
-            return ActorResult(mapped=False, is_bot=False, reason="actor_unresolved")
+            actor = access.approval_actor(user_id)
+        else:
+            _user, actor, why = self.resolve_slack_actor(user_id)
+            if actor is None:
+                print(f"approver not resolved before the run: {why}", flush=True)
+                return ActorResult(mapped=False, is_bot=False, reason="actor_unresolved")
+        if (
+            self.require_confirmed_slack_approval
+            and not org_user_id(user_id)
+            and not actor.slack_identity_confirmed
+        ):
+            return ActorResult(mapped=False, is_bot=False, user_id=actor.user_id, org_id=actor.org_id,
+                               role=actor.role, reason="slack_unconfirmed")
         return actor
 
     def execute(self, cid: str, p: dict, proposal_id: str, user_id: str) -> None:

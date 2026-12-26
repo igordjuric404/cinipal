@@ -31,6 +31,13 @@ class ActorResult:
     can_approve: bool = False
     reason: str = ""
     principal_kind: str = "person"
+    slack_confirmed: bool = False
+    slack_confirmed_at: str | None = None
+
+    @property
+    def slack_identity_confirmed(self) -> bool:
+        """True when the Slack identity has completed a confirmation flow."""
+        return bool(self.slack_confirmed or self.slack_confirmed_at)
 
     def has_role(self, roles: Collection[str] = ALLOWED_SLACK_ROLES) -> bool:
         """True when this actor is a mapped human person holding one of `roles`."""
@@ -76,6 +83,8 @@ def _actor_from_control_body(body: dict) -> ActorResult:
         can_approve=bool(body.get("can_approve")),
         reason=str(body.get("reason") or ""),
         principal_kind=str(principal.get("kind") or "person"),
+        slack_confirmed=bool(body.get("slack_confirmed")),
+        slack_confirmed_at=(str(body["slack_confirmed_at"]) if body.get("slack_confirmed_at") else None),
     )
 
 
@@ -233,6 +242,7 @@ class SeededActorClient:
                 permissions=("investigations.run", "actions.policy"),
                 can_approve=True,
                 principal_kind="person",
+                slack_confirmed=True,
             )
         if self.inner is not None:
             return self.inner.resolve(

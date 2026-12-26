@@ -123,6 +123,11 @@ ACTIVITY_ALLOWLIST: dict[str, frozenset[str]] = {
     "alert_filter_applied": frozenset({"filter_id", "level", "previous_level", "previous_pending_level"}),
     "permission_checked": frozenset({"type", "stage", "decision", "permission", "tool", "source"}),
     "write_refused": frozenset({"type", "reason", "stage", "identity"}),
+    "approval_refused": frozenset({
+        "type", "approve", "source", "click_source", "stage", "reason", "outcome",
+        "actor", "actor_id", "user_id", "slack_user_id", "approval_denied_reason",
+        "required_permissions",
+    }),
     # Investigation events
     "investigate_input": frozenset({"type", "filter_id", "filter_level", "deep_path"}),
     "agent_started": frozenset({

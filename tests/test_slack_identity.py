@@ -118,6 +118,12 @@ def test_migration_0406_tables_have_org_id_and_sessions_owner():
     assert "CREATE TABLE IF NOT EXISTS slack_link_codes" in sql
     assert "owner_user_id text" in sql
     assert "slack_allowed_email_domains" in sql
+    assert "slack_confirmed_at timestamptz" in sql
+    confirmation_sql = (ROOT / "db" / "migrations" / "0311_slack_identity_confirmation.sql").read_text(
+        encoding="utf-8"
+    )
+    assert "ADD COLUMN IF NOT EXISTS slack_confirmed_at" in confirmation_sql
+    assert "linked_by IN ('explicit_link', 'admin')" in confirmation_sql
 
 
 def test_unmapped_slack_user_click_gets_ephemeral_and_proposal_stays_pending(tmp_path):

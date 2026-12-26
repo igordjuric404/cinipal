@@ -46,6 +46,7 @@ class SlackIdentity:
     linked_by: str
     linked_at: datetime
     verified_email: str | None = None
+    slack_confirmed_at: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -394,7 +395,11 @@ class MemoryAuthStore:
         if row.linked_by not in VALID_LINKED_BY:
             raise ValueError(f"invalid linked_by: {row.linked_by!r}")
         with self.lock:
-            self.slack_identities[(row.org_id, row.slack_team_id, row.slack_user_id)] = row
+            key = (row.org_id, row.slack_team_id, row.slack_user_id)
+            existing = self.slack_identities.get(key)
+            if existing is not None and existing.user_id == row.user_id and row.slack_confirmed_at is None:
+                row = replace(row, slack_confirmed_at=existing.slack_confirmed_at)
+            self.slack_identities[key] = row
             return row
 
     def create_slack_link_code(self, row: SlackLinkCode, now: datetime) -> None:
@@ -733,7 +738,9 @@ ORG_COLUMNS = (
     "id, org_id, name, local_sign_in_enabled, oidc_enabled, slack_allowed_email_domains, "
     "timezone, block_manual_work, cap_notify_channel, cap_thresholds, created_at"
 )
-SLACK_IDENTITY_COLUMNS = "org_id, slack_team_id, slack_user_id, user_id, linked_by, linked_at, verified_email"
+SLACK_IDENTITY_COLUMNS = (
+    "org_id, slack_team_id, slack_user_id, user_id, linked_by, linked_at, verified_email, slack_confirmed_at"
+)
 SLACK_LINK_CODE_COLUMNS = "code_hash, org_id, user_id, created_at, expires_at, used_at"
 
 
@@ -765,6 +772,7 @@ def _slack_identity(row: dict) -> SlackIdentity:
         linked_by=row["linked_by"],
         linked_at=row["linked_at"],
         verified_email=row.get("verified_email"),
+        slack_confirmed_at=row.get("slack_confirmed_at"),
     )
 
 
@@ -959,13 +967,14 @@ class PostgresAuthStore:
         with self.db.connection() as conn:
             saved = conn.execute(
                 f"INSERT INTO slack_identities ({SLACK_IDENTITY_COLUMNS})"
-                " VALUES (%s, %s, %s, %s, %s, %s, %s)"
+                " VALUES (%s, %s, %s, %s, %s, %s, %s, %s)"
                 " ON CONFLICT (org_id, slack_team_id, slack_user_id) DO UPDATE SET"
                 " user_id = EXCLUDED.user_id, linked_by = EXCLUDED.linked_by,"
-                " linked_at = EXCLUDED.linked_at, verified_email = EXCLUDED.verified_email"
+                " linked_at = EXCLUDED.linked_at, verified_email = EXCLUDED.verified_email,"
+                " slack_confirmed_at = COALESCE(EXCLUDED.slack_confirmed_at, slack_identities.slack_confirmed_at)"
                 f" RETURNING {SLACK_IDENTITY_COLUMNS}",
                 (row.org_id, row.slack_team_id, row.slack_user_id, row.user_id,
-                 row.linked_by, row.linked_at, row.verified_email),
+                 row.linked_by, row.linked_at, row.verified_email, row.slack_confirmed_at),
             ).fetchone()
         return _slack_identity(saved)
 

@@ -15,6 +15,7 @@ CREATE TABLE IF NOT EXISTS slack_identities (
     linked_by text NOT NULL CHECK (linked_by IN ('email_match', 'explicit_link', 'admin')),
     linked_at timestamptz NOT NULL DEFAULT now(),
     verified_email text,
+    slack_confirmed_at timestamptz,
     PRIMARY KEY (org_id, slack_team_id, slack_user_id)
 );
 

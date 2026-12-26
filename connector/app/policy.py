@@ -118,6 +118,117 @@ class CheckResult:
         }
 
 
+_FIELD_MISSING = object()
+
+
+def _actor_field(actor: Any, name: str) -> Any:
+    if isinstance(actor, Mapping):
+        return actor[name] if name in actor else _FIELD_MISSING
+    return getattr(actor, name, _FIELD_MISSING)
+
+
+def _actor_value(actor: Any, *names: str, default: Any = None) -> Any:
+    for name in names:
+        value = _actor_field(actor, name)
+        if value is not _FIELD_MISSING and value is not None:
+            return value
+    return default
+
+
+def _request_value(request: Any, *names: str, default: Any = None) -> Any:
+    if request is None:
+        return default
+    return _actor_value(request, *names, default=default)
+
+
+def approver_denial_reason(
+    approver: Any,
+    request: Any = None,
+    *,
+    surface: str | None = None,
+    require_confirmed_slack: bool = False,
+) -> str:
+    """The approver-rule failure for `approver`, or an empty string when they may approve.
+
+    The rule is deliberately independent of who requested the action: the requester is
+    allowed only by passing the same person/role checks as everyone else (INT-066).
+    Confirmation of a chat account is a surface check and is optional here so web and API
+    approvals can use the same identity rules without a Slack confirmation.
+    """
+    if approver is None:
+        return "missing_actor"
+    if isinstance(approver, str):
+        # A bare id carries no proof of personhood, role, or account state.
+        return "bot" if approver.strip() == "USLACKBOT" else "no_run_right"
+
+    actor_id = str(
+        _actor_value(approver, "user_id", "id", "slack_user_id", "email", default="") or ""
+    ).strip()
+    if bool(_actor_value(approver, "is_bot", default=False)) or actor_id == "USLACKBOT":
+        return "bot"
+    mapped_value = _actor_field(approver, "mapped")
+    mapped = bool(actor_id) if mapped_value is _FIELD_MISSING else bool(mapped_value)
+    if not mapped:
+        return str(_actor_value(approver, "reason", default="") or "not_linked")
+
+    status = str(_actor_value(approver, "status", default="active") or "active").strip().lower()
+    if status != "active":
+        return "account_disabled"
+
+    principal_kind = str(
+        _actor_value(approver, "principal_kind", "kind", default="person") or "person"
+    ).strip().lower()
+    if principal_kind != "person":
+        return "not_person"
+
+    actor_org = _actor_value(approver, "org_id")
+    request_org = _request_value(request, "org_id")
+    if actor_org and request_org and str(actor_org) != str(request_org):
+        return "wrong_org"
+
+    slack_confirmed = bool(
+        _actor_value(approver, "slack_identity_confirmed", "slack_confirmed", default=False)
+        or _actor_value(approver, "slack_confirmed_at", default=False)
+    )
+    surface_key = (surface or "slack").strip().lower()
+    if (
+        require_confirmed_slack
+        and surface_key not in ("web", "api")
+        and not slack_confirmed
+    ):
+        return "slack_unconfirmed"
+
+    role = str(_actor_value(approver, "role", default="") or "").strip().lower()
+    if role not in ALLOWED_SLACK_ROLES:
+        return "no_run_right"
+    can_approve_value = _actor_field(approver, "can_approve")
+    if can_approve_value is not _FIELD_MISSING and can_approve_value is not None and not bool(can_approve_value):
+        return "missing_action_rights"
+    return ""
+
+
+def can_approve(
+    approver: Any,
+    request: Any = None,
+    *,
+    surface: str | None = None,
+    require_confirmed_slack: bool = False,
+) -> bool:
+    """True only for a non-bot person with the Admin or Member approval right.
+
+    Admin and Member are the two roles that can run investigations. Bots, service
+    accounts, unlinked users, disabled users, and other roles never pass. When
+    `require_confirmed_slack` is on for a chat surface, the chat identity must also
+    be confirmed; web/API callers leave it off because sign-in already established identity.
+    """
+    return not approver_denial_reason(
+        approver,
+        request,
+        surface=surface,
+        require_confirmed_slack=require_confirmed_slack,
+    )
+
+
 def validate_stage(value: Any) -> PolicyStage:
     """Accept only the three enforcement stages: request, approve, run."""
     if isinstance(value, PolicyStage):
@@ -458,6 +569,70 @@ def _action_key(action: Any) -> str:
     return str(action or "").strip()
 
 
+def _vendor_key(value: Any) -> str:
+    return str(value or "").strip().lower().replace("-", "_").replace(".", "_")
+
+
+def _is_pagerduty_marker(value: Any, *, exact: bool = True) -> bool:
+    key = _vendor_key(value).replace(" ", "_")
+    if not key:
+        return False
+    compact = key.replace("_", "")
+    if compact == "pagerduty":
+        return True
+    return not exact and (key.startswith("pagerduty_") or key.startswith("pager_duty_"))
+
+
+def _pagerduty_marker_on(obj: Any, *, include_name: bool) -> bool:
+    if obj is None:
+        return False
+    for field in (
+        "plugin", "plugin_id", "adapter", "provider", "vendor", "integration", "integration_key",
+        "connection_plugin", "connection_type",
+    ):
+        if _is_pagerduty_marker(_actor_value(obj, field)):
+            return True
+    metadata = _actor_value(obj, "metadata")
+    if metadata is not None and metadata is not obj:
+        for field in ("plugin", "plugin_id", "adapter", "provider", "vendor", "integration"):
+            if _is_pagerduty_marker(_actor_value(metadata, field)):
+                return True
+    if include_name and _is_pagerduty_marker(
+        _actor_value(obj, "name", "tool_id", "id"), exact=False,
+    ):
+        return True
+    return False
+
+
+def is_pagerduty_action(
+    tool: Any = None,
+    *,
+    connection: Any = None,
+    connection_store: Any = None,
+    org_id: str | None = None,
+    action_args: Mapping[str, Any] | None = None,
+) -> bool:
+    """True when the write belongs to PagerDuty, including stub adapters before M08.
+
+    The primary signal is the connection plugin. Metadata and the `pagerduty_*` tool-name
+    namespace are accepted too so the approval invariant can be tested before the M08 adapter exists.
+    """
+    if _pagerduty_marker_on(tool, include_name=True) or _pagerduty_marker_on(connection, include_name=False):
+        return True
+    if action_args:
+        for field in ("integration", "integration_key", "provider", "adapter", "target", "service"):
+            if _is_pagerduty_marker(action_args.get(field)):
+                return True
+
+    connection_id = _actor_value(tool, "connection_id")
+    if connection is None and connection_store is not None and connection_id:
+        try:
+            connection = connection_store.get_connection(str(connection_id), org_id=org_id)
+        except (AttributeError, TypeError, ValueError):
+            connection = None
+    return _pagerduty_marker_on(connection, include_name=False)
+
+
 def _resolve_tool_metadata(
     tool: Any,
     org_id: str,
@@ -720,6 +895,15 @@ def check(
     selected = _matching_policy(candidate_ids, cleaned_org, cleaned_task, policies)
     perm, source = _gate_permission(record, tool_default, selected, override_task_id, override_lookup)
     explicit_allow = source != "org_default"
+    pagerduty_action = is_pagerduty_action(
+        record or tool,
+        connection=connection,
+        connection_store=connection_store,
+        org_id=cleaned_org,
+        action_args=action_args,
+    )
+    if pagerduty_action and perm is ToolPermission.ALWAYS_ALLOW:
+        perm = ToolPermission.NEEDS_APPROVAL
     actor_id, actor_deny = _check_actor_state(actor, parsed_stage, cleaned_org)
     if (actor_deny is None and actor is not None
             and parsed_stage in (PolicyStage.APPROVE, PolicyStage.RUN) and not isinstance(actor, str)):
@@ -874,13 +1058,32 @@ def check(
             )
         )
 
+    # PagerDuty writes are never autonomous: even an always-allow policy only proposes them,
+    # and approval/run needs a verified person rather than a bare id, Worker, or service account.
+    if pagerduty_action and parsed_stage in (PolicyStage.APPROVE, PolicyStage.RUN) and not can_approve(
+        actor, {"org_id": cleaned_org},
+    ):
+        return _emit(
+            CheckResult(
+                decision=PolicyDecision.DENY,
+                reason="pagerduty_requires_person",
+                stage=parsed_stage,
+                tool_id=display_tool,
+                org_id=cleaned_org,
+                task_id=cleaned_task,
+                permission=perm,
+                tool_kind=tool_kind,
+                actor_id=actor_id,
+            )
+        )
+
     # Stage-specific decision.
     if parsed_stage is PolicyStage.REQUEST:
         if perm is ToolPermission.NEEDS_APPROVAL:
             return _emit(
                 CheckResult(
                     decision=PolicyDecision.NEEDS_APPROVAL,
-                    reason="needs_approval",
+                    reason="pagerduty_requires_approval" if pagerduty_action else "needs_approval",
                     stage=parsed_stage,
                     tool_id=display_tool,
                     org_id=cleaned_org,
@@ -934,7 +1137,7 @@ def check(
         )
 
     # PolicyStage.RUN
-    if perm is ToolPermission.ALWAYS_ALLOW:
+    if perm is ToolPermission.ALWAYS_ALLOW and not pagerduty_action:
         if tool_kind is ToolKind.WRITE and not explicit_allow:
             perm = ToolPermission.NEEDS_APPROVAL
         else:
@@ -953,7 +1156,8 @@ def check(
             )
 
     # perm is ToolPermission.NEEDS_APPROVAL at run stage: requires human approval (REQ-DEP-203).
-    if approved is False or (approved is None and actor_id is None):
+    # PagerDuty keeps that requirement even when its effective policy is always_allow (ADM-024).
+    if approved is False or (pagerduty_action and approved is not True) or (approved is None and actor_id is None):
         return _emit(
             CheckResult(
                 decision=PolicyDecision.DENY,

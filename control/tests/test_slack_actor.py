@@ -160,6 +160,8 @@ def test_email_domain_auto_link_only_when_domain_is_allowed(world):
     assert body["role"] == "member"
     assert body["permissions"] == permissions_for_role("member")
     assert body["can_approve"] is True
+    assert body["slack_confirmed"] is False
+    assert body["slack_confirmed_at"] is None
     assert body["principal"] == {
         "user_id": world.member.id,
         "org_id": DEFAULT_ORG_ID,
@@ -231,6 +233,8 @@ def test_explicit_link_code_flow_single_use_and_expiry(world):
     assert resolved.status_code == 200
     assert resolved.json()["mapped"] is True
     assert resolved.json()["principal"]["user_id"] == world.member.id
+    assert resolved.json()["slack_confirmed"] is True
+    assert resolved.json()["slack_confirmed_at"] is not None
 
     # Disabling the user immediately blocks approval & resolution.
     world.store.set_user_status(DEFAULT_ORG_ID, world.member.id, "disabled")
@@ -257,3 +261,37 @@ def test_explicit_link_code_flow_single_use_and_expiry(world):
         headers=world.service_headers(),
     )
     assert expired.status_code == 400
+
+
+def test_email_match_can_be_confirmed_by_redeeming_a_link_code(world):
+    world.store.set_org_slack_email_domains(DEFAULT_ORG_ID, ["example.test"])
+    c = world.client()
+    auto = c.post(
+        "/api/v1/internal/slack/resolve",
+        json={"slack_user_id": "U400", "slack_team_id": "T1", "email": "member@example.test"},
+        headers=world.service_headers(),
+    )
+    assert auto.status_code == 200
+    assert auto.json()["mapped"] is True
+    assert auto.json()["slack_confirmed"] is False
+
+    browser = world.signed_in_browser("member@example.test", "member-pass-1234")
+    csrf = browser.cookies.get("cinipal_csrf", "")
+    code_resp = browser.post("/api/v1/slack/link-code", headers={"X-CSRF-Token": csrf})
+    assert code_resp.status_code == 200
+    redeem = c.post(
+        "/api/v1/internal/slack/link",
+        json={"code": code_resp.json()["code"], "slack_user_id": "U400", "slack_team_id": "T1"},
+        headers=world.service_headers(),
+    )
+    assert redeem.status_code == 200
+
+    resolved = c.post(
+        "/api/v1/internal/slack/resolve",
+        json={"slack_user_id": "U400", "slack_team_id": "T1"},
+        headers=world.service_headers(),
+    )
+    assert resolved.status_code == 200
+    assert resolved.json()["principal"]["linked_by"] == "explicit_link"
+    assert resolved.json()["slack_confirmed"] is True
+    assert resolved.json()["slack_confirmed_at"] is not None
