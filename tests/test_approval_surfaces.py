@@ -61,7 +61,7 @@ def test_first_decision_wins_across_surfaces(world, source, approve):
         assert "already been decided" in flow.client.chat_postEphemeral.call_args.kwargs["text"]
         user_id = WEB_USER
     row = proposals.get_proposal(flow.store, ORG, "p1")
-    assert (row["state"], row["decided_by"]) == (state, user_id)
+    assert (row["state"], row["decided_by"]) == ("running" if approve else state, user_id)
     assert execute.call_count == int(approve)
     event_type = "fix_approved" if approve else "approval_rejected"
     events = [event for event in flow.events.get("C1") if event["type"] == event_type]
@@ -78,7 +78,7 @@ def test_bots_and_missing_requests_do_not_run(world):
     slack_click(flow, True, "B1")
     assert approvals.reject("p1", web_actor(bot=True), "web", flow=flow).state == "refused"
     assert approvals.approve("missing", web_actor(), "web", flow=flow).state == "not_found"
-    assert proposals.get_proposal(flow.store, ORG, "p1")["state"] == "pending"
+    assert proposals.get_proposal(flow.store, ORG, "p1")["state"] == "needs_approval"
     execute.assert_not_called()
 
 
@@ -95,7 +95,7 @@ def test_read_only_connection_refuses_approval_across_surfaces(world, source):
     else:
         assert approvals.approve("p1", web_actor(), "web", flow=flow).state == "refused"
 
-    assert proposals.get_proposal(flow.store, ORG, "p1")["state"] == "pending"
+    assert proposals.get_proposal(flow.store, ORG, "p1")["state"] == "needs_approval"
     execute.assert_not_called()
     [refusal] = [event["data"] for event in flow.events.get("C1") if event["type"] == "write_refused"]
     assert refusal["proposal_id"] == "p1"

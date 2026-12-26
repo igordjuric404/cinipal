@@ -38,10 +38,13 @@ from tools.registry import (
     seed_builtin_tools,
 )
 
+from . import (
+    access, actions, agent, approvals, audit, budget, calls, caps, causal, kb, limits, metering, parallel_tests,
+    scratchpad, verify,
+)
 from . import agent as agent_mod
-from . import access, agent, approvals, audit, budget, calls, caps, causal, kb, limits, metering, parallel_tests, scratchpad
 from . import messages as M
-from . import verify
+from .actions import ActionState
 from .actor import ActorResult, org_approval_actor, org_user_id
 from .agent import run_turn, turn_context
 from .eventlog import EventLog
@@ -216,6 +219,9 @@ class Flow:
         self.feedback = FeedbackHandler(self)  # M10-13: thumbs feedback on reports and answers
         self.issues = Issues(self)
         self.communicator = Communicator(update_fn=self.update_quiet)
+
+    def _action_clock(self):
+        return self.clock() if self.clock else datetime.now(timezone.utc)
 
     def _action_audit_context(
         self,
@@ -1604,7 +1610,7 @@ class Flow:
                         target=plan["service"],
                         params=plan["params"],
                         reason=str(fix.get("reason") or ""),
-                        state="ended" if ended else "pending",
+                        requested_at=self._action_clock(),
                         frozen_permission=frozen_perm.value if frozen_perm is not None else None,
                         tool_id=getattr(tool, "id", plan["action"]),
                         connection_id=getattr(tool, "connection_id", None),
@@ -1622,6 +1628,11 @@ class Flow:
                     )
                     if not ended:
                         self.tasks.park_fix(cid, inv_id, proposal_id)
+                    else:
+                        row = actions.transition(
+                            self.store, row, ActionState.EXPIRED, None, "judge_incident_ended",
+                            clock=self._action_clock,
+                        ) or row
                 fix = self._proposal_entry(row)["fix"]
             ts = self.post_for_investigation(
                 cid,
@@ -1629,7 +1640,7 @@ class Flow:
                 M.fix_proposal_message(
                     fix,
                     proposal_id,
-                    f"*{ended}*" if ended else None,
+                    f"*Expired.* {ended}" if ended else None,
                     target_warning=target_warning,
                 ),
                 proactive=True,
@@ -1639,17 +1650,8 @@ class Flow:
                 with self.lock:
                     late = None if ended else self.ended_channels.get(cid)  # ended while posting
                     row = store_proposals.set_card_ts(self.store, self.org_id, proposal_id, ts)
-                if late and row and row["state"] == "ended":
-                    self.update_quiet(
-                        cid,
-                        ts,
-                        M.fix_proposal_message(
-                            fix,
-                            proposal_id,
-                            f"*{late}*",
-                            target_warning=target_warning,
-                        ),
-                    )
+                if row and row["state"] == ActionState.EXPIRED:
+                    self._sync_closed_card(row, late or ended)
             if ended or (plan["runnable"] and late):
                 self.events.add(cid, "proposal_after_end", {"proposal_id": proposal_id}, investigation_id=inv_id)
             self.events.add(cid, "fix_proposed", {
@@ -1781,6 +1783,41 @@ class Flow:
 
     # ---------- points 6 to 8: the click ----------
 
+    def _action_transition(self, row: dict, state: ActionState, actor: str | None, reason: str, **kwargs):
+        return actions.transition(self.store, row, state, actor, reason, clock=self._action_clock, **kwargs)
+
+    def _sync_closed_card(self, row: dict, detail: str | None = None) -> None:
+        state = ActionState(row["state"])
+        if row["card_ts"]:
+            try:
+                self.update(
+                    row["channel_id"], row["card_ts"],
+                    M.fix_proposal_message(
+                        self._proposal_entry(row)["fix"], row["id"],
+                        f"*{state.label}.* {detail or 'No fix will run.'}",
+                    ),
+                )
+            except Exception as e:
+                print(f"status update failed: {M.redact(e)}", flush=True)
+                return
+            store_proposals.mark_card_synced(self.store, self.org_id, row["id"], state)
+
+    def expire_approvals(self) -> None:
+        actions.expire_pending(self.store, self.org_id, clock=self._action_clock)
+        for row in store_proposals.list_proposals(self.store, self.org_id, unsynced_closed=True):
+            self.tasks.closed(row["id"], row["state"])
+            self._sync_closed_card(row, self.ended_channels.get(row["channel_id"]))
+
+    def _expire_if_due(self, row: dict) -> dict:
+        if row["state"] == ActionState.NEEDS_APPROVAL and row["expires_at"] <= self._action_clock():
+            expired = self._action_transition(row, ActionState.EXPIRED, None, "approval_timed_out")
+            if expired:
+                self.tasks.closed(row["id"], ActionState.EXPIRED)
+                self._sync_closed_card(expired)
+                return expired
+            return store_proposals.get_proposal(self.store, self.org_id, row["id"]) or row
+        return row
+
     def on_judge_end(self, cid: str, reset: bool) -> None:
         """The judge incident of this channel ended (judge.py; `reset`: the demo system was
         reset). Its pending fix proposals stop: the buttons go, and a late click runs nothing."""
@@ -1788,12 +1825,10 @@ class Flow:
         self.close_investigations(cid)
         with self.lock:
             self.ended_channels[cid] = text
-            stale = store_proposals.end_pending_for_channel(self.store, self.org_id, cid)
+            stale = actions.expire_pending(self.store, self.org_id, clock=self._action_clock, channel=cid)
         for row in stale:
-            self.tasks.closed(row["id"], "ended")
-            p = self._proposal_entry(row)
-            if p["ts"]:
-                self.update_quiet(cid, p["ts"], M.fix_proposal_message(p["fix"], row["id"], f"*{text}*"))
+            self.tasks.closed(row["id"], ActionState.EXPIRED)
+            self._sync_closed_card(row, text)
         self.events.add(cid, "proposals_ended", {"reset": reset, "pending_proposals": len(stale)})
 
     def _resolve_tool_for_plan(self, plan: dict):
@@ -1887,13 +1922,14 @@ class Flow:
         """Call with self.lock held. The text when the proposal belongs to an ended judge
         incident, else None."""
         text = self.ended_channels.get(p["channel"])
-        if p["state"] == "ended" or (p["state"] == "pending" and text):
-            return text or M.ENDED_TEXT
+        if text and p["state"] in (ActionState.EXPIRED, ActionState.NEEDS_APPROVAL):
+            return text
         return None
 
-    def on_click(self, body: dict, approve: bool) -> None:
+    def on_click(self, body: dict, approve: bool, *, dismiss: bool = False) -> None:
         """Adapt a Slack interaction to a shared approval decision after ack()."""
         action = (body.get("actions") or [{}])[0]
+        proposal_id = (action.get("selected_option") or {}).get("value", "") if dismiss else action.get("value", "")
         user = body.get("user") or {}
         team_id = (body.get("team") or {}).get("id") or user.get("team_id") or ""
         user_id = user.get("id", "")
@@ -1910,9 +1946,9 @@ class Flow:
                 profile.get("real_name") or profile.get("name", ""),
             )
 
-        decide = approvals.approve if approve else approvals.reject
+        decide = approvals.dismiss if dismiss else (approvals.approve if approve else approvals.reject)
         decide(
-            action.get("value", ""), resolve_actor, source, flow=self,
+            proposal_id, resolve_actor, source, flow=self,
             reply=lambda channel, text: self.ephemeral(channel, user_id, text),
             on_ended=lambda p, request_id, text: self.ended_click(p, request_id, user_id, approve, source, text),
         )
@@ -1923,17 +1959,20 @@ class Flow:
         self.events.add(cid, "fix_click_after_end", {"user_id": user_id, "proposal_id": proposal_id,
                                                      "approve": approve, "click_source": source},
                         investigation_id=p.get("investigation_id"))
-        self.update_quiet(cid, p["ts"], M.fix_proposal_message(p["fix"], proposal_id, f"*{text}*"))
+        self.update_quiet(cid, p["ts"], M.fix_proposal_message(p["fix"], proposal_id, f"*Expired.* {text}"))
         try:
             self.reply(cid, p["ts"], M.ended_click_message(text))
         except Exception as e:
             print(f"could not post the ended reply: {M.redact(e)}", flush=True)
 
+    def dismiss_action(self, body: dict) -> None:
+        self.on_click(body, False, dismiss=True)
+
     # ---------- point 6: run the fix, then verify ----------
 
     def _is_approved_action(self, action_id: str) -> bool:
         row = store_proposals.get_proposal(self.store, self.org_id, action_id)
-        return bool(row) and row["state"] == "approved"
+        return bool(row) and row["state"] == ActionState.RUNNING
 
     def _action_executor(self) -> ActionExecutor:
         return ActionExecutor(
@@ -1984,9 +2023,16 @@ class Flow:
         stored_row = store_proposals.get_proposal(self.store, self.org_id, proposal_id) if proposal_id else None
         if stored_row is None or stored_row["channel_id"] != cid:
             return {"proceed_verify": False, "blocked": True, "reason": "approval_required"}
+        if stored_row["state"] == ActionState.EXPIRED:
+            return {"proceed_verify": False, "blocked": True, "reason": "approval_expired"}
         p = self._proposal_entry(stored_row)
         fix, plan = p["fix"], p["plan"]
         inv_id = stored_row["incident_id"]
+        if stored_row["state"] == ActionState.EXECUTED:
+            dispatch = store_workflows.get_action_dispatch(self.store, self.org_id, proposal_id) if workflow_id else None
+            if dispatch and dispatch["workflow_id"] == workflow_id and dispatch["status"] == "succeeded":
+                return self._post_fix_result(p, proposal_id, user_id, dispatch["http_status"])
+            return {"proceed_verify": False, "blocked": True, "reason": "already_executed"}
 
         param_names = sorted(plan["params"].keys()) if isinstance(plan.get("params"), dict) else []
         executor = self._action_executor()
@@ -2007,14 +2053,14 @@ class Flow:
             task_id=inv_id,
             actor=self._run_actor(user_id),
             stored_permission=stored_row["permission_at_request"],
-            approved=stored_row["state"] == "approved",
+            approved=stored_row["state"] == ActionState.RUNNING,
             approval_record=stored_row,
             log_event=False,
             connection=connection,
         )
         exec_ctx.update(identity=run_check.identity, permission=run_check.permission.value)
         reason = run_check.reason if run_check.denied else None
-        if reason is None and not plan["runnable"]:
+        if reason is None and (not plan["runnable"] or stored_row["state"] != ActionState.RUNNING):
             reason = "invalid_approval_request"
         if reason is None and self.connection_store is not None:
             if connection is None or stored_row["connection_id"] not in (None, connection.id):
@@ -2032,23 +2078,20 @@ class Flow:
                     cid, "write_refused", {**exec_ctx, "reason": reason, "proposal_id": proposal_id},
                     investigation_id=inv_id,
                 )
-            self.events.add(
-                cid,
-                "action_blocked",
-                {
-                    **exec_ctx,
-                    **run_check.to_event_data(),
-                    "reason": reason,
-                    "action": plan["action"],
-                    "target": plan["service"],
-                    "param_names": param_names,
-                    "proposal_id": proposal_id,
-                    "user_id": user_id,
-                },
-                investigation_id=inv_id,
-            )
-            if stored_row["state"] == "approved":
-                store_proposals.update_proposal_state(self.store, self.org_id, proposal_id, "blocked")
+            blocked_data = {
+                **exec_ctx,
+                **run_check.to_event_data(),
+                "reason": reason,
+                "action": plan["action"],
+                "target": plan["service"],
+                "param_names": param_names,
+                "proposal_id": proposal_id,
+                "user_id": user_id,
+            }
+            if stored_row["state"] == ActionState.RUNNING:
+                self._action_transition(stored_row, ActionState.BLOCKED, None, reason, data=blocked_data)
+            else:
+                self.events.add(cid, "action_blocked", blocked_data, investigation_id=inv_id)
             if p.get("ts"):
                 self.update_quiet(
                     cid,
@@ -2129,21 +2172,17 @@ class Flow:
             if not dispatch_res.get("dispatched_now"):
                 if dispatch_res.get("outcome") == "unknown":
                     hist = history_row({"http_status": None, "outcome": "unknown", "error": "prior dispatch without outcome"})
-                    self.events.add(
-                        cid,
-                        "fix_unknown",
-                        {
+                    self._action_transition(
+                        stored_row, ActionState.FAILED, None, "reconcile_required", data={
                             **exec_ctx,
                             "action": plan["action"], "target": plan["service"], "param_names": param_names,
                             "proposal_id": proposal_id, "outcome": "unknown", "reconcile_required": True,
                         },
-                        investigation_id=inv_id,
                         history_row=hist,
                     )
-                    store_proposals.update_proposal_state(self.store, self.org_id, proposal_id, "unknown")
                     self.update_quiet(
                         cid, p["ts"],
-                        M.fix_proposal_message(fix, proposal_id, f"*Approved by {M.approver_label(user_id)}*. Outcome unknown."),
+                        M.fix_proposal_message(fix, proposal_id, "*Failed.* Outcome unknown."),
                     )
                     self.fail(
                         cid,
@@ -2153,9 +2192,12 @@ class Flow:
                     )
                     return {"proceed_verify": False, "outcome": "unknown", "error": "reconcile_required"}
                 if dispatch_res.get("outcome") == "already_failed":
-                    self.fail(cid, "The fix call failed.", dispatch_res["dispatch"].get("outcome_detail") or
-                              f"HTTP status {dispatch_res['dispatch'].get('http_status')}")
-                    return {"proceed_verify": False, "outcome": "failed", "error": "the fix call failed"}
+                    dispatch = dispatch_res["dispatch"]
+                    if dispatch.get("http_status") is None:
+                        self._action_transition(stored_row, ActionState.FAILED, None, "dispatch_failed", data=exec_ctx)
+                        self.update_quiet(cid, p["ts"], M.fix_proposal_message(fix, proposal_id, "*Failed.*"))
+                        self.fail(cid, "The fix call failed.", dispatch.get("outcome_detail") or "Dispatch failed")
+                        return {"proceed_verify": False, "outcome": "failed", "error": "the fix call failed"}
         else:
             _send_outbound()
 
@@ -2168,19 +2210,11 @@ class Flow:
                 "action": plan["action"], "target": plan["service"], "param_names": param_names,
                 "proposal_id": proposal_id, "outcome": outcome, "error_kind": type(e).__name__,
             }
-            try:
-                if outcome == "unknown":
-                    self.events.add(cid, "fix_unknown", event_payload, investigation_id=inv_id, history_row=hist)
-                else:
-                    self.events.add(cid, "fix_failed", event_payload, investigation_id=inv_id, history_row=hist)
-            except Exception as err:
-                print(f"action audit/history row not written: {M.redact(err)}", flush=True)
-            store_proposals.update_proposal_state(self.store, self.org_id, proposal_id, outcome)
+            self._action_transition(stored_row, ActionState.FAILED, None, outcome,
+                                    data=event_payload, history_row=hist)
+            detail = " Outcome unknown." if outcome == "unknown" else ""
+            self.update_quiet(cid, p["ts"], M.fix_proposal_message(fix, proposal_id, f"*Failed.*{detail}"))
             if outcome == "unknown":
-                self.update_quiet(
-                    cid, p["ts"],
-                    M.fix_proposal_message(fix, proposal_id, f"*Approved by {M.approver_label(user_id)}*. Outcome unknown."),
-                )
                 self.fail(
                     cid,
                     f"Fix outcome is Unknown (timed out or connection dropped after sending). "
@@ -2190,40 +2224,42 @@ class Flow:
             else:
                 self.fail(cid, "The fix call did not reach orders-sync.", str(e))
             return {"proceed_verify": False, "outcome": outcome, "error": str(e)}
-        executed_at = now_iso()
         if response is not None:
             status, body = response.status, response.body.decode("utf-8", errors="replace")
         else:  # a worker sent it, recorded the success and stopped before it could say so
             status, body = dispatch_res["dispatch"]["http_status"], ""
-        if response is not None or not self._fix_logged(cid, proposal_id):
-            self.events.add(cid, "fix_executed", {
+        state = ActionState.EXECUTED if 200 <= status < 300 else ActionState.FAILED
+        updated = self._action_transition(
+            stored_row, state, None, "http_response", data={
                 **exec_ctx,
                 "action": plan["action"], "target": plan["service"], "param_names": param_names,
                 "http_status": status, "proposal_id": proposal_id,
-            }, investigation_id=inv_id, history_row=history_row({"http_status": status, "body": body}))
+            }, history_row=history_row({"http_status": status, "body": body}),
+        )
+        if updated is None:
+            return {"proceed_verify": False, "outcome": state, "error": "action already finalized"}
+        return self._post_fix_result(p, proposal_id, user_id, status)
+
+    def _post_fix_result(self, p: dict, proposal_id: str, user_id: str, status: int) -> dict:
+        cid, fix, plan = p["channel"], p["fix"], p["plan"]
+        state = ActionState.EXECUTED if 200 <= status < 300 else ActionState.FAILED
+        executed_at = now_iso()
         if p["ts"]:
-            self.update_quiet(cid, p["ts"], M.fix_proposal_message(
-                fix, proposal_id, f"*Approved by {M.approver_label(user_id)}*. Fix ran.",
-            ))
+            self.update_quiet(cid, p["ts"], M.fix_proposal_message(fix, proposal_id, f"*{state.label}.* HTTP {status}."))
         try:
             fix_res_ts = self.post(cid, M.fix_result_message(fix, status, user_id), proactive=True)
         except Exception as e:
             self.fail(cid, "I could not post the fix result.", str(e))
-            return {"proceed_verify": False, "outcome": "executed", "error": f"could not post the result: {e}"}
+            return {"proceed_verify": False, "outcome": state, "error": f"could not post the result: {e}"}
         if not 200 <= status < 300:
             self.fail(cid, "The fix call failed.", f"HTTP status {status}")
             return {"proceed_verify": False, "outcome": "failed", "error": f"HTTP status {status}"}
-        store_proposals.update_proposal_state(self.store, self.org_id, proposal_id, "executed")
         return {
             "proceed_verify": True, "user_id": user_id, "http_status": status, "executed_at": executed_at,
             "result_ts": fix_res_ts, "fix": fix,
             "agent_fix": {"action": plan["action"], "params": plan["params"], "target": plan["service"],
                           "executed_at": executed_at, "approved_by": user_id},
         }
-
-    def _fix_logged(self, cid: str, proposal_id: str) -> bool:
-        return any(ev.get("type") == "fix_executed" and (ev.get("data") or {}).get("proposal_id") == proposal_id
-                   for ev in self.events.get(cid))
 
     def _persist_scratchpad(
         self,

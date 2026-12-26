@@ -22,7 +22,7 @@ from connectors.store import PostgresConnectionStore
 from secrets_store.store import secret_repo_for_store
 from tools.registry import registry_for_store, seed_builtin_tools
 
-from . import kb, legacy_import, metering, retention_schedule, workflow
+from . import approval_schedule, kb, legacy_import, metering, retention_schedule, workflow
 from .actor import actor_client_from_env
 from .approvals_api import router as approvals_router
 from .eventlog import EventLog
@@ -110,8 +110,10 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
     flow.tasks.on_judge_timer = judge.on_timer
     # DBOS starts the interrupted workflows as soon as it launches, so everything they use is ready.
     if not store.is_memory and os.environ.get("CINIPAL_DISABLE_DBOS", "") != "1":
+        approval_schedule.configure(flow)
         workflow.init_dbos(store.database_url)
         retention_schedule.start(store, flow.org_id)
+        approval_schedule.start()
     flow.tasks.resume()
 
     @app.event("channel_created")
@@ -147,6 +149,11 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
     def on_deny(ack, body):
         ack()
         flow.start(flow.on_click, body, False)
+
+    @app.action("dismiss_fix")
+    def on_dismiss(ack, body):
+        ack()
+        flow.start(flow.dismiss_action, body)
 
     @app.action("preflight_click")
     def on_preflight(ack, body):

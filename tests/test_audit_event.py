@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 import psycopg
 import pytest
 from app import audit
+from app.actions import EVENT_TYPES
 from app.eventlog import EventLog
 from app.store import DEFAULT_ORG_ID, MemoryStore, PostgresStore, create_org, investigations, migrate, proposals
 from app.store import audit as store_audit
@@ -39,7 +40,7 @@ def seed_proposal(store, org_id: str, **kwargs) -> str:
     proposal_id = f"prop-{uuid.uuid4().hex[:12]}"
     proposals.create_proposal(
         store, org_id, proposal_id=proposal_id, investigation_id=inv["id"], slack_channel_id="C1", slack_ts="1.1",
-        action="rebuild_price_cache", target="orders-sync", params={}, reason="r", state="pending",
+        action="rebuild_price_cache", target="orders-sync", params={}, reason="r",
     )
     return proposal_id
 
@@ -99,6 +100,7 @@ def test_every_event_type_in_the_connector_is_mapped():
     source = "\n".join(p.read_text(encoding="utf-8") for p in (ROOT / "connector" / "app").glob("*.py"))
     used = set(re.findall(r'events\.add\(\s*[^"]*?,\s*"([a-z_]+)"', source))
     used |= set(re.findall(r'self\._log\("([a-z_]+)"', source))
+    used.update(EVENT_TYPES.values())
     assert {*ACTION_EVENTS, "ask_rejected", "root_cause_posted", "judge_press", "runbook_saved"} <= used
     assert used <= set(audit.EVENT_MAP)
 

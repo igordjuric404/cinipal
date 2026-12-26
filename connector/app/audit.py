@@ -29,6 +29,8 @@ EVENT_MAP: dict[str, tuple[str, str, str]] = {
     "write_refused": ("policy", "write_refused", "system"),
     "fix_approved": ("action", "action_approved", "user"),
     "fix_denied": ("action", "action_rejected", "user"),
+    "action_dismissed": ("action", "action_dismissed", "user"),
+    "action_expired": ("action", "action_expired", "system"),
     "approval_rejected": ("action", "action_rejected", "user"),
     "fix_executed": ("action", "action_executed", "system"),
     "fix_failed": ("action", "action_failed", "system"),
@@ -146,7 +148,8 @@ PAYLOAD_KEYS = frozenset({
 })
 
 _NO_CHANGE_TYPES = frozenset({
-    "fix_blocked", "fix_denied", "approval_rejected", "fix_click_after_end", "fix_click_rejected", "proposal_after_end",
+    "fix_blocked", "fix_denied", "approval_rejected", "action_dismissed", "action_expired",
+    "fix_click_after_end", "fix_click_rejected", "proposal_after_end",
     "follow_up_denied", "access_denied", "approval_refused", "action_blocked", "policy_blocked", "write_refused",
 })
 _SOURCE_BY_TRIGGER = {

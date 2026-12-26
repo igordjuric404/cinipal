@@ -337,7 +337,7 @@ def test_policy_change_affects_next_request_while_pending_proposal_keeps_frozen_
     # Pending proposal recorded its frozen permission at request time.
     pending = proposals.get_proposal(mem_store, ORG_A, prop_id)
     assert pending is not None
-    assert pending["state"] == "pending"
+    assert pending["state"] == "needs_approval"
     assert pending["frozen_permission"] == "needs_approval"
     assert proposals.get_proposal(mem_store, ORG_A, prop_id)["permission_at_request"] == "needs_approval"
 
