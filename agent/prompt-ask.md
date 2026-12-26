@@ -23,6 +23,8 @@ How to answer:
    use a short `--since` (for example `15m`) and a small `--limit` (for example `50`).
    Use at most 3 helper calls. Be quick: the person is waiting.
 3. Give exact values. Copy names, ids and numbers exactly as the data shows them.
+   Never invent or guess decision counts (pages closed or escalated); if a time window
+   is missing, ask which time window to count over.
 4. Evidence: at most 3 items. For a log line, copy the excerpt exactly, character for
    character, from one line that a helper printed in this session. The helper puts the
    time and the service name in front of each line: leave them out of the excerpt and

@@ -24,6 +24,7 @@ from common.alert_filters import channel_pattern_matches, default_channel_patter
 from connectors.demo import ensure_builtin_connections_for_store
 from connectors.store import PostgresConnectionStore
 from secrets_store.store import secret_repo_for_store
+from tools.decision_stats import DecisionStore, answer_decision_count_question
 from tools.executor import ActionExecutor, ActionNotSentError
 from tools.inject import write_credential_state
 from tools.overrides import overrides_for_store
@@ -197,6 +198,7 @@ class Flow:
         self.summary_ts: dict[str, str] = {}  # channel id -> ts of the single agent summary message
         self.summary_lines: dict[str, str] = {}  # channel id -> latest text shown in the summary message
         self.scratchpad_retries: set[tuple[str, str]] = set()  # (channel_id, turn) marked for one retry
+        self.decision_store = DecisionStore()  # M12-12: triage decision counts for chat queries
         # Channels whose judge incident ended (judge.py) -> the text that replaces their fix buttons.
         self.ended_channels: dict[str, str] = {}
         # Set by main.py (judge.agent_failed): called with the channel id when the investigate
@@ -2974,6 +2976,25 @@ class Flow:
             res = {"ok": False, "error": "empty question"}
             problem = "Ask me something after the mention, for example: why not just restart?"
         else:
+            decision_reply = answer_decision_count_question(
+                question,
+                store=self.decision_store,
+                org_id=self.org_id,
+            )
+            if decision_reply is not None:
+                self.update(cid, reply_ts, decision_reply["answer"])
+                self.events.add(
+                    cid,
+                    "ask_answered",
+                    {
+                        "ts": ts,
+                        "reply_ts": reply_ts,
+                        "elapsed_s": round(time.time() - t0, 2),
+                        "result": {"answer": decision_reply["answer"], "evidence": []},
+                    },
+                    investigation_id=investigation_id,
+                )
+                return
             def make_input() -> dict | None:
                 session_id = self.sessions.get(cid)
                 if not session_id:
