@@ -114,9 +114,22 @@ def create_app(
             return out
 
         @app.get("/api/v1/knowledge/files/{file_path:path}/content")
-        def download_knowledge_file(file_path: str, principal=Depends(kb_dep)):
+        def download_knowledge_file(file_path: str, request: Request, principal=Depends(kb_dep)):
             rec = kb_store.get_content(org_id, file_path)
-            return Response(content=rec.content, media_type=rec.content_type)
+            if (request.headers.get("if-none-match") or "").strip() == rec.etag:
+                return Response(status_code=304, headers={"ETag": rec.etag})
+            basename = rec.path.rsplit("/", 1)[-1]
+            return Response(
+                content=rec.content,
+                media_type=rec.content_type,
+                headers={
+                    "Content-Disposition": f'attachment; filename="{basename}"',
+                    "Content-Length": str(rec.size_bytes),
+                    "ETag": rec.etag,
+                    "Cache-Control": "private, no-cache, must-revalidate",
+                    "X-Content-Type-Options": "nosniff",
+                },
+            )
 
         @app.get("/api/v1/knowledge/files/{file_path:path}")
         def get_knowledge_file_metadata(file_path: str, principal=Depends(kb_dep)):
@@ -127,19 +140,26 @@ def create_app(
             cl_raw = request.headers.get("content-length")
             cl = int(cl_raw) if cl_raw and cl_raw.isdigit() else None
             body = await request.body()
-            return kb_store.put_file(
+            status_code, meta, etag = kb_store.put_file_conditional(
                 org_id,
                 file_path,
                 body=body,
                 content_type=request.headers.get("content-type"),
                 content_encoding=request.headers.get("content-encoding"),
                 content_length=cl,
+                if_none_match=request.headers.get("if-none-match"),
+                if_match=request.headers.get("if-match"),
                 now=clock() if clock else None,
             )
+            headers = {"ETag": etag}
+            if status_code == 201:
+                headers["Location"] = f"/api/v1/knowledge/files/{meta['path']}"
+            return JSONResponse(meta, status_code=status_code, headers=headers)
 
         @app.delete("/api/v1/knowledge/files/{file_path:path}")
-        def delete_knowledge_file(file_path: str, principal=Depends(kb_dep)):
-            return kb_store.delete_file(org_id, file_path)
+        def delete_knowledge_file(file_path: str, request: Request, principal=Depends(kb_dep)):
+            kb_store.delete_file(org_id, file_path, if_match=request.headers.get("if-match"))
+            return Response(status_code=204)
 
         inv_repo = investigation_repo or InMemoryInvestigationRepository()
 
