@@ -54,6 +54,15 @@ class EditPostmortemRequest(BaseModel):
     instruction: str = ""
 
 
+class FollowUpRequest(BaseModel):
+    question: str | None = None
+    asked_by: str | None = None
+
+
+class StopInvestigationRequest(BaseModel):
+    actor_id: str | None = None
+
+
 class CreateChatRequest(BaseModel):
     owner_type: str = "me"
     title: str = ""
@@ -247,6 +256,27 @@ def create_app(
         @app.post("/api/v1/postmortems/{proposal_id}/edit")
         def edit_postmortem(proposal_id: str, body: EditPostmortemRequest, principal=Depends(rest_dep)):
             return pm_repo.edit(org_id, proposal_id, body.instruction)
+
+        @app.post("/api/v1/investigations/{canvas_id}/followups", status_code=201)
+        def follow_up_investigation(canvas_id: str, body: FollowUpRequest, principal=Depends(rest_dep)):
+            asked_by = body.asked_by or getattr(principal.user, "email", None) or principal.key_id
+            return inv_repo.add_followup(
+                org_id,
+                canvas_id,
+                question=body.question or "",
+                asked_by=asked_by or "",
+                now=clock() if clock else None,
+            )
+
+        @app.post("/api/v1/investigations/{canvas_id}/stop")
+        def stop_investigation_api(canvas_id: str, body: StopInvestigationRequest = StopInvestigationRequest(), principal=Depends(rest_dep)):
+            actor_id = body.actor_id or getattr(principal.user, "id", None) or principal.key_id
+            return inv_repo.stop_investigation(
+                org_id,
+                canvas_id,
+                actor_id=actor_id,
+                now=clock() if clock else None,
+            )
 
         chats = chat_repo or InMemoryChatRepository()
 

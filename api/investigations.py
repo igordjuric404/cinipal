@@ -78,6 +78,9 @@ class InMemoryInvestigationRepository:
         self._investigations: dict[str, dict[str, Any]] = {}
         self._alerts: dict[tuple[str, str], dict[str, Any]] = {}
         self.enqueued_jobs: list[dict[str, Any]] = []
+        self._followups: dict[str, list[dict[str, Any]]] = {}
+        self._revisions: dict[str, list[dict[str, Any]]] = {}
+        self.running_ids: set[str] = set()
 
     def register_alert(self, org_id: str, alert_id: str, *, name: str, labels: dict[str, str] | None = None) -> None:
         self._alerts[(org_id, alert_id)] = {
@@ -135,6 +138,7 @@ class InMemoryInvestigationRepository:
             "reports": {},
         }
         self._investigations[canvas_id] = rec
+        self.running_ids.add(canvas_id)
         # Enqueue asynchronously; never run the agent inline in the REST handler.
         self.enqueued_jobs.append(
             {
@@ -237,6 +241,7 @@ class InMemoryInvestigationRepository:
             }
         )
         rec["status"] = "complete"
+        self.running_ids.discard(canvas_id)
         rec["is_complete"] = True
         rec["report_finished_at"] = ts
         rec["mttr_metrics"] = mttr_metrics or {
@@ -246,3 +251,92 @@ class InMemoryInvestigationRepository:
             "measured": True,
         }
         return self.get_investigation(org_id, canvas_id)
+
+    def add_followup(
+        self,
+        org_id: str,
+        canvas_id: str,
+        *,
+        question: str,
+        asked_by: str,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        rec = self._investigations.get(canvas_id)
+        if rec is None or rec["org_id"] != org_id:
+            raise ApiError(ErrorCode.not_found, f"Investigation not found: {canvas_id}")
+        question = (question or "").strip()
+        asked_by = (asked_by or "").strip()
+        if not question:
+            raise ApiError(ErrorCode.invalid_argument, "question is required")
+        if not asked_by:
+            raise ApiError(ErrorCode.invalid_argument, "asked_by is required")
+        ts = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+        item = {
+            "id": str(uuid.uuid4()),
+            "investigation_id": canvas_id,
+            "question": question,
+            "asked_by": asked_by,
+            "answer": None,
+            "created_at": ts.isoformat(),
+            "turn": "ask",
+        }
+        self._followups.setdefault(canvas_id, []).append(item)
+        self.enqueued_jobs.append(
+            {
+                "kind": "ask",
+                "org_id": org_id,
+                "canvasId": canvas_id,
+                "question": question,
+                "asked_by": asked_by,
+            }
+        )
+        return item
+
+    def stop_investigation(
+        self,
+        org_id: str,
+        canvas_id: str,
+        *,
+        actor_id: str | None = None,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        rec = self._investigations.get(canvas_id)
+        if rec is None or rec["org_id"] != org_id:
+            raise ApiError(ErrorCode.not_found, f"Investigation not found: {canvas_id}")
+        if canvas_id not in self.running_ids and rec.get("status") != "running":
+            return {
+                "ok": False,
+                "message": "nothing to stop",
+                "changed": False,
+                "investigation_id": canvas_id,
+                "status": rec.get("status"),
+            }
+        ts = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+        findings = {
+            "investigation_id": canvas_id,
+            "report": rec.get("reports") or {},
+            "name": rec.get("name"),
+        }
+        versions = self._revisions.setdefault(canvas_id, [])
+        revision = {
+            "id": str(uuid.uuid4()),
+            "version": len(versions) + 1,
+            "section": "final_findings",
+            "reason": "final_findings",
+            "content": findings,
+            "created_at": ts.isoformat(),
+        }
+        versions.append(revision)
+        rec["status"] = "stopped"
+        rec["is_complete"] = True
+        rec["report_finished_at"] = ts
+        rec["final_findings"] = revision
+        self.running_ids.discard(canvas_id)
+        return {
+            "ok": True,
+            "changed": True,
+            "investigation_id": canvas_id,
+            "status": "stopped",
+            "final_findings": revision,
+            "actor_id": actor_id,
+        }

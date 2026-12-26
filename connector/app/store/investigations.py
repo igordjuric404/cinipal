@@ -21,7 +21,8 @@ _INV_COLS = (
     "id, org_id, owner_id, status, slack_channel_id, thread_ts, "
     "alert_record_id, trigger_class, trigger_source, starter_id, "
     "parent_investigation_id, metered, origin, name, started_at, "
-    "root_cause_key, investigation_mode, metered_as, created_at, updated_at, closed_at"
+    "root_cause_key, investigation_mode, metered_as, created_at, updated_at, closed_at, "
+    "stop_requested, stop_requested_at, stop_requested_by"
 )
 
 
@@ -76,6 +77,9 @@ def _norm_investigation(row: dict) -> dict:
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
         "closed_at": row["closed_at"],
+        "stop_requested": bool(row.get("stop_requested", False)),
+        "stop_requested_at": row.get("stop_requested_at"),
+        "stop_requested_by": row.get("stop_requested_by"),
     }
 
 
@@ -151,6 +155,9 @@ def create_investigation(
                 "created_at": now,
                 "updated_at": now,
                 "closed_at": None,
+                "stop_requested": False,
+                "stop_requested_at": None,
+                "stop_requested_by": None,
             }
             store.db.investigations[inv_id] = row
             return dict(row)
@@ -180,7 +187,9 @@ def get_investigation(store, org_id: str, investigation_id: str) -> dict | None:
             row = store.db.investigations.get(investigation_id)
             if not row or row["org_id"] != org_id:
                 return None
-            return dict(row)
+            out = dict(row)
+            out.setdefault("stop_requested", False)
+            return out
     with store.connection() as conn:
         row = conn.execute(
             f"""
@@ -647,6 +656,88 @@ def get_sandbox(store, org_id: str, investigation_id: str) -> dict | None:
     return _norm_sandbox(row) if row else None
 
 
+def set_stop_requested(
+    store,
+    org_id: str,
+    investigation_id: str,
+    *,
+    requested: bool,
+    actor_id: str | None = None,
+) -> dict | None:
+    now = now_utc()
+    if store.is_memory:
+        with store.db.lock:
+            row = store.db.investigations.get(investigation_id)
+            if not row or row["org_id"] != org_id:
+                return None
+            row["stop_requested"] = bool(requested)
+            row["stop_requested_at"] = now if requested else None
+            row["stop_requested_by"] = actor_id if requested else None
+            row["updated_at"] = now
+            out = dict(row)
+            out.setdefault("stop_requested", False)
+            return out
+    with store.connection() as conn:
+        row = conn.execute(
+            f"""
+            UPDATE investigations
+            SET stop_requested = %s,
+                stop_requested_at = CASE WHEN %s THEN now() ELSE NULL END,
+                stop_requested_by = CASE WHEN %s THEN %s ELSE NULL END,
+                updated_at = now()
+            WHERE org_id = %s AND id = %s
+            RETURNING {_INV_COLS}
+            """,
+            (bool(requested), bool(requested), bool(requested), actor_id, org_id, investigation_id),
+        ).fetchone()
+    return _norm_investigation(row) if row else None
+
+
+def is_stop_requested(store, org_id: str, investigation_id: str) -> bool:
+    inv = get_investigation(store, org_id, investigation_id)
+    return bool(inv and inv.get("stop_requested"))
+
+
+def _looks_like_uuid(value: str) -> bool:
+    try:
+        uuid.UUID(str(value))
+        return True
+    except (ValueError, TypeError, AttributeError):
+        return False
+
+
+def find_investigation(store, org_id: str, investigation_or_channel: str) -> dict | None:
+    """Resolve an investigation UUID, or the channel's root investigation."""
+    if store.is_memory or _looks_like_uuid(investigation_or_channel):
+        found = get_investigation(store, org_id, investigation_or_channel)
+        if found is not None:
+            return found
+    found = get_by_slack_thread(store, org_id, investigation_or_channel, "")
+    if found is not None:
+        return found
+    if store.is_memory:
+        with store.db.lock:
+            matches = [
+                dict(row)
+                for row in store.db.investigations.values()
+                if row["org_id"] == org_id and row.get("slack_channel_id") == investigation_or_channel
+            ]
+        matches.sort(key=lambda r: r["created_at"], reverse=True)
+        return matches[0] if matches else None
+    with store.connection() as conn:
+        row = conn.execute(
+            f"""
+            SELECT {_INV_COLS}
+            FROM investigations
+            WHERE org_id = %s AND slack_channel_id = %s
+            ORDER BY created_at DESC
+            LIMIT 1
+            """,
+            (org_id, investigation_or_channel),
+        ).fetchone()
+    return _norm_investigation(row) if row else None
+
+
 __all__ = [
     "ORIGINS",
     "TRIGGER_CLASSES",
@@ -655,8 +746,11 @@ __all__ = [
     "create_investigation",
     "get_by_alert",
     "get_by_slack_thread",
+    "find_investigation",
     "get_investigation",
     "get_or_create_by_alert",
+    "is_stop_requested",
+    "set_stop_requested",
     "get_or_create_by_slack_thread",
     "get_sandbox",
     "list_investigations",

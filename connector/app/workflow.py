@@ -444,6 +444,13 @@ def agent_turn_workflow(
 ) -> dict:
     runtime = get_runtime(runtime_id)
     wf_id = DBOS.workflow_id or f"turn-{call_id}"
+    from .store import investigations as store_investigations
+    if (
+        investigation_id
+        and turn != "ask"
+        and store_investigations.is_stop_requested(runtime.store, org_id, investigation_id)
+    ):
+        return {"type": "cinipal_result", "ok": False, "error": "stopped", "stopped": True}
     lease = runtime.acquire_lease(org_id, investigation_id, workflow_id=wf_id)
     lease_epoch = lease["lease_epoch"] if lease else None
     try:
@@ -546,6 +553,9 @@ def investigate_workflow(
 ) -> dict:
     runtime = get_runtime(runtime_id)
     wf_id = DBOS.workflow_id or f"investigate-{investigation_id}"
+    from .store import investigations as store_investigations
+    if store_investigations.is_stop_requested(runtime.store, org_id, investigation_id):
+        return {"ok": False, "error": "stopped", "stopped": True}
     lease = runtime.acquire_lease(org_id, investigation_id, workflow_id=wf_id)
     lease_epoch = lease["lease_epoch"] if lease else None
     try:
@@ -683,6 +693,7 @@ class WorkflowRuntime:
         self._explicit_use_dbos = use_dbos
         self._lock = threading.Lock()
         self._local_queues: dict[str, ThreadPoolExecutor] = {}
+        self._queued_futures: dict[str, list[Future]] = {}
         self._subagent_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="subagents")
         register_runtime(self)
 
@@ -863,7 +874,27 @@ class WorkflowRuntime:
             call_id,
             wf_id,
         )
+        self._track_future(partition_key, fut)
         return LocalWorkflowHandle(wf_id, fut)
+
+    def _track_future(self, partition_key: str, fut: Future) -> None:
+        with self._lock:
+            self._queued_futures.setdefault(partition_key, []).append(fut)
+
+    def has_queued(self, partition_key: str) -> bool:
+        with self._lock:
+            futs = list(self._queued_futures.get(partition_key, []))
+        return any(not fut.done() for fut in futs)
+
+    def cancel_queued(self, partition_key: str) -> int:
+        """Drop queued turns that have not started. The running turn stays until killed."""
+        cancelled = 0
+        with self._lock:
+            futs = list(self._queued_futures.get(partition_key, []))
+        for fut in futs:
+            if not fut.running() and fut.cancel():
+                cancelled += 1
+        return cancelled
 
     def _run_local_agent_turn(
         self,
@@ -908,6 +939,10 @@ class WorkflowRuntime:
         if self.flow is None:
             return {"type": "cinipal_result", "ok": False, "error": "WorkflowRuntime has no Flow bound"}
         inv_id = investigation_id or None
+        if inv_id:
+            from .store import investigations as store_investigations
+            if turn != "ask" and store_investigations.is_stop_requested(self.store, org_id, inv_id):
+                return {"type": "cinipal_result", "ok": False, "error": "stopped", "stopped": True}
 
         if inv_id:
             existing = store_workflows.get_completed_step_run(self.store, org_id, workflow_id, turn)
@@ -973,6 +1008,7 @@ class WorkflowRuntime:
             wf_id,
             alert_route,
         )
+        self._track_future(investigation_id, fut)
         return LocalWorkflowHandle(wf_id, fut)
 
     def _run_local_investigate(
@@ -987,6 +1023,9 @@ class WorkflowRuntime:
         wf_id: str,
         alert_route: dict | None = None,
     ) -> dict:
+        from .store import investigations as store_investigations
+        if store_investigations.is_stop_requested(self.store, org_id, investigation_id):
+            return {"ok": False, "error": "stopped", "stopped": True}
         lease = self.acquire_lease(org_id, investigation_id, workflow_id=wf_id)
         lease_epoch = lease["lease_epoch"] if lease else None
         try:
@@ -1059,6 +1098,7 @@ class WorkflowRuntime:
             payload=payload,
             workflow_id=wf_id,
         )
+        self._track_future(investigation_id, fut)
         return LocalWorkflowHandle(wf_id, fut)
 
     # ---------- Concrete step implementations delegating to Flow ----------

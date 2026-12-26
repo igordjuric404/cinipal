@@ -165,6 +165,9 @@ ACTIVITY_ALLOWLIST: dict[str, frozenset[str]] = {
     "limit_check_unavailable": frozenset({"type", "trigger_class", "trigger_source"}),
     "stop_requested": frozenset({"type", "actor_id", "end_reason", "session_id"}),
     "ended": frozenset({"type", "actor_id", "end_reason", "session_id", "killed_containers"}),
+    "investigation_stopped": frozenset({
+        "type", "investigation_id", "actor_id", "cancelled_queued", "cancelled_children", "revision_id",
+    }),
     # Chat events
     "question_received": frozenset({
         "type", "ts", "thread_ts", "source", "trigger_class", "trigger_source", "origin",

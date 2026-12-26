@@ -399,7 +399,8 @@ class TestKnowledgeProposalFlow(unittest.TestCase):
         flow.on_investigation_reply({**event, "thread_ts": "10.1"})
         flow.run_agent.assert_called_once()
         self.assertEqual(knowledge_proposals.list_proposals(self.store, DEFAULT_ORG_ID), [])
-        self.assertEqual(client.posted, [])
+        self.assertTrue(client.posted)
+        self.assertEqual(client.posted[0]["thread_ts"], "10.1")
 
     def test_chat_doc_edit_proposal_review_and_publish(self):
         knowledge.put_document_version(
