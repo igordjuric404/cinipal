@@ -25,6 +25,8 @@ class MemoryDatabase:
             }
         }
         self.investigations: dict[str, dict] = {}
+        self.alerts: dict[str, dict] = {}
+        self.alert_filters: dict[str, dict] = {}
         self.tool_overrides = InMemoryToolOverrides()
         self.sessions: dict[str, dict] = {}
         self.proposals: dict[str, dict] = {}

@@ -27,6 +27,7 @@ from .store import (
     VALID_HEALTH_STATUSES,
     VALID_MIN_SEVERITIES,
     AlertConnection,
+    AlertFilter,
     AlertRecord,
     AlertStore,
     MemoryAlertStore,
@@ -40,6 +41,7 @@ from .store import (
 __all__ = [
     "ALLOWED_ACTIONS",
     "AlertConnection",
+    "AlertFilter",
     "AlertRecord",
     "AlertStore",
     "AlertTemplateError",

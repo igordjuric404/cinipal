@@ -164,6 +164,26 @@ def forward_to_control_ingest(body: dict) -> dict | None:
         return None
 
 
+def should_open_incident(alert: dict, ingest_result: dict | None) -> bool:
+    """Whether the control plane's first matching alert filter auto-investigates this alert.
+
+    When ingestion is not configured or unavailable, keep the historical demo behavior and
+    open a channel. Once ingestion answered, its per-alert decision is authoritative.
+    """
+    if not isinstance(ingest_result, dict):
+        return True
+    rows = ingest_result.get("alerts")
+    if not isinstance(rows, list):
+        return True
+    fingerprint = str(alert.get("fingerprint") or "")
+    row = next((r for r in rows if isinstance(r, dict) and str(r.get("fingerprint") or "") == fingerprint), None)
+    if row is None and fingerprint:
+        row = next((r for r in rows if isinstance(r, dict) and str(r.get("source_id") or "") == fingerprint), None)
+    if row is None:
+        return True
+    return bool(row.get("auto_investigate", True))
+
+
 def _esc(text: str) -> str:
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
@@ -369,13 +389,13 @@ def resolve_incident(inc: dict) -> None:
 @api.post("/alert")
 async def alert(request: Request):
     body = await request.json()
-    forward_to_control_ingest(body)
+    ingest_result = forward_to_control_ingest(body)
     with LOCK:
         items = load()
         for a in body.get("alerts", []):
             fp = a.get("fingerprint", "")
             open_inc = next((i for i in items if i["fingerprint"] == fp and not i["resolved_at"]), None)
-            if a.get("status") == "firing" and open_inc is None:
+            if a.get("status") == "firing" and open_inc is None and should_open_incident(a, ingest_result):
                 open_incident(a, items)
             elif a.get("status") == "resolved" and open_inc is not None:
                 resolve_incident(open_inc)
