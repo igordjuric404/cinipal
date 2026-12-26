@@ -61,6 +61,7 @@ from .policy import (
     check as policy_check,
     policy_store_for_store,
     seed_default_policies,
+    write_refusal,
 )
 from .roles import Communicator
 from .runbook import Runbooks
@@ -1241,14 +1242,11 @@ class Flow:
             except Exception as e:
                 print(f"could not post cap refusal in {cid}: {M.redact(e)}", flush=True)
             if trigger_class == "auto":
-                limits.escalate(
-                    channel_id=cid,
+                self._escalate_alert(
+                    cid,
                     reason=limits.ESCALATE_REASON_LIMIT_REACHED,
                     limit_result=None,
-                    post_fn=self.post,
-                    events=self.events,
                     trigger_source=trigger_source,
-                    adapter=self.paging_adapter,
                 )
             return
 
@@ -1303,15 +1301,12 @@ class Flow:
             if trigger_class == "human" and judge_user:
                 self.ephemeral(cid, judge_user, refusal_text)
             elif route.is_escalate:
-                limits.escalate(
-                    channel_id=cid,
+                self._escalate_alert(
+                    cid,
                     reason=route.reason or limits.ESCALATE_REASON_LIMIT_REACHED,
                     limit_result=decision,
-                    post_fn=self.post,
-                    events=self.events,
                     investigation_id=inv_id,
                     trigger_source=trigger_source,
-                    adapter=self.paging_adapter,
                 )
             else:
                 try:
@@ -1716,11 +1711,22 @@ class Flow:
                     )
                     if req_check.reason.startswith("connection_"):
                         self.events.add(cid, "write_refused", req_check.to_event_data(), investigation_id=inv_id)
-                    self.update_summary(
-                        cid,
-                        status_ts,
-                        "Investigation done. The proposed fix is blocked by the tool permission policy.",
-                    )
+                    refusal = M.write_refusal_text(req_check.reason)
+                    done_line = "Investigation done. The proposed fix is blocked by the tool permission policy."
+                    if refusal:
+                        done_line = f"Investigation done. {refusal}"
+                        if not self.is_proactive_posting(cid):
+                            if reasoning:
+                                done_line += f" Root cause: {reasoning}"
+                            done_line += f" Recommended action: {plan['action']}."
+                        self.post_for_investigation(
+                            cid, inv_id,
+                            M.fix_proposal_message(
+                                fix, proposal_id, target_warning=target_warning, write_refusal=req_check.reason,
+                            ),
+                            proactive=True,
+                        )
+                    self.update_summary(cid, status_ts, done_line)
                     rc_msg = rc_info.get("rc_message")
                     rc_tuple = (rc_msg[0], rc_msg[1]) if isinstance(rc_msg, (list, tuple)) and len(rc_msg) == 2 else None
                     if rc_tuple is not None:
@@ -2006,6 +2012,33 @@ class Flow:
             return None
         return self.connection_store.get_connection(str(connection_id), org_id=self.org_id)
 
+    def _alert_connection_id(self, inv_id: str | None) -> str | None:
+        inv = store_investigations.get_investigation(self.store, self.org_id, inv_id) if inv_id else None
+        alert_id = (inv or {}).get("alert_record_id")
+        if not alert_id:
+            return None
+        alert = store_alerts.find_alert(self.store, self.org_id, alert_id)
+        return alert["connection_id"] if alert else ""
+
+    def _escalate_alert(self, cid: str, *, investigation_id: str | None = None, **kwargs) -> None:
+        if self.paging_adapter is not None:
+            if investigation_id is None:
+                investigation = store_investigations.get_by_slack_thread(self.store, self.org_id, cid, "")
+                investigation_id = (investigation or {}).get("id")
+            refusal = write_refusal(
+                self.store, self.org_id, "page", alert_connection_id=self._alert_connection_id(investigation_id),
+                require_alert_connection=True,
+            )
+            if refusal:
+                self.events.add(cid, "write_refused", {"action": "page", "reason": refusal},
+                                investigation_id=investigation_id)
+                self.post(cid, M.limit_refused_message(M.write_refusal_text(refusal)))
+                return
+        limits.escalate(
+            channel_id=cid, post_fn=self.post, events=self.events, investigation_id=investigation_id,
+            adapter=self.paging_adapter, **kwargs,
+        )
+
     @staticmethod
     def _fix_connection_config(connection: ConnectionRecord | None) -> dict:
         if connection is None:
@@ -2069,6 +2102,8 @@ class Flow:
             approval_record=approval_record,
             override_task_id=cid,
             override_lookup=self.tool_overrides.get,
+            write_settings_store=self.store,
+            alert_connection_id=self._alert_connection_id(inv_id),
         )
         self.events.add(cid, "permission_checked", {**res.to_event_data(), "task_id": cid}, investigation_id=inv_id)
         if log_event:
@@ -2301,6 +2336,7 @@ class Flow:
                         fix,
                         proposal_id,
                         f"*Blocked by policy ({reason}). Nothing was run.*",
+                        write_refusal=reason,
                     ),
                 )
             return {"proceed_verify": False, "blocked": True, "reason": reason}

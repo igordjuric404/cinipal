@@ -109,6 +109,7 @@ ACTIVITY_ALLOWLIST: dict[str, frozenset[str]] = {
     }),
     # Tool permission policy changes (M12-01, REQ-ADM-018)
     "tool_permissions_updated": frozenset({"type", "changes", "tool", "integration_key"}),
+    "write_setting_changed": frozenset({"setting", "enabled"}),
     "permission_checked": frozenset({"type", "stage", "decision", "permission", "tool", "source"}),
     "write_refused": frozenset({"type", "reason", "stage", "identity"}),
     # Investigation events

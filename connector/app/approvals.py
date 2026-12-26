@@ -113,6 +113,7 @@ def _decide(request_id, actor, source, state, flow, reply, on_ended, background)
                 if ts:
                     flow.update_quiet(cid, ts, M.fix_proposal_message(
                         fix, request_id, f"*Approval refused: blocked by policy ({check.reason}).*",
+                        write_refusal=check.reason,
                     ))
             decision = respond("refused", refusal)
             flow.events.add(cid, "approval_refused", {

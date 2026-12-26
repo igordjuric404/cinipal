@@ -7,6 +7,7 @@ from app import access
 from app.eventlog import EventLog
 from app.flow import Flow
 from app.store import DEFAULT_ORG_ID, MemoryDatabase, MemoryStore, investigations, proposals
+from conftest import enable_fix_writes
 
 APPROVER = "U_APPROVER"
 
@@ -29,6 +30,7 @@ class FakeSlack:
 def clicked(tmp_path, monkeypatch):
     monkeypatch.setenv(access.ADMIN_ENV_VAR, f"{APPROVER},B_LISTED")
     store = MemoryStore(MemoryDatabase())
+    enable_fix_writes(store)
     events = EventLog(str(tmp_path / "events.jsonl"), store=store, org_id=DEFAULT_ORG_ID)
     slack = FakeSlack()
     flow = Flow(slack, "UBOT", "BBOT", events, store=store, org_id=DEFAULT_ORG_ID)
