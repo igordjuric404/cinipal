@@ -116,6 +116,7 @@ _PROPOSAL_STATE_STATUS: dict[str, str] = {
     "pending": "requested",
     "approved": "approved",
     "denied": "rejected",
+    "rejected": "rejected",
     "executed": "executed",
     "failed": "failed",
     "unknown": "unknown",

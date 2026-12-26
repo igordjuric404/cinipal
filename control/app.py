@@ -15,7 +15,7 @@ from starlette.routing import Match
 
 from api.errors import ApiError, ErrorCode, error_response, register_error_handlers
 
-from .api import actions, alert_connections, analytics, auth, connections, keys, mcp, slack_actor, users
+from .api import actions, alert_connections, analytics, approvals, auth, connections, keys, mcp, slack_actor, users
 from .api import events as events_api
 from .api import limits as limits_api
 from .api import sessions as sessions_api
@@ -156,6 +156,7 @@ def create_app(settings: Settings, store: AuthStore, org_id: str, *, oidc: OidcC
         return {"ok": True}
 
     app.include_router(auth.router)
+    app.include_router(approvals.router)
     app.include_router(connections.router)
     app.include_router(connections.router, prefix="/api/v1")
     app.include_router(connections.internal_router)
