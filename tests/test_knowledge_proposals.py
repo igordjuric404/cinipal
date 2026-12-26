@@ -22,6 +22,7 @@ from app.store import (  # noqa: E402
     MemoryStore,
     ProposalApprovalRequiredError,
     ProposalStaleError,
+    investigations,
     knowledge,
     knowledge_proposals,
 )
@@ -116,6 +117,7 @@ class TestKnowledgeProposalStore(unittest.TestCase):
         self.assertIsNone(knowledge.get_published_document(self.store, self.org_id, "services/orders-sync.md"))
 
     def test_approve_requires_non_empty_decider(self):
+        inv = investigations.create_investigation(self.store, self.org_id)
         prop = knowledge_proposals.create_proposal(
             self.store,
             self.org_id,
@@ -124,12 +126,14 @@ class TestKnowledgeProposalStore(unittest.TestCase):
             target_path="memories/cache-ttl.md",
             title="Cache TTL",
             body="# Cache TTL\n\nPrice cache TTL is 120s.\n",
+            investigation_id=inv["id"],
         )
         with self.assertRaises(ProposalApprovalRequiredError):
             knowledge_proposals.approve_proposal(self.store, self.org_id, prop["id"], decided_by="   ")
 
     def test_full_lifecycle_and_publishing_visibility(self):
         # Proposal for a brand-new memory document.
+        inv = investigations.create_investigation(self.store, self.org_id)
         prop = knowledge_proposals.create_proposal(
             self.store,
             self.org_id,
@@ -138,6 +142,7 @@ class TestKnowledgeProposalStore(unittest.TestCase):
             target_path="memories/pool-sizing.md",
             title="Worker pool sizing",
             body="# Worker pool sizing\n\nPool default size is 16.\n",
+            investigation_id=inv["id"],
             metadata={"expect_new": True},
         )
         approved = knowledge_proposals.approve_proposal(
@@ -373,9 +378,10 @@ class TestKnowledgeProposalFlow(unittest.TestCase):
 
     def test_memory_candidates_create_proposed_rows_not_written_until_approved(self):
         flow, client = _make_flow(self.tmp, store=self.store)
+        inv = investigations.create_investigation(self.store, DEFAULT_ORG_ID, slack_channel_id="C_INC2")
         created = flow.knowledge_proposals.propose_memories_from_investigation(
             "C_INC2",
-            "inv-2",
+            inv["id"],
             [
                 {
                     "title": "Payment webhook key rotation",

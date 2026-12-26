@@ -6,11 +6,16 @@ import re
 import uuid
 from contextlib import nullcontext
 
+from . import knowledge_proposals
 from .db import now_utc, str_uuid, to_iso
 
 KNOWLEDGE_KINDS = ("runbook", "doc", "skill", "guidance", "memory", "upload")
 KNOWLEDGE_STATUSES = ("active", "publishing", "published")
 PUBLISHED_STATUSES = ("active", "published")
+_DOCUMENT_COLUMNS = (
+    "id, org_id, kind, path, title, summary, content_type, size_bytes, sha256, etag, "
+    "source, status, version, created_at, updated_at, source_investigation_id, source_session_url"
+)
 SUMMARY_MAX_CHARS = 240
 SNIPPET_MAX_CHARS = 240
 SEARCH_LIMIT_MAX = 20
@@ -58,10 +63,10 @@ def clean_path(path: str) -> str:
 def infer_kind(path: str) -> str:
     if path.startswith("runbooks/"):
         return "runbook"
-    if path.startswith("skills/") or path.endswith("/SKILL.md") or path == "SKILL.md":
-        return "skill"
     if path.startswith("memories/"):
         return "memory"
+    if path.startswith("skills/") or path.endswith("/SKILL.md") or path == "SKILL.md":
+        return "skill"
     if path.startswith("uploads/"):
         return "upload"
     if path in ("CINIPAL.md", "Resolve.md") or path.startswith("guidance/"):
@@ -99,6 +104,8 @@ def _norm_document(row: dict) -> dict:
         "sha256": row["sha256"],
         "etag": row["etag"],
         "source": row["source"],
+        "source_investigation_id": str_uuid(row.get("source_investigation_id")),
+        "source_session_url": row.get("source_session_url"),
         "status": row["status"],
         "version": row["version"],
         "created_at": to_iso(row["created_at"]),
@@ -140,6 +147,7 @@ def put_document_version(
     status: str = "active",
     created_by: str | None = None,
     skip_if_same: bool = False,
+    memory_proposal_id: str | None = None,
     conn=None,
 ) -> dict:
     """Append one version of a document and update its current metadata.
@@ -153,6 +161,17 @@ def put_document_version(
     text = str(body or "")
     kind = kind or infer_kind(rel)
     _validate(kind, status)
+    provenance_id = session_url = None
+    if kind == "memory" or infer_kind(rel) == "memory":
+        prop = knowledge_proposals.get_proposal(store, org_id, memory_proposal_id) if memory_proposal_id else None
+        if not (
+            kind == "memory" and status == "published" and prop and prop["kind"] == "memory"
+            and prop["source"] == "investigation" and prop["target_path"] == rel
+            and prop["state"] == "publishing"
+        ):
+            raise ValueError("memories can only be created by publishing an approved investigation proposal")
+        provenance_id = prop["investigation_id"]
+        session_url = prop["metadata"].get("session_url")
     sha = sha256_text(text)
     size = len(text.encode("utf-8"))
     etag = f'"{sha}"'
@@ -195,6 +214,8 @@ def put_document_version(
                 "sha256": sha,
                 "etag": etag,
                 "source": source,
+                "source_investigation_id": provenance_id,
+                "source_session_url": session_url,
                 "status": status,
                 "version": number,
                 "updated_at": now,
@@ -232,9 +253,8 @@ def put_document_version(
             ).fetchone()
             created_document = inserted is not None
             doc = conn.execute(
-                """
-                SELECT id, org_id, kind, path, title, summary, content_type, size_bytes, sha256, etag,
-                       source, status, version, created_at, updated_at
+                f"""
+                SELECT {_DOCUMENT_COLUMNS}
                 FROM knowledge_documents
                 WHERE org_id = %s AND path = %s
                 FOR UPDATE
@@ -244,12 +264,11 @@ def put_document_version(
             if not created_document and skip_if_same and doc["sha256"] == sha:
                 if (doc.get("summary") or "") != summary:
                     doc = conn.execute(
-                        """
+                        f"""
                         UPDATE knowledge_documents
                         SET summary = %s, updated_at = now()
                         WHERE org_id = %s AND id = %s
-                        RETURNING id, org_id, kind, path, title, summary, content_type, size_bytes,
-                                  sha256, etag, source, status, version, created_at, updated_at
+                        RETURNING {_DOCUMENT_COLUMNS}
                         """,
                         (summary, org_id, doc["id"]),
                     ).fetchone()
@@ -269,16 +288,16 @@ def put_document_version(
                 (version_id, org_id, doc["id"], number, sha, text, created_by),
             )
             updated = conn.execute(
-                """
+                f"""
                 UPDATE knowledge_documents
                 SET kind = %s, title = %s, summary = %s, content_type = %s, size_bytes = %s,
                     sha256 = %s, etag = %s, source = %s, status = %s,
-                    version = %s, updated_at = now()
+                    version = %s, source_investigation_id = %s, source_session_url = %s, updated_at = now()
                 WHERE org_id = %s AND id = %s
-                RETURNING id, org_id, kind, path, title, summary, content_type, size_bytes, sha256, etag,
-                          source, status, version, created_at, updated_at
+                RETURNING {_DOCUMENT_COLUMNS}
                 """,
-                (kind, title, summary, content_type, size, sha, etag, source, status, number, org_id, doc["id"]),
+                (kind, title, summary, content_type, size, sha, etag, source, status, number,
+                 provenance_id, session_url, org_id, doc["id"]),
             ).fetchone()
             version_row = conn.execute(
                 """
@@ -313,8 +332,7 @@ def get_document(store, org_id: str, path: str, *, published_only: bool = False)
     with store.connection() as conn:
         row = conn.execute(
             f"""
-            SELECT id, org_id, kind, path, title, summary, content_type, size_bytes, sha256, etag,
-                   source, status, version, created_at, updated_at
+            SELECT {_DOCUMENT_COLUMNS}
             FROM knowledge_documents
             WHERE {' AND '.join(clauses)}
             """,
@@ -365,8 +383,7 @@ def list_documents(
     if published_only:
         clauses.append("status IN ('active', 'published')")
     sql = (
-        "SELECT id, org_id, kind, path, title, summary, content_type, size_bytes, sha256, etag, "
-        "source, status, version, created_at, updated_at FROM knowledge_documents "
+        f"SELECT {_DOCUMENT_COLUMNS} FROM knowledge_documents "
         f"WHERE {' AND '.join(clauses)} ORDER BY path ASC"
     )
     with store.connection() as conn:
@@ -721,7 +738,7 @@ def _memory_search_score(row: dict, terms: list[str]) -> int:
     return score
 
 
-def search_documents(store, org_id: str, query: str, limit: int = 5) -> list[dict]:
+def search_documents(store, org_id: str, query: str, limit: int = 5, *, kind: str | None = None) -> list[dict]:
     """Rank knowledge metadata by relevance and return path, title and snippets only."""
     text = str(query or "").strip()
     if not text:
@@ -741,6 +758,8 @@ def search_documents(store, org_id: str, query: str, limit: int = 5) -> list[dic
             for row in store.db.knowledge_documents.values():
                 if row["org_id"] != org_id or row.get("status") not in PUBLISHED_STATUSES:
                     continue
+                if (kind and row["kind"] != kind) or (row["kind"] == "memory" and row["status"] != "published"):
+                    continue
                 score = _memory_search_score(row, terms)
                 if score:
                     scored.append((score, row))
@@ -758,6 +777,8 @@ def search_documents(store, org_id: str, query: str, limit: int = 5) -> list[dic
     # Index both the original metadata (so an exact alert name like StalePrices is one
     # token) and a word-split form (so paths and natural-language queries match).
     vector = f"to_tsvector('simple', {metadata} || ' ' || {normalized})"
+    kind_filter = "AND kind = %s" if kind else ""
+    params = (text, org_id, kind, number) if kind else (text, org_id, number)
     with store.connection() as conn:
         rows = conn.execute(
             f"""
@@ -770,10 +791,11 @@ def search_documents(store, org_id: str, query: str, limit: int = 5) -> list[dic
             SELECT path, title, summary, ts_rank({vector}, q.query) AS rank
             FROM knowledge_documents, q
             WHERE org_id = %s AND status IN ('active', 'published') AND {vector} @@ q.query
+                AND (kind <> 'memory' OR status = 'published') {kind_filter}
             ORDER BY rank DESC, path ASC
             LIMIT %s
             """,
-            (text, org_id, number),
+            params,
         ).fetchall()
     return [
         {"path": row["path"], "title": row.get("title") or "", "snippet": make_snippet(row, text)}
