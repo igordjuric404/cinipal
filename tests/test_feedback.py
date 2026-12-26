@@ -500,3 +500,98 @@ def test_feedback_does_not_mutate_memory_kb_or_agent_state(tmp_path):
     assert flow.sessions == sessions_before
     assert store.db.ledger_entries == ledger_before
     assert store.db.hypotheses == hyps_before
+
+
+def test_feedback_comment_is_redacted_and_length_capped():
+    store = MemoryStore()
+    inv = investigations.create_investigation(store, DEFAULT_ORG_ID, slack_channel_id="C1")
+    token = "xoxb-synthetic-feedback-token"
+    row = feedback.record_feedback(
+        store,
+        DEFAULT_ORG_ID,
+        inv["id"],
+        user_id="U1",
+        direction="down",
+        source="slack_button",
+        description=f"Wrong cause. Leaked {token} in the answer. " + ("x" * 2500),
+    )
+    assert token not in (row["description"] or "")
+    assert "[redacted]" in (row["description"] or "")
+    assert len(row["description"] or "") <= feedback.FEEDBACK_COMMENT_MAX
+
+
+def test_later_vote_records_previous_vote_in_feedback_events():
+    store = MemoryStore()
+    inv = investigations.create_investigation(store, DEFAULT_ORG_ID, slack_channel_id="C1")
+    first = feedback.record_feedback(
+        store, DEFAULT_ORG_ID, inv["id"], user_id="U1", direction="up", source="slack_button"
+    )
+    second = feedback.record_feedback(
+        store,
+        DEFAULT_ORG_ID,
+        inv["id"],
+        user_id="U1",
+        direction="down",
+        description="Missed the retry storm.",
+        source="slack_button",
+    )
+    events = feedback.list_feedback_events(store, DEFAULT_ORG_ID, inv["id"])
+    assert len(events) == 2
+    assert events[0]["vote"] == "up"
+    assert events[0]["previous_vote"] is None
+    assert events[1]["vote"] == "down"
+    assert events[1]["previous_vote"] == "up"
+    assert events[1]["previous_comment"] is None
+    assert events[1]["feedback_id"] == second["id"]
+    current = feedback.get_user_feedback(store, DEFAULT_ORG_ID, inv["id"], "U1")
+    assert current is not None
+    assert current["id"] == second["id"]
+    assert first["id"] != second["id"]
+
+
+def test_vote_does_not_change_investigation_status_or_run_a_fix(tmp_path):
+    flow, store, client = _make_flow(tmp_path)
+    inv = investigations.create_investigation(
+        store, DEFAULT_ORG_ID, slack_channel_id="C7", status="open"
+    )
+    proposals_before = dict(store.db.proposals)
+    flow.feedback.on_click(
+        {
+            "channel": {"id": "C7"},
+            "user": {"id": "U1"},
+            "actions": [{"action_id": FEEDBACK_UP_ACTION, "value": M.feedback_value(inv["id"])}],
+        },
+        "up",
+    )
+    after = investigations.get_investigation(store, DEFAULT_ORG_ID, inv["id"])
+    assert after is not None
+    assert after["status"] == "open"
+    assert store.db.proposals == proposals_before
+    client.chat_postMessage.assert_not_called()
+
+
+def test_slack_modal_comment_is_redacted_before_storage(tmp_path):
+    flow, store, _client = _make_flow(tmp_path)
+    inv = investigations.create_investigation(store, DEFAULT_ORG_ID, slack_channel_id="C1")
+    token = "xoxb-synthetic-feedback-token"
+    ack = MagicMock()
+    flow.feedback.on_submit(
+        ack,
+        {"user": {"id": "U1"}},
+        {
+            "private_metadata": json.dumps({"investigation_id": inv["id"], "channel_id": "C1"}),
+            "state": {
+                "values": {
+                    FEEDBACK_DESC_BLOCK: {
+                        FEEDBACK_DESC_ACTION: {"value": f"The report leaked {token}."}
+                    }
+                }
+            },
+        },
+    )
+    ack.assert_called_once_with()
+    row = feedback.get_user_feedback(store, DEFAULT_ORG_ID, inv["id"], "U1")
+    assert row is not None
+    assert row["direction"] == "down"
+    assert token not in (row["description"] or "")
+    assert "[redacted]" in (row["description"] or "")

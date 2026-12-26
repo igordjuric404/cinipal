@@ -65,6 +65,7 @@ class MemoryDatabase:
         self.hypothesis_status_history: list[dict] = []
         self.hypothesis_test_runs: dict[str, dict] = {}
         self.feedback: dict[str, dict] = {}
+        self.feedback_events: list[dict] = []
         self.investigation_lineage: dict[tuple[str, str, str], dict] = {}
         self.issues: dict[str, dict] = {}
         self.issue_links: dict[tuple[str, str], dict] = {}
