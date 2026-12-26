@@ -66,6 +66,7 @@ from .policy import (
     seed_default_policies,
     write_refusal,
 )
+from .reinvestigate import Reinvestigator
 from .roles import Communicator
 from .rules import IntakeRule, default_intake_rule, match_intake_rule, should_investigate
 from .runbook import Runbooks
@@ -76,6 +77,7 @@ from .store import action_history as store_action_history
 from .store import alerts as store_alerts
 from .store import channel_settings as store_channel_settings
 from .store import events as store_events
+from .store import feedback as store_feedback
 from .store import hypotheses as store_hypotheses
 from .store import intake as store_intake
 from .store import investigations as store_investigations
@@ -193,6 +195,7 @@ class Flow:
         self.skills = SkillStore(self.store, org_id)
         self.feedback = FeedbackHandler(self)  # M10-13: thumbs feedback on reports and answers
         self.issues = Issues(self)
+        self.reinvestigator = Reinvestigator(self)  # M10-14
         self.communicator = Communicator(update_fn=self.update_quiet)
 
     def _action_clock(self):
@@ -337,6 +340,21 @@ class Flow:
                     self.sessions[cid] = agent_sid
                 if owner_uid and (tts == "" or cid not in self.session_owners):
                     self.session_owners[cid] = owner_uid
+
+        current_reruns: dict[str, str] = {}
+        for inv in store_investigations.list_investigations(self.store, self.org_id):  # newest first
+            cid = inv.get("slack_channel_id")
+            if not cid or inv.get("thread_ts") is not None or not inv.get("parent_investigation_id"):
+                continue
+            sess = store_sessions.get_latest_session(self.store, self.org_id, inv["id"])
+            if sess:  # a refused re-run has no session
+                current_reruns.setdefault(cid, (inv["id"], sess))
+        for cid, (inv_id, sess) in current_reruns.items():
+            self.investigations[(cid, "")] = inv_id
+            if sess.get("agent_session_id"):
+                self.sessions[cid] = sess["agent_session_id"]
+            if sess.get("owner_user_id"):
+                self.session_owners[cid] = sess["owner_user_id"]
 
         table_setting_channels: set[str] = set()
         for row in store_channel_settings.list_channel_settings(self.store, self.org_id):
@@ -1285,10 +1303,18 @@ class Flow:
             print(f"memory lookup failed: {M.redact(e)}", flush=True)
         return list(memories.values())
 
-    def run_incident(self, cid: str, name: str, already_joined: bool = False) -> None:
-        judge_user = self.get_judge_starter(cid) if self.get_judge_starter else None
+    def run_incident(self, cid: str, name: str, already_joined: bool = False, *, rerun: dict | None = None) -> None:
+        """`rerun` (M10-14): a Reinvestigate click, {parent_id, alert_text, user_id, actor}."""
+        judge_user = self.get_judge_starter(cid) if self.get_judge_starter and not rerun else None
+        requester = rerun["user_id"] if rerun else judge_user
         actor = None
-        if judge_user:
+        if rerun:
+            actor = rerun["actor"]
+            trigger_source = "slack_mention"
+            trigger_class = metering.classify_trigger(trigger_source, actor)
+            starter_id = metering.resolve_starter_id(trigger_class, actor, fallback_starter_id=requester)
+            principal = actor if actor is not None else starter_id
+        elif judge_user:
             if self.actor_client is not None:
                 _, actor, _ = self.resolve_slack_actor(judge_user)
                 if actor is not None and (actor.is_bot or not actor.mapped):
@@ -1347,16 +1373,32 @@ class Flow:
                 )
             return
 
-        inv_id = self.ensure_investigation(
-            cid,
-            "",
-            owner_id=starter_id,
-            trigger_class=trigger_class,
-            trigger_source=trigger_source,
-            starter_id=starter_id,
-            origin="slack",
-            name=name,
-        )
+        if rerun:
+            # A channel has one (cid, "") investigation; a re-run has no thread, so it posts in the channel.
+            inv_id = store_investigations.create_investigation(
+                self.store,
+                self.org_id,
+                owner_id=starter_id,
+                slack_channel_id=cid,
+                trigger_class=trigger_class,
+                trigger_source=trigger_source,
+                starter_id=starter_id,
+                parent_investigation_id=rerun["parent_id"],
+                origin="slack",
+                name=name,
+            )["id"]
+            store_feedback.link_investigation_lineage(self.store, self.org_id, rerun["parent_id"], inv_id)
+        else:
+            inv_id = self.ensure_investigation(
+                cid,
+                "",
+                owner_id=starter_id,
+                trigger_class=trigger_class,
+                trigger_source=trigger_source,
+                starter_id=starter_id,
+                origin="slack",
+                name=name,
+            )
         decision = limits.check_before_start(
             self.limit_store,
             self.org_id,
@@ -1396,8 +1438,8 @@ class Flow:
                     self.join(cid)
             except Exception as e:
                 print(f"join before refusal notice failed: {M.redact(e)}", flush=True)
-            if trigger_class == "human" and judge_user:
-                self.ephemeral(cid, judge_user, refusal_text)
+            if trigger_class == "human" and requester:
+                self.ephemeral(cid, requester, refusal_text)
             elif route.is_escalate:
                 self._escalate_alert(
                     cid,
@@ -1495,12 +1537,19 @@ class Flow:
         store_ledger.append_ledger_entry(
             self.store, self.org_id, inv_id, "sandbox", {"volume_name": volume_name}
         )
+        if rerun:
+            with self.lock:
+                self.investigations[(cid, "")] = inv_id
         try:
             if not already_joined:
                 self.join(cid)
             self.post(cid, M.ack_message(), proactive=True)
-            alert_text, alert_route = self.wait_for_alert(cid)
-            alert_text = alert_text or f"(no alert message found in {ALERT_WAIT_SECONDS} s) channel {name}"
+            if rerun:
+                alert_text = rerun["alert_text"]
+                alert_route = {}
+            else:
+                alert_text, alert_route = self.wait_for_alert(cid)
+                alert_text = alert_text or f"(no alert message found in {ALERT_WAIT_SECONDS} s) channel {name}"
             store_ledger.append_ledger_entry(
                 self.store, self.org_id, inv_id, "message", {"role": "alert", "text": alert_text, **alert_route}
             )
@@ -1594,7 +1643,8 @@ class Flow:
         if result is None:
             self._transition_session(inv_id, "failed")
             hook = self.on_investigate_failed
-            if hook:
+            inv = store_investigations.get_investigation(self.store, self.org_id, inv_id) or {}
+            if hook and not inv.get("parent_investigation_id"):  # a failed re-run ends no judge incident
                 try:
                     hook(cid)
                 except Exception as e:

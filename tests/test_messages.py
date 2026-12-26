@@ -1,6 +1,6 @@
 """connector/app/messages.py: the fix allowlist and token redaction."""
 import pytest
-from app import messages as M
+from app import messages as M, reinvestigate
 
 
 def test_error_message_confirms_no_fix_only_for_a_definitely_unsent_action():
@@ -272,3 +272,18 @@ def test_root_cause_message_renders_ruled_out_from_old_and_new_shapes():
     hyp_ruled = [b for b in hyp_blocks if b.get("block_id") == "cinipal_root_cause_ruled_out"]
     assert len(hyp_ruled) == 1
     assert "`payment-webhook`: TLS errors started 2h earlier. (evidence: `ev-2`)" in hyp_ruled[0]["text"]["text"]
+
+
+def test_root_cause_message_has_a_reinvestigate_button_for_an_investigation():
+    result = {"root_cause": {"summary": "s", "component": "c", "trigger_component": "c"}, "evidence": []}
+    _, blocks = M.root_cause_message(result, investigation_id="inv-1")
+    [block] = [b for b in blocks if b.get("block_id") == M.REINVESTIGATE_BLOCK_ID]
+    [button] = block["elements"]
+    assert button["action_id"] == "reinvestigate"
+    assert button["value"] == "inv-1"
+    _, blocks = M.root_cause_message(result)
+    assert all(b.get("block_id") != M.REINVESTIGATE_BLOCK_ID for b in blocks)
+
+
+def test_reinvestigate_ended_text():
+    assert reinvestigate.ENDED_TEXT == "This incident has ended."

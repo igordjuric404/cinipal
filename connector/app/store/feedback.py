@@ -1,8 +1,10 @@
 """Repository functions for investigation thumbs feedback and re-investigation lineage (M10-13)."""
 
 from collections import deque
+from datetime import datetime, timezone
 import uuid
 
+from . import events as store_events
 from .db import now_utc, str_uuid, to_iso
 
 FEEDBACK_DIRECTIONS: tuple[str, ...] = ("up", "down")
@@ -311,6 +313,82 @@ def list_feedback(
     with store.connection() as conn:
         rows = conn.execute(sql, (org_id, investigation_id)).fetchall()
     return [_norm_feedback(r) for r in rows]
+
+
+def list_feedback_signals(
+    store,
+    org_id: str,
+    *,
+    direction: str | None = None,
+    since: datetime | None = None,
+    until: datetime | None = None,
+) -> list[dict]:
+    """Current signals across all investigations, newest first (M10-14).
+
+    `since` and `until` are inclusive; a time without a zone is UTC.
+    """
+    if direction is not None and direction not in FEEDBACK_DIRECTIONS:
+        raise FeedbackValidationError(f"invalid direction: {direction!r}; expected one of {FEEDBACK_DIRECTIONS}")
+    since, until = (t.replace(tzinfo=timezone.utc) if t and t.tzinfo is None else t for t in (since, until))
+
+    if store.is_memory:
+        with store.db.lock:
+            rows = []
+            for row in store.db.feedback.values():
+                inv = store.db.investigations.get(row["investigation_id"])
+                if (
+                    row["org_id"] == org_id
+                    and row["superseded_by"] is None
+                    and inv is not None
+                    and inv["org_id"] == org_id
+                    and (direction is None or row["direction"] == direction)
+                    and (since is None or row["created_at"] >= since)
+                    and (until is None or row["created_at"] <= until)
+                ):
+                    rows.append({
+                        **row,
+                        "investigation_status": inv["status"],
+                        "parent_investigation_id": inv.get("parent_investigation_id"),
+                    })
+        rows.sort(key=lambda r: (r["created_at"], r["id"]), reverse=True)
+    else:
+        clauses = ["f.org_id = %s", "f.superseded_by IS NULL"]
+        params: list = [org_id]
+        for clause, value in (
+            ("f.direction = %s", direction),
+            ("f.created_at >= %s", since),
+            ("f.created_at <= %s", until),
+        ):
+            if value is not None:
+                clauses.append(clause)
+                params.append(value)
+        with store.connection() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT f.id, f.org_id, f.investigation_id, f.session_id, f.direction,
+                       f.description, f.user_id, f.source, f.created_at, f.superseded_by,
+                       i.status AS investigation_status, i.parent_investigation_id
+                FROM feedback f
+                JOIN investigations i ON i.id = f.investigation_id AND i.org_id = f.org_id
+                WHERE {' AND '.join(clauses)}
+                ORDER BY f.created_at DESC, f.id DESC
+                """,
+                params,
+            ).fetchall()
+
+    alert_names: dict[str, str] = {}
+    for event in store_events.list_events(store, org_id, event_type="investigate_input"):
+        if event["investigation_id"] and event["data"].get("alert_rule"):
+            alert_names[str(event["investigation_id"])] = event["data"]["alert_rule"]
+    return [
+        {
+            **_norm_feedback(row),
+            "alert_name": alert_names.get(str(row["investigation_id"])),
+            "investigation_status": row["investigation_status"],
+            "parent_investigation_id": str_uuid(row["parent_investigation_id"]),
+        }
+        for row in rows
+    ]
 
 
 def link_investigation_lineage(store, org_id: str, parent_id: str, child_id: str) -> dict:
