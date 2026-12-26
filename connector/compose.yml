@@ -38,6 +38,7 @@ services:
       # Who may approve when there is no control API (app/access.py, M02-09).
       CINIPAL_ADMIN_SLACK_IDS: ${CINIPAL_ADMIN_SLACK_IDS:-}
       CINIPAL_CONTROL_URL: ${CINIPAL_CONTROL_URL:-}
+      CINIPAL_PUBLIC_URL: ${CINIPAL_PUBLIC_URL:-}
       CINIPAL_CONNECTOR_SERVICE_KEY: ${CINIPAL_CONNECTOR_SERVICE_KEY:-}
       LOKI_URL: ${LOKI_URL:-http://lgtm:3100}
       PROM_URL: ${PROM_URL:-http://lgtm:9090}

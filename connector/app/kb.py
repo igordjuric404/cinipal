@@ -217,6 +217,8 @@ def import_volume_documents(base: str, store, org_id: str = DEFAULT_ORG_ID,
     counts = {"files": 0, "created_documents": 0, "created_versions": 0, "unreadable": 0}
     seeds = seed_paths or set()
     for rel, path in _visible_files(base):
+        if rel.startswith("memories/"):
+            continue
         counts["files"] += 1
         try:
             with open(path, "rb") as f:

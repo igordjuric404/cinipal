@@ -14,6 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.routing import Match
 
 from api.errors import ApiError, ErrorCode, error_response, register_error_handlers
+from tools.mcp_oauth import PendingFlows
 
 from .api import actions, alert_connections, analytics, approvals, auth, connections, keys, mcp, slack_actor, users
 from .api import events as events_api
@@ -107,6 +108,7 @@ def create_app(settings: Settings, store: AuthStore, org_id: str, *, oidc: OidcC
     app.state.secret_store = secret_store
     app.state.connection_store = connection_store
     app.state.connection_service = connection_service
+    app.state.mcp_oauth_flows = PendingFlows()
     app.state.connection_test_query = connection_test_query
     app.state.alert_store = alert_store if alert_store is not None else _default_alert_store(store)
     app.state.on_alert_ingested = on_alert_ingested
@@ -170,6 +172,7 @@ def create_app(settings: Settings, store: AuthStore, org_id: str, *, oidc: OidcC
     app.include_router(connections.router)
     app.include_router(connections.router, prefix="/api/v1")
     app.include_router(connections.internal_router)
+    app.include_router(connections.oauth_callback_router)
     app.include_router(keys.router)
     app.include_router(service_accounts.router)
     app.include_router(users.router)

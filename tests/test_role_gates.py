@@ -302,7 +302,6 @@ def _seed_proposal(store: MemoryStore, cid: str = "CINC1", pid: str = "prop-1"):
         target="orders-sync",
         params={},
         reason="stale",
-        state="pending",
     )
 
 
@@ -360,11 +359,11 @@ def test_on_click_role_gate_and_no_run_agent_on_refusal(
     )
 
     if should_allow:
-        assert proposals.get_proposal(store, DEFAULT_ORG_ID, "prop-1")["state"] == "approved"
+        assert proposals.get_proposal(store, DEFAULT_ORG_ID, "prop-1")["state"] == "running"
         assert len(execute_calls) == 1
         assert client.ephemerals == []
     else:
-        assert proposals.get_proposal(store, DEFAULT_ORG_ID, "prop-1")["state"] == "pending"
+        assert proposals.get_proposal(store, DEFAULT_ORG_ID, "prop-1")["state"] == "needs_approval"
         assert execute_calls == []
         assert run_agent_calls == []
         assert (len(client.ephemerals) == 1) is expect_ephemeral

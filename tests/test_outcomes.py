@@ -10,6 +10,7 @@ import pytest
 import test_background_tasks
 
 from connector.app import messages as M
+from connector.app.actions import ActionState, transition
 from connector.app.eventlog import EventLog
 from connector.app.flow import Flow
 from connector.app.outbound import OutboundClient
@@ -77,7 +78,9 @@ def test_transport_outcome(error, want):
 ])
 def test_request_retry_gate(parked, outcome, reason):
     row = proposals.get_proposal(parked.store, ORG, PROPOSAL)
-    proposals.finish_execution(parked.store, ORG, PROPOSAL, outcome)
+    assert transition(parked.store, row, ActionState.RUNNING, "U1", "approved")
+    state = ActionState.EXECUTED if outcome in ("applied", "no_op") else ActionState.FAILED
+    assert transition(parked.store, row, state, None, outcome, execution_outcome=outcome)
     result = parked.flow._check_policy(
         "request", M.fix_plan(row["args"]), cid=CID, inv_id=row["incident_id"], task_id=row["incident_id"],
     )
@@ -198,9 +201,9 @@ def test_postgres_demo_crash_is_reconciled_without_replay():
         slack_ts="1.1", action="rebuild_price_cache", target="orders-sync",
     )
     row = proposals.get_proposal(restarted_store, ORG, proposal_id)
-    assert row["state"] == "pending"
-    assert proposals.claim_proposal(restarted_store, ORG, proposal_id, "approved", decided_by="U1")
-    assert proposals.claim_proposal(restarted_store, ORG, proposal_id, "approved", decided_by="U1") is None
+    assert row["state"] == ActionState.NEEDS_APPROVAL
+    assert transition(restarted_store, row, ActionState.RUNNING, "U1", "approved")
+    assert transition(restarted_store, row, ActionState.RUNNING, "U1", "approved") is None
 
     demo = Demo(lambda *args, **kwargs: None)
     assert demo.start_fault("stale-price-import", {"batch": "demo-batch"})[0] == 200

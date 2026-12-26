@@ -43,7 +43,7 @@ def test_approval_card_is_rendered_from_row_filed_before_posting():
 
     def post(*, channel, text, blocks):
         [row] = proposals.list_proposals(flow.store, ORG)
-        assert row["state"] == "pending"
+        assert row["state"] == "needs_approval"
         assert row["card_ts"] == ""
         assert not any(event["type"] == "fix_proposed" for event in flow.events.get(CHANNEL))
         [reference] = row["evidence"]

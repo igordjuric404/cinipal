@@ -12,6 +12,7 @@ import pytest
 from connector.app import flow as flow_mod
 from connector.app import judge as judge_mod
 from connector.app import kb
+from connector.app.actions import ActionState, transition
 from connector.app.eventlog import EventLog
 from connector.app.flow import Flow
 from connector.app.store import (
@@ -166,7 +167,8 @@ def test_turn_runs_on_the_volume_of_the_sandbox_row(parked, db, tmp_path):
 
 
 def test_approval_saved_but_not_run_is_picked_up_at_start(parked, db, tmp_path):
-    store_proposals.claim_proposal(parked.store, ORG, PROPOSAL, "approved", decided_by="U1")
+    row = store_proposals.get_proposal(parked.store, ORG, PROPOSAL)
+    assert transition(parked.store, row, ActionState.RUNNING, "U1", "approved")
     restarted = Connector(db, tmp_path)
     restarted.resume()
     deadline = time.time() + 5
@@ -184,7 +186,7 @@ def test_pending_proposal_of_an_older_version_gets_a_task(parked, db, tmp_path):
 
 
 @pytest.mark.parametrize("close,outcome", [
-    (lambda c: c.approve(False), "denied"), (lambda c: c.flow.on_judge_end(CID, True), "ended")])
+    (lambda c: c.approve(False), "rejected"), (lambda c: c.flow.on_judge_end(CID, True), "expired")])
 def test_a_proposal_that_will_not_run_ends_its_task(parked, close, outcome):
     close(parked)
     assert (parked.task()["state"], parked.task()["payload"]["outcome"]) == ("done", outcome)
@@ -235,15 +237,14 @@ def test_fix_that_may_have_been_sent_is_not_sent_again(parked, db, tmp_path):
 
 
 def test_fix_with_a_recorded_success_goes_on_to_verify(parked, db, tmp_path):
-    real_add = parked.log.add
+    real_append = store_events.append_event
 
-    def fail_on_executed(ch, kind, data, **kw):
-        if kind == "fix_executed":
+    def fail_on_executed(*args, **kw):
+        if kw["type_"] == "fix_executed":
             raise WorkerDied
-        return real_add(ch, kind, data, **kw)
+        return real_append(*args, **kw)
 
-    with patch.object(Flow, "_fix_logged", side_effect=AssertionError("not reached")), \
-            patch.object(parked.log, "add", side_effect=fail_on_executed), pytest.raises(WorkerDied):
+    with patch.object(store_events, "append_event", side_effect=fail_on_executed), pytest.raises(WorkerDied):
         parked.approve()  # worker dies right when logging fix_executed after recording success
 
     second = Connector(db, tmp_path, "w2")

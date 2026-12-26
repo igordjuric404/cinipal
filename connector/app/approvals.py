@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Protocol
 
 from . import audit
 from . import messages as M
+from .actions import ActionState
 from .actor import ActorResult
 from .store import proposals
 
@@ -41,15 +42,20 @@ Ended = Callable[[dict, str, str], None]
 
 def approve(request_id: str, actor: ActorInput, source: str, *, flow: "Flow", reply: Reply | None = None,
             on_ended: Ended | None = None, background: bool = False) -> Decision:
-    return _decide(request_id, actor, source, True, flow, reply, on_ended, background)
+    return _decide(request_id, actor, source, ActionState.RUNNING, flow, reply, on_ended, background)
 
 
 def reject(request_id: str, actor: ActorInput, source: str, *, flow: "Flow", reply: Reply | None = None,
            on_ended: Ended | None = None) -> Decision:
-    return _decide(request_id, actor, source, False, flow, reply, on_ended, False)
+    return _decide(request_id, actor, source, ActionState.REJECTED, flow, reply, on_ended, False)
 
 
-def _decide(request_id, actor, source, approve, flow, reply, on_ended, background) -> Decision:
+def dismiss(request_id: str, actor: ActorInput, source: str, *, flow: "Flow", reply: Reply | None = None,
+            on_ended: Ended | None = None) -> Decision:
+    return _decide(request_id, actor, source, ActionState.DISMISSED, flow, reply, on_ended, False)
+
+
+def _decide(request_id, actor, source, state, flow, reply, on_ended, background) -> Decision:
     row = proposals.get_proposal(flow.store, flow.org_id, request_id) if request_id else None
     if row is None:
         return Decision("not_found", "Approval request not found.")
@@ -57,6 +63,7 @@ def _decide(request_id, actor, source, approve, flow, reply, on_ended, backgroun
     cid, ts, fix = p["channel"], p["ts"], p["fix"]
     inv_id = p.get("investigation_id")
     origin = source if source in audit.ORIGINS else "slack"
+    approve = state == ActionState.RUNNING
 
     def respond(state: str, text: str) -> Decision:
         if reply:
@@ -68,12 +75,19 @@ def _decide(request_id, actor, source, approve, flow, reply, on_ended, backgroun
             on_ended(p, request_id, text)
         return Decision("decided", text)
 
+    def closed_decision(current: dict) -> Decision:
+        if current["state"] == ActionState.EXPIRED:
+            return respond(ActionState.EXPIRED, "This approval request has expired. "
+                           "Propose the action again before it can run.")
+        return respond("decided", "This approval request has already been decided.")
+
     with flow.lock:
         ended = flow._ended_text(p)
     if ended:
         return ended_decision(ended)
-    if p["state"] != "pending":
-        return respond("decided", "This approval request has already been decided.")
+    row = flow._expire_if_due(row)
+    if row["state"] != ActionState.NEEDS_APPROVAL:
+        return closed_decision(row)
 
     actor = actor() if callable(actor) else actor
     if actor is None or actor.identity.is_bot:
@@ -114,36 +128,34 @@ def _decide(request_id, actor, source, approve, flow, reply, on_ended, backgroun
         }, investigation_id=inv_id)
         return decision
 
-    state = "approved" if approve else "rejected"
+    event_data = {
+        **flow._action_audit_context(cid, inv_id, approver_id=None if state == ActionState.DISMISSED else user_id,
+                                     origin=origin),
+        "user_name": actor.name, "click_source": source, "actor_surface": origin,
+    }
     with flow.lock:
         ended = flow._ended_text(p)
-        claimed = None if ended else proposals.claim_proposal(
-            flow.store, flow.org_id, request_id, state, decided_by=user_id,
-        )
+        claimed = None if ended else flow._action_transition(row, state, user_id, state, data=event_data)
     if ended:
         return ended_decision(ended)
     if claimed is None:
-        return respond("decided", "This approval request has already been decided.")
+        current = proposals.get_proposal(flow.store, flow.org_id, request_id) or row
+        return closed_decision(flow._expire_if_due(current))
 
     p = flow._proposal_entry(claimed)
-    if p["ts"]:
-        decision = f"*{state.title()} by {M.approver_label(user_id)}*"
-        if not approve:
-            decision += ". No fix will run."
-        flow.update_quiet(cid, p["ts"], M.fix_proposal_message(p["fix"], request_id, decision))
-    event_data = {
-        **flow._action_audit_context(cid, inv_id, approver_id=user_id, origin=origin),
-        "user_id": user_id, "proposal_id": request_id, "click_source": source, "actor_surface": origin,
-    }
+    label = M.approver_label(user_id)
+    if state == ActionState.DISMISSED:
+        flow._sync_closed_card(claimed, f"Dismissed by {label}. No fix will run.")
+    elif p["ts"]:
+        detail = f"Approved by {label}." if approve else f"Rejected by {label}. No fix will run."
+        flow.update_quiet(cid, p["ts"], M.fix_proposal_message(p["fix"], request_id, f"*{state.label}.* {detail}"))
     if not approve:
-        flow.events.add(cid, "approval_rejected", event_data, investigation_id=inv_id)
-        flow.tasks.closed(request_id, "denied")
+        flow.tasks.closed(request_id, state)
         return Decision(state)
-    flow.events.add(cid, "fix_approved", {**event_data, "user_name": actor.name}, investigation_id=inv_id)
     task = flow.tasks.fix_task(request_id)
     run, args = (flow.tasks.approved, (task,)) if task else (flow.execute, (cid, p, request_id, user_id))
     if background:
         flow.start(run, *args)
     else:
         run(*args)
-    return Decision(state)
+    return Decision("approved")

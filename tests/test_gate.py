@@ -80,7 +80,7 @@ def _click(flow, proposal_id: str, user: str = "U_MEMBER") -> None:
 
 def _approve(flow, store, proposal_id: str) -> None:
     _click(flow, proposal_id)
-    assert proposals.get_proposal(store, ORG, proposal_id)["state"] == "approved"
+    assert proposals.get_proposal(store, ORG, proposal_id)["state"] == "running"
 
 
 def _execute(flow, store, proposal_id: str) -> dict:
@@ -120,7 +120,7 @@ def test_blocked_after_proposal_is_refused_at_approval():
     pol_store.set_policy(ORG, "restart_worker_pool", "blocked", set_by="admin")
     _click(flow, res["proposal_id"])
 
-    assert proposals.get_proposal(store, ORG, res["proposal_id"])["state"] == "pending"
+    assert proposals.get_proposal(store, ORG, res["proposal_id"])["state"] == "needs_approval"
     assert _events(flow, "approval_refused")[0]["reason"] == "tool_blocked"
     assert tx.requests == []
 
@@ -187,7 +187,7 @@ def test_connection_state_refuses_the_write_at_approval(change, reason):
     change(connections, store)
     _click(flow, res["proposal_id"])
 
-    assert proposals.get_proposal(store, ORG, res["proposal_id"])["state"] == "pending"
+    assert proposals.get_proposal(store, ORG, res["proposal_id"])["state"] == "needs_approval"
     assert _events(flow, "approval_refused")[0]["reason"] == reason
     assert deferred == []
     assert tx.requests == []

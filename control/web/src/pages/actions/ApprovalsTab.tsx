@@ -15,7 +15,10 @@ export function ApprovalsTab() {
       client.setQueryData<{ items: ApprovalRequest[] }>(QUERY_KEY, (data) =>
         data && { items: data.items.filter((item) => item.id !== id) },
       );
-      return client.invalidateQueries({ queryKey: QUERY_KEY });
+      return Promise.all([
+        client.invalidateQueries({ queryKey: QUERY_KEY }),
+        client.invalidateQueries({ queryKey: ["actions", "activity"] }),
+      ]);
     },
     onError: (error) => {
       if (error instanceof ApiError && (error.status === 409 || error.status === 404)) {
@@ -60,6 +63,14 @@ export function ApprovalsTab() {
               onClick={() => decision.mutate({ id: request.id, action: "reject" })}
             >
               Reject
+            </button>
+            <button
+              type="button"
+              className="button"
+              disabled={decision.isPending}
+              onClick={() => decision.mutate({ id: request.id, action: "dismiss" })}
+            >
+              Dismiss
             </button>
           </div>
         </article>

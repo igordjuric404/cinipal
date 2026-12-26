@@ -29,6 +29,7 @@ UNTRUSTED_KEYS: frozenset[str] = frozenset(
         "logs",
         "log_lines",
         "message",
+        "memories",
     }
 )
 

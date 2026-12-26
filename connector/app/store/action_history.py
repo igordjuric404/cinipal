@@ -110,17 +110,19 @@ _ACTIVITY_STATUS: dict[str, str] = {
     "action_executed": "executed",
     "action_failed": "failed",
     "action_unknown": "unknown",
+    "action_expired": "expired",
+    "action_dismissed": "dismissed",
 }
 
 _PROPOSAL_STATE_STATUS: dict[str, str] = {
-    "pending": "requested",
-    "approved": "approved",
-    "denied": "rejected",
+    "needs_approval": "requested",
+    "running": "approved",
     "rejected": "rejected",
     "executed": "executed",
     "failed": "failed",
-    "unknown": "unknown",
-    "ended": "rejected",
+    "blocked": "blocked",
+    "dismissed": "dismissed",
+    "expired": "expired",
 }
 
 
@@ -130,7 +132,7 @@ def _derive_status(audit_rows: list[dict], proposal: dict | None) -> str:
         act = ev.get("activity_type")
         if act == "action_executed":
             out = ev.get("outcome")
-            if out == "unknown":
+            if out in ("unknown", "partially_applied"):
                 status = "unknown"
             elif out in ("failed", "not_applied"):
                 status = "failed"

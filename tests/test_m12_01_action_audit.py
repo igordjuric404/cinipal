@@ -235,7 +235,7 @@ def test_execute_splits_timeout_unknown_vs_connection_refused_failed_without_ret
 
     # Exactly one HTTP call; never retried (REQ-WF-095).
     assert len(transport.requests) == 1
-    assert proposals.get_proposal(store, org_id, pid)["state"] == expected_outcome
+    assert proposals.get_proposal(store, org_id, pid)["state"] == "failed"
 
     rows = store_audit.list_audit_events(store, org_id, action_id=pid)
     action_rows = [r for r in rows if r["category"] == "action"]

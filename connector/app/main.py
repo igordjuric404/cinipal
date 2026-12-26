@@ -22,7 +22,7 @@ from connectors.store import PostgresConnectionStore
 from secrets_store.store import secret_repo_for_store
 from tools.registry import registry_for_store, seed_builtin_tools
 
-from . import kb, legacy_import, metering, retention_schedule, workflow
+from . import approval_schedule, kb, legacy_import, metering, retention, retention_schedule, workflow
 from .actor import actor_client_from_env
 from .approvals_api import router as approvals_router
 from .eventlog import EventLog
@@ -110,9 +110,13 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
     flow.tasks.on_judge_timer = judge.on_timer
     # DBOS starts the interrupted workflows as soon as it launches, so everything they use is ready.
     if not store.is_memory and os.environ.get("CINIPAL_DISABLE_DBOS", "") != "1":
+        approval_schedule.configure(flow)
         workflow.init_dbos(store.database_url)
         retention_schedule.start(store, flow.org_id)
+        approval_schedule.start()
     flow.tasks.resume()
+    flow.retention = retention.RetentionManager(events)
+    flow.retention.start_background()
 
     @app.event("channel_created")
     def on_channel_created(event):
@@ -147,6 +151,11 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
     def on_deny(ack, body):
         ack()
         flow.start(flow.on_click, body, False)
+
+    @app.action("dismiss_fix")
+    def on_dismiss(ack, body):
+        ack()
+        flow.start(flow.dismiss_action, body)
 
     @app.action("preflight_click")
     def on_preflight(ack, body):
@@ -184,7 +193,7 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
     def on_runbook_submit(ack, body, view):
         flow.runbooks.on_submit(ack, body, view)
 
-    # M10-03: generic knowledge proposals (doc_edit, guidance_edit, memory).
+    # M10-03: generic knowledge proposals (doc_edit, guidance_edit).
     @app.action("knowledge_proposal_approve")
     def on_knowledge_proposal_approve(ack, body):
         ack()
@@ -199,6 +208,21 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
     def on_knowledge_proposal_full_text(ack, body):
         ack()
         flow.start(flow.knowledge_proposals.on_click, body, "full_text")
+
+    @app.action("memory_approve")
+    def on_memory_approve(ack, body):
+        ack()
+        flow.start(flow.knowledge_proposals.on_click, body, "approve")
+
+    @app.action("memory_reject")
+    def on_memory_reject(ack, body):
+        ack()
+        flow.start(flow.knowledge_proposals.on_click, body, "reject")
+
+    @app.action("memory_download")
+    def on_memory_download(ack, body):
+        ack()
+        flow.start(flow.knowledge_proposals.on_click, body, "download")
 
     # M10-13: thumbs up / thumbs down feedback on investigation reports and chat answers.
     @app.action("feedback_up")

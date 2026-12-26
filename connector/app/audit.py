@@ -29,6 +29,8 @@ EVENT_MAP: dict[str, tuple[str, str, str]] = {
     "write_refused": ("policy", "write_refused", "system"),
     "fix_approved": ("action", "action_approved", "user"),
     "fix_denied": ("action", "action_rejected", "user"),
+    "action_dismissed": ("action", "action_dismissed", "user"),
+    "action_expired": ("action", "action_expired", "system"),
     "approval_rejected": ("action", "action_rejected", "user"),
     "fix_executed": ("action", "action_executed", "system"),
     "fix_failed": ("action", "action_failed", "system"),
@@ -64,6 +66,10 @@ EVENT_MAP: dict[str, tuple[str, str, str]] = {
     "recovery_posted": ("investigation", "recovery_posted", "agent"),
     "scratchpad_updated": ("investigation", "scratchpad_updated", "system"),
     "scratchpad_invalid": ("investigation", "scratchpad_invalid", "system"),
+    "schedule_created": ("system", "schedule_created", "user"),
+    "schedule_updated": ("system", "schedule_updated", "user"),
+    "schedule_deleted": ("system", "schedule_deleted", "user"),
+    "schedule_fired": ("system", "schedule_fired", "system"),
     "investigation_refused": ("investigation", "investigation_refused", "system"),
     "escalation_triggered": ("investigation", "escalation_triggered", "system"),
     "limit_check_unavailable": ("investigation", "limit_check_unavailable", "system"),
@@ -74,6 +80,8 @@ EVENT_MAP: dict[str, tuple[str, str, str]] = {
     "ask_failed": ("chat", "question_failed", "system"),
     "ask_outside": ("chat", "question_outside_incident", "user"),
     "ask_rejected": ("chat", "question_refused", "system"),
+    "ask_retention_deleted": ("chat", "question_retention_deleted", "system"),
+    "raw_telemetry_swept": ("investigation", "raw_telemetry_swept", "system"),
     "skill_invoked": ("knowledge", "skill_invoked", "agent"),
     "runbook_turn_queued": ("knowledge", "runbook_turn_queued", "system"),
     "runbook_drafted": ("knowledge", "runbook_drafted", "agent"),
@@ -146,7 +154,8 @@ PAYLOAD_KEYS = frozenset({
 })
 
 _NO_CHANGE_TYPES = frozenset({
-    "fix_blocked", "fix_denied", "approval_rejected", "fix_click_after_end", "fix_click_rejected", "proposal_after_end",
+    "fix_blocked", "fix_denied", "approval_rejected", "action_dismissed", "action_expired",
+    "fix_click_after_end", "fix_click_rejected", "proposal_after_end",
     "follow_up_denied", "access_denied", "approval_refused", "action_blocked", "policy_blocked", "write_refused",
 })
 _SOURCE_BY_TRIGGER = {

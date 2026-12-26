@@ -11,6 +11,7 @@ from unittest.mock import MagicMock
 import pytest
 from app import flow as flow_mod
 from app import judge, outbound
+from app.actions import ActionState, transition
 from app.eventlog import EventLog
 from app.store import DEFAULT_ORG_ID, MemoryStore, PostgresStore, create_org, migrate, proposals
 from app.store import audit as store_audit
@@ -167,10 +168,11 @@ def test_execute_records_the_orders_sync_call(monkeypatch, result, outcome, stat
     flow.agent_turn = MagicMock(return_value=None)
     fix = {"action": "rebuild_price_cache", "target": "orders-sync", "params": {}, "reason": "r"}
     plan = {"action": "rebuild_price_cache", "service": "orders-sync", "path": "rebuild-price-cache", "params": {}}
-    proposals.create_proposal(
+    row = proposals.create_proposal(
         store, DEFAULT_ORG_ID, proposal_id="prop-1", investigation_id=str(uuid.uuid4()), slack_channel_id="C1", slack_ts="1.1",
-        action=fix["action"], target=fix["target"], params={}, reason="r", state="approved",
+        action=fix["action"], target=fix["target"], params={}, reason="r",
     )
+    assert transition(store, row, ActionState.RUNNING, "U1", "approved")
     flow.execute("C1", {"fix": fix, "plan": plan, "ts": "1.1", "channel": "C1"}, "prop-1", "U1")
 
     (req,) = transport.requests

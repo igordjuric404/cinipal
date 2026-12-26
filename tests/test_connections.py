@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 
 from app import agent, messages, policy
 from app import flow as flow_mod
+from app.actions import ActionState, transition
 from app.store import PostgresStore, investigations, migrate, proposals
 from app.store import audit as store_audit
 from common.crypto import EnvelopeCrypto, LocalFileKekProvider
@@ -36,7 +37,8 @@ from control.store import DEFAULT_ORG_ID, MemoryAuthStore
 from secrets_store import MemorySecretRepo, SecretStore
 from tools.registry import DEMO_CONNECTION_IDS, InMemoryToolRegistry, PostgresToolRegistry, seed_builtin_tools
 
-from test_policy_enforcement import _make_world, _member_actor
+from test_outbound_audit import FakeResponse
+from test_policy_enforcement import RecordingTransport, _make_world, _member_actor
 
 ORG = DEFAULT_ORG_ID
 GOOD_SECRET = "good-token-MARKER-7d31"
@@ -164,18 +166,21 @@ def test_run_checks_current_connection_before_decrypting_or_sending(read_only, m
         connection_id=connection_id, access_level="read_write",
     )
     connections.add_destination(ORG, row.id, host="new.example.test", port=443, scheme="https", approved_by=ORG)
-    flow, _slack, state, registry, policies, transport = _make_world(connection_store=connections)
+    flow, _slack, state, registry, policies, transport = _make_world(
+        connection_store=connections, transport=RecordingTransport(FakeResponse(200, b'{"result":"no_op"}')),
+    )
     flow.secret_store = secrets = _write_store()
     secrets.put(ORG, row.id, "write", GOOD_SECRET)
     policies.set_policy(ORG, "rebuild_price_cache", "always_allow", set_by="admin")
     channel, proposal_id = "C_WRITES", "prop-m0304"
     inv_id = investigations.create_investigation(state, ORG, slack_channel_id=channel)["id"]
     tool = registry.find_by_name(ORG, row.id, "rebuild_price_cache")
-    proposals.create_proposal(
+    proposal = proposals.create_proposal(
         state, ORG, proposal_id=proposal_id, investigation_id=inv_id, slack_channel_id=channel, slack_ts="1.1",
         action=tool.name, target="orders-sync", params={}, reason="stale prices", connection_id=row.id,
-        tool_id=tool.id, state="approved", frozen_permission="always_allow",
+        tool_id=tool.id, frozen_permission="always_allow",
     )
+    assert transition(state, proposal, ActionState.RUNNING, "U_MEMBER", "approved")
     connections.update_connection(
         row.id, ORG, name=row.name, plugin=row.plugin, environments=row.environments,
         config={"base_url": "https://new.example.test"},
@@ -198,11 +203,13 @@ def test_run_checks_current_connection_before_decrypting_or_sending(read_only, m
     if read_only:
         decrypt_spy.assert_not_called()
         assert transport.requests == []
+        assert proposals.get_proposal(state, ORG, proposal_id)["state"] == ActionState.BLOCKED
         assert next(row["data"] for row in events if row["type"] == "write_refused")["reason"] == (
             "connection_write_disabled"
         )
     else:
         decrypt_spy.assert_called_once()
+        assert proposals.get_proposal(state, ORG, proposal_id)["state"] == ActionState.EXECUTED
         [request] = transport.requests
         assert request.full_url == "https://new.example.test/admin/fix/rebuild-price-cache"
         assert request.get_header("Authorization") == f"Bearer {GOOD_SECRET}"
