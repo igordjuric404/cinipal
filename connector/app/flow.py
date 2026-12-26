@@ -47,7 +47,7 @@ from tools.registry import (
 
 from . import (
     access, actions, agent, approvals, audit, budget, calls, caps, causal, instructions, kb, limits, metering,
-    parallel_tests, postmortem, retention, scratchpad, setup_checklist, triage, verify,
+    milestones, parallel_tests, postmortem, retention, scratchpad, setup_checklist, triage, verify,
 )
 from . import agent as agent_mod
 from . import messages as M
@@ -1813,6 +1813,8 @@ class Flow:
                 trigger_source=trigger_source,
                 starter_id=starter_id,
                 parent_investigation_id=rerun["parent_id"],
+                parent_id=rerun["parent_id"],
+                reinvestigation_of=rerun["parent_id"],
                 origin="slack",
                 name=name,
             )["id"]
@@ -2083,6 +2085,7 @@ class Flow:
                                  investigation_id=inv_id)
         if result is None:
             self._transition_session(inv_id, "failed")
+            milestones.refresh_milestones(self.store, self.org_id, inv_id)
             hook = self.on_investigate_failed
             inv = store_investigations.get_investigation(self.store, self.org_id, inv_id) or {}
             if hook and not inv.get("parent_investigation_id"):  # a failed re-run ends no judge incident
@@ -2225,6 +2228,9 @@ class Flow:
             recorded = store_hypotheses.record_investigate_result(
                 self.store, self.org_id, inv_id, body, citation_sources=self._citation_sources(inv_id, evidence)
             )
+            milestones.record_report_revision(
+                self.store, self.org_id, inv_id, body, reason="initial",
+            )
             for item, row in zip(evidence, recorded["evidence"]):
                 item.update(row["result"], citation_id=row["id"])
             self._persist_scratchpad(
@@ -2262,6 +2268,9 @@ class Flow:
             body, verification = verify.gate(
                 self.store, self.org_id, inv_id, body, recorded, rerun,
                 test_runs=test_round["runs"] if test_round else (),
+            )
+            milestones.record_report_revision(
+                self.store, self.org_id, inv_id, body, reason="verified",
             )
             self.events.add(cid, "findings_verified", {
                 "verified": verification["verified"],
@@ -2307,6 +2316,9 @@ class Flow:
                     ),
                 },
                 investigation_id=inv_id,
+            )
+            milestones.record_report_revision(
+                self.store, self.org_id, inv_id, body, reason="revised",
             )
             if body.get("memory_candidates"):
                 self.knowledge_proposals.propose_memories_from_investigation(
@@ -3417,6 +3429,12 @@ class Flow:
                 self._transition_session(inv_id, "failed")
             # The turn ended with an error (already logged). Still log the end once.
             self.events.add(cid, "agent_finished", {"session_id": session_id, "ok": False}, investigation_id=inv_id)
+            if inv_id:
+                milestones.record_report_revision(
+                    self.store, self.org_id, inv_id,
+                    {"finished": True, "investigation_end": True, "ok": False},
+                    reason="revised", skip_if_unchanged=False,
+                )
             return {"ok": False}
         if inv_id:
             self._transition_session(inv_id, "idle")
@@ -3447,6 +3465,13 @@ class Flow:
         # (after recovery_posted, to keep the happy-path order).
         self.events.add(cid, "agent_finished", {"session_id": res.get("session_id", session_id), "ok": True},
                         investigation_id=inv_id)
+        if inv_id:
+            end_body = dict(body)
+            end_body["finished"] = True
+            end_body["investigation_end"] = True
+            milestones.record_report_revision(
+                self.store, self.org_id, inv_id, end_body, reason="revised", skip_if_unchanged=False,
+            )
         # Feature B: after "Recovered", the runbook turn drafts a runbook for a person to approve.
         return {"ok": True, "recovered": bool(body.get("recovered"))}
 

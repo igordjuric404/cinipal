@@ -108,6 +108,9 @@ describe("Investigation run view (M04-11)", () => {
     expect(await screen.findByText("Started a new investigation from the previous run.")).toBeVisible();
     expect(router.state.location.pathname).toMatch(/^\/investigations\/inv-\d+$/);
     expect(router.state.location.pathname).not.toBe("/investigations/inv-1006");
+    expect(screen.getByText("Parent investigation")).toBeVisible();
+    expect(screen.getByText("Reinvestigation of")).toBeVisible();
+    expect(screen.getAllByRole("link", { name: "inv-1006" }).length).toBeGreaterThanOrEqual(2);
   });
 
   it("updates thumbs up and down feedback in place", async () => {

@@ -28,6 +28,8 @@ export interface EnrichedInvestigation extends Investigation {
   timezone?: string | null;
   tracked_issue?: TrackedIssue | null;
   parent_investigation_id?: string | null;
+  parent_id?: string | null;
+  reinvestigation_of?: string | null;
 }
 
 export interface EnrichedAlert extends Alert {

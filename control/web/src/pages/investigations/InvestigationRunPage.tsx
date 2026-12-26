@@ -576,6 +576,22 @@ export function InvestigationRunPage() {
               </dd>
             </div>
           )}
+          {inv.parent_id && (
+            <div>
+              <dt>Parent investigation</dt>
+              <dd>
+                <Link to={`/investigations/${inv.parent_id}`}>{inv.parent_id}</Link>
+              </dd>
+            </div>
+          )}
+          {inv.reinvestigation_of && (
+            <div>
+              <dt>Reinvestigation of</dt>
+              <dd>
+                <Link to={`/investigations/${inv.reinvestigation_of}`}>{inv.reinvestigation_of}</Link>
+              </dd>
+            </div>
+          )}
         </dl>
       </header>
 

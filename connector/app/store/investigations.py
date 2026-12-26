@@ -20,7 +20,7 @@ TRIGGER_SOURCES: tuple[str, ...] = (
 _INV_COLS = (
     "id, org_id, owner_id, status, slack_channel_id, thread_ts, "
     "alert_record_id, trigger_class, trigger_source, starter_id, "
-    "parent_investigation_id, metered, origin, name, started_at, "
+    "parent_investigation_id, parent_id, reinvestigation_of, metered, origin, name, started_at, "
     "root_cause_key, created_at, updated_at, closed_at"
 )
 
@@ -66,6 +66,8 @@ def _norm_investigation(row: dict) -> dict:
         "trigger_source": row.get("trigger_source", "alert"),
         "starter_id": row.get("starter_id"),
         "parent_investigation_id": str_uuid(row.get("parent_investigation_id")),
+        "parent_id": str_uuid(row.get("parent_id")),
+        "reinvestigation_of": str_uuid(row.get("reinvestigation_of")),
         "metered": bool(row.get("metered", False)),
         "origin": row.get("origin") or "slack",
         "name": row.get("name") or "",
@@ -100,6 +102,8 @@ def create_investigation(
     trigger_source: str = "alert",
     starter_id: str | None = None,
     parent_investigation_id: str | None = None,
+    parent_id: str | None = None,
+    reinvestigation_of: str | None = None,
     metered: bool = False,
     origin: str = "slack",
     name: str = "",
@@ -137,6 +141,8 @@ def create_investigation(
                 "trigger_source": trigger_source,
                 "starter_id": starter_id,
                 "parent_investigation_id": parent_investigation_id,
+                "parent_id": parent_id,
+                "reinvestigation_of": reinvestigation_of,
                 "metered": bool(metered),
                 "origin": origin,
                 "name": name,
@@ -154,15 +160,15 @@ def create_investigation(
             f"""
             INSERT INTO investigations
                 (id, org_id, owner_id, status, slack_channel_id, thread_ts, alert_record_id,
-                 trigger_class, trigger_source, starter_id, parent_investigation_id, metered,
-                 origin, name, started_at, root_cause_key)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, COALESCE(%s, now()), %s)
+                 trigger_class, trigger_source, starter_id, parent_investigation_id, parent_id,
+                 reinvestigation_of, metered, origin, name, started_at, root_cause_key)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, COALESCE(%s, now()), %s)
             RETURNING {_INV_COLS}
             """,
             (
                 inv_id, org_id, owner_id, status, slack_channel_id, thread_ts, alert_record_id,
-                trigger_class, trigger_source, starter_id, parent_investigation_id, bool(metered),
-                origin, name, started_at, root_cause_key,
+                trigger_class, trigger_source, starter_id, parent_investigation_id, parent_id,
+                reinvestigation_of, bool(metered), origin, name, started_at, root_cause_key,
             ),
         ).fetchone()
     return _norm_investigation(row)
@@ -174,7 +180,7 @@ def get_investigation(store, org_id: str, investigation_id: str) -> dict | None:
             row = store.db.investigations.get(investigation_id)
             if not row or row["org_id"] != org_id:
                 return None
-            return dict(row)
+            return _norm_investigation(row)
     with store.connection() as conn:
         row = conn.execute(
             f"""
@@ -196,7 +202,7 @@ def get_by_slack_thread(store, org_id: str, slack_channel_id: str, thread_ts: st
                     and row["slack_channel_id"] == slack_channel_id
                     and row["thread_ts"] == thread_ts
                 ):
-                    return dict(row)
+                    return _norm_investigation(row)
             return None
     with store.connection() as conn:
         row = conn.execute(
@@ -276,7 +282,7 @@ def get_by_alert(store, org_id: str, alert_record_id: str) -> dict | None:
         with store.db.lock:
             for row in store.db.investigations.values():
                 if row["org_id"] == org_id and row["alert_record_id"] == alert_record_id:
-                    return dict(row)
+                    return _norm_investigation(row)
             return None
     with store.connection() as conn:
         row = conn.execute(
@@ -473,6 +479,8 @@ def update_investigation(
     trigger_source=_UNSET,
     starter_id=_UNSET,
     parent_investigation_id=_UNSET,
+    parent_id=_UNSET,
+    reinvestigation_of=_UNSET,
     metered=_UNSET,
     origin=_UNSET,
     name=_UNSET,
@@ -508,6 +516,10 @@ def update_investigation(
                 row["starter_id"] = starter_id
             if parent_investigation_id is not _UNSET:
                 row["parent_investigation_id"] = parent_investigation_id
+            if parent_id is not _UNSET:
+                row["parent_id"] = parent_id
+            if reinvestigation_of is not _UNSET:
+                row["reinvestigation_of"] = reinvestigation_of
             if metered is not _UNSET:
                 row["metered"] = bool(metered)
             if origin is not _UNSET:
@@ -554,6 +566,12 @@ def update_investigation(
     if parent_investigation_id is not _UNSET:
         sets.append("parent_investigation_id = %s")
         params.append(parent_investigation_id)
+    if parent_id is not _UNSET:
+        sets.append("parent_id = %s")
+        params.append(parent_id)
+    if reinvestigation_of is not _UNSET:
+        sets.append("reinvestigation_of = %s")
+        params.append(reinvestigation_of)
     if metered is not _UNSET:
         sets.append("metered = %s")
         params.append(bool(metered))
