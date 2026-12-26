@@ -190,8 +190,9 @@ client = MagicMock()
 client.users_info.return_value = {"user": {"is_bot": False, "real_name": "State Check"}}
 
 flow = Flow(client, "UBOT", "BBOT", evlog, store=store, org_id=DEFAULT_ORG_ID)
-assert prop_id in flow.proposals, f"proposal {prop_id} missing after restart"
-assert flow.proposals[prop_id]["state"] == "pending"
+restored = proposals.get_proposal(store, DEFAULT_ORG_ID, prop_id)
+assert restored, f"proposal {prop_id} missing after restart"
+assert restored["state"] == "pending"
 
 executed = []
 os.environ["CINIPAL_ADMIN_SLACK_IDS"] = "U-CHECK"

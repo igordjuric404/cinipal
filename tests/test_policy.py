@@ -339,7 +339,7 @@ def test_policy_change_affects_next_request_while_pending_proposal_keeps_frozen_
     assert pending is not None
     assert pending["state"] == "pending"
     assert pending["frozen_permission"] == "needs_approval"
-    assert flow.proposals[prop_id]["frozen_permission"] == "needs_approval"
+    assert proposals.get_proposal(mem_store, ORG_A, prop_id)["permission_at_request"] == "needs_approval"
 
     # Change policy to blocked: next request sees blocked immediately.
     pol_store.set_policy(ORG_A, "rebuild_price_cache", "blocked", set_by="admin-1", reason="incident freeze")
@@ -353,7 +353,7 @@ def test_policy_change_affects_next_request_while_pending_proposal_keeps_frozen_
     still_pending = proposals.get_proposal(mem_store, ORG_A, prop_id)
     assert still_pending is not None
     assert still_pending["frozen_permission"] == "needs_approval"
-    assert flow.proposals[prop_id]["frozen_permission"] == "needs_approval"
+    assert proposals.get_proposal(mem_store, ORG_A, prop_id)["permission_at_request"] == "needs_approval"
 
 
 def test_module_docstring_documents_eng_199_term_mapping():

@@ -75,6 +75,7 @@ def check_action_history(store) -> str | None:
     proposals.create_proposal(
         store, DEFAULT_ORG_ID, proposal_id=proposal_id, investigation_id=inv["id"], slack_channel_id=channel,
         slack_ts="1.1", action="restart_consumer", target="orders-sync",
+        params={"consumer": "orders-consumer"}, reason=f"why {PLANTED_PARAM_VALUE} {PLANTED_SLACK_TOKEN}",
     )
     slack = MagicMock()
     slack.chat_postMessage.return_value = {"ts": "1.2"}
@@ -89,12 +90,6 @@ def check_action_history(store) -> str | None:
         return resp
 
     flow.outbound = outbound.OutboundClient(store, DEFAULT_ORG_ID, transport=transport)
-    params, reason = {"note": PLANTED_SLACK_TOKEN}, f"why {PLANTED_PARAM_VALUE}"
-    flow.proposals[proposal_id] = {
-        "state": "pending", "channel": channel, "ts": "1.1", "investigation_id": inv["id"],
-        "fix": {"action": "restart_consumer", "target": "orders-sync", "params": params, "reason": reason},
-        "plan": {"action": "restart_consumer", "service": "orders-sync", "path": "x", "params": params},
-    }
     flow.on_click({"actions": [{"value": proposal_id}], "user": {"id": "U1"}}, approve=True)
 
     planted = (PLANTED_SLACK_TOKEN, PLANTED_PARAM_VALUE, PLANTED_FULL_RESULT)

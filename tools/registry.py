@@ -546,18 +546,25 @@ class DemoFixTool:
     path: str
     param: str | None
     service: str
+    risk_level: str
 
 
 # Canonical declarations of the six existing demo write actions. connector/app/messages.py
 # builds FIX_ACTIONS from these records, so the action names have one owner.
 DEMO_FIX_TOOLS = (
-    DemoFixTool("rebuild_price_cache", "rebuild-price-cache", None, "orders-sync"),
-    DemoFixTool("lower_sync_rate", "lower-sync-rate", "supplier", "orders-sync"),
-    DemoFixTool("restart_worker_pool", "restart-worker-pool", "pool", "orders-sync"),
-    DemoFixTool("disable_flag", "disable-flag", "flag", "orders-sync"),
-    DemoFixTool("restart_consumer", "restart-consumer", "consumer", "orders-sync"),
-    DemoFixTool("reload_signing_key", "reload-signing-key", "key_id", "payment-webhook"),
+    DemoFixTool("rebuild_price_cache", "rebuild-price-cache", None, "orders-sync", "low"),
+    DemoFixTool("lower_sync_rate", "lower-sync-rate", "supplier", "orders-sync", "medium"),
+    DemoFixTool("restart_worker_pool", "restart-worker-pool", "pool", "orders-sync", "medium"),
+    DemoFixTool("disable_flag", "disable-flag", "flag", "orders-sync", "medium"),
+    DemoFixTool("restart_consumer", "restart-consumer", "consumer", "orders-sync", "medium"),
+    DemoFixTool("reload_signing_key", "reload-signing-key", "key_id", "payment-webhook", "high"),
 )
+
+
+def demo_fix_risk_level(action: str, proposed: str | None) -> str:
+    levels = ("low", "medium", "high")
+    baseline = next(tool.risk_level for tool in DEMO_FIX_TOOLS if tool.name == action)
+    return max(baseline, proposed, key=levels.index) if proposed in levels else baseline
 
 
 def demo_connection_id(service: str | None) -> str | None:

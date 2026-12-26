@@ -63,10 +63,6 @@ def approve(world, response):
     flow = flow_mod.Flow(slack, "UBOT", "BBOT", EventLog(store=store, org_id=org_id), store=store, org_id=org_id)
     flow.outbound = outbound.OutboundClient(store, org_id, transport=FakeTransport(response))
     flow.agent_turn = MagicMock(return_value=None)
-    plan = {"action": fix["action"], "service": "orders-sync", "path": "rebuild-price-cache", "params": fix["params"]}
-    flow.proposals[proposal_id] = {
-        "state": "pending", "channel": channel, "ts": "1.1", "fix": fix, "plan": plan, "investigation_id": inv["id"],
-    }
     message = json.dumps(M.fix_proposal_message(fix, proposal_id))
     assert f'"value": "{proposal_id}"' in message
     flow.on_click({"actions": [{"value": proposal_id}], "user": {"id": "U1"}}, approve=True)
@@ -105,7 +101,7 @@ def test_unreadable_response_body_does_not_fail_a_fix_that_ran(world):
     response = FakeResponse(200)
     response.read = MagicMock(side_effect=TimeoutError("slow"))
     flow, proposal_id, _ = approve(world, response)
-    assert flow.proposals[proposal_id]["state"] == "executed"
+    assert proposals.get_proposal(store, org_id, proposal_id)["state"] == "executed"
     [entry] = action_history.list_action_history(store, org_id, proposal_id=proposal_id)
     assert entry["result"] == {"http_status": 200, "body": ""}
 

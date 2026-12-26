@@ -346,7 +346,7 @@ def _clear_rows_in_tx(conn, org_id: str, step_run_ids: list[str]) -> dict[str, i
         (org_id, step_run_ids),
     ).rowcount
     prop_del = conn.execute(
-        "DELETE FROM proposals WHERE org_id = %s AND step_run_id = ANY(%s::uuid[])",
+        "DELETE FROM approval_requests WHERE org_id = %s AND step_run_id = ANY(%s::uuid[])",
         (org_id, step_run_ids),
     ).rowcount
     evid_del = conn.execute(

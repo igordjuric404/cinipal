@@ -6,7 +6,6 @@ from datetime import datetime, timezone
 from unittest.mock import MagicMock
 
 from app import main as connector_main
-from app import messages as M
 from app.actor import ActorResult, ControlActorClient
 from app.eventlog import EventLog
 from app.flow import Flow
@@ -96,18 +95,8 @@ def _make_flow(tmp_path, *, users=None, actor_client=None, db=None):
     return flow, client, store, db
 
 
-def _seed_pending_proposal(flow: Flow, store: MemoryStore, cid: str = "CINC1", pid: str = "prop-1"):
+def _seed_pending_proposal(store: MemoryStore, cid: str = "CINC1", pid: str = "prop-1"):
     inv = investigations.get_or_create_by_slack_thread(store, DEFAULT_ORG_ID, cid, "")
-    fix = {"action": "rebuild_price_cache", "target": "orders-sync", "params": {}, "reason": "stale"}
-    plan = M.fix_plan(fix)
-    flow.proposals[pid] = {
-        "state": "pending",
-        "channel": cid,
-        "ts": "1700000.0001",
-        "fix": fix,
-        "plan": plan,
-        "investigation_id": inv["id"],
-    }
     proposals.create_proposal(
         store,
         DEFAULT_ORG_ID,
@@ -138,7 +127,7 @@ def test_unmapped_slack_user_click_gets_ephemeral_and_proposal_stays_pending(tmp
     }
     actor_client = FakeActorClient()
     flow, client, store, _ = _make_flow(tmp_path, users=users, actor_client=actor_client)
-    _seed_pending_proposal(flow, store)
+    _seed_pending_proposal(store)
 
     body = {
         "actions": [{"value": "prop-1"}],
@@ -147,7 +136,6 @@ def test_unmapped_slack_user_click_gets_ephemeral_and_proposal_stays_pending(tmp
     }
     flow.on_click(body, approve=True)
 
-    assert flow.proposals["prop-1"]["state"] == "pending"
     assert proposals.get_proposal(store, DEFAULT_ORG_ID, "prop-1")["state"] == "pending"
     assert len(client.ephemerals) == 1
     assert client.ephemerals[0]["user"] == "U_UNLINKED"
@@ -163,7 +151,7 @@ def test_bot_click_is_refused_and_does_not_log_plain_slack_user_id(tmp_path, cap
     }
     actor_client = FakeActorClient()
     flow, client, store, _ = _make_flow(tmp_path, users=users, actor_client=actor_client)
-    _seed_pending_proposal(flow, store)
+    _seed_pending_proposal(store)
 
     for uid in ("U_BOT_99", "USLACKBOT"):
         flow.on_click({"actions": [{"value": "prop-1"}], "user": {"id": uid}}, approve=True)
@@ -171,7 +159,7 @@ def test_bot_click_is_refused_and_does_not_log_plain_slack_user_id(tmp_path, cap
     out = capsys.readouterr().out
     assert "U_BOT_99" not in out
     assert "USLACKBOT" not in out
-    assert flow.proposals["prop-1"]["state"] == "pending"
+    assert proposals.get_proposal(store, DEFAULT_ORG_ID, "prop-1")["state"] == "pending"
     assert client.ephemerals == []
 
 
@@ -193,11 +181,10 @@ def test_mapped_user_can_deny_proposal(tmp_path):
         }
     )
     flow, client, store, _ = _make_flow(tmp_path, users=users, actor_client=actor_client)
-    _seed_pending_proposal(flow, store)
+    _seed_pending_proposal(store)
 
     flow.on_click({"actions": [{"value": "prop-1"}], "user": {"id": "U_ALICE"}, "team": {"id": "T1"}}, approve=False)
 
-    assert flow.proposals["prop-1"]["state"] == "denied"
     assert proposals.get_proposal(store, DEFAULT_ORG_ID, "prop-1")["state"] == "denied"
     assert client.ephemerals == []
 

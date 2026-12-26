@@ -389,6 +389,24 @@
         },
         "reason": {
           "type": "string"
+        },
+        "risk_level": {
+          "type": "string",
+          "enum": ["low", "medium", "high"]
+        },
+        "duration": {
+          "type": "string",
+          "description": "Human-readable estimate of how long the fix takes."
+        },
+        "revertible": {
+          "type": "boolean"
+        },
+        "revert_plan": {
+          "type": "string"
+        },
+        "expected_outcome": {
+          "type": "string",
+          "description": "What should change if the fix works."
         }
       }
     },

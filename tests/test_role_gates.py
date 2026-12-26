@@ -3,7 +3,6 @@
 from dataclasses import replace
 
 import pytest
-from app import messages as M
 from app.actor import ActorResult, SeededActorClient, actor_client_from_env
 from app.eventlog import EventLog
 from app.flow import Flow
@@ -290,18 +289,8 @@ def _make_slack_flow(tmp_path, *, users: dict[str, dict], identities: dict[str, 
     return flow, client, store
 
 
-def _seed_proposal(flow: Flow, store: MemoryStore, cid: str = "CINC1", pid: str = "prop-1"):
+def _seed_proposal(store: MemoryStore, cid: str = "CINC1", pid: str = "prop-1"):
     inv = investigations.get_or_create_by_slack_thread(store, DEFAULT_ORG_ID, cid, "")
-    fix = {"action": "rebuild_price_cache", "target": "orders-sync", "params": {}, "reason": "stale"}
-    plan = M.fix_plan(fix)
-    flow.proposals[pid] = {
-        "state": "pending",
-        "channel": cid,
-        "ts": "1700000.0001",
-        "fix": fix,
-        "plan": plan,
-        "investigation_id": inv["id"],
-    }
     proposals.create_proposal(
         store,
         DEFAULT_ORG_ID,
@@ -358,7 +347,7 @@ def test_on_click_role_gate_and_no_run_agent_on_refusal(
     users = {slack_uid: {"id": slack_uid, "team_id": "T1", "is_bot": False, "real_name": slack_uid}}
     identities = {slack_uid: actor_result} if actor_result.mapped or actor_result.reason != "not_linked" else {}
     flow, client, store = _make_slack_flow(tmp_path, users=users, identities=identities)
-    _seed_proposal(flow, store)
+    _seed_proposal(store)
 
     run_agent_calls: list[tuple] = []
     execute_calls: list[tuple] = []
@@ -371,11 +360,10 @@ def test_on_click_role_gate_and_no_run_agent_on_refusal(
     )
 
     if should_allow:
-        assert flow.proposals["prop-1"]["state"] == "approved"
+        assert proposals.get_proposal(store, DEFAULT_ORG_ID, "prop-1")["state"] == "approved"
         assert len(execute_calls) == 1
         assert client.ephemerals == []
     else:
-        assert flow.proposals["prop-1"]["state"] == "pending"
         assert proposals.get_proposal(store, DEFAULT_ORG_ID, "prop-1")["state"] == "pending"
         assert execute_calls == []
         assert run_agent_calls == []
