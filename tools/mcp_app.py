@@ -9,6 +9,7 @@ Authentication uses the per-turn bearer token in ``Authorization: Bearer <token>
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import contextvars
 import os
@@ -22,11 +23,16 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Mount, Route
 
-from connector.app.store import MemoryStore, PostgresStore
+from connector.app.store import DEFAULT_ORG_ID, MemoryStore, PostgresStore
 from connector.app.store.migrate import apply_migrations
 from gateway.http import EgressConfig
 from tools.registry import ToolRegistryBase, registry_for_store
-from tools.server import ToolServer, register_builtin_read_tools
+from tools.server import (
+    BUILTIN_LOKI_CONNECTION_ID,
+    BUILTIN_PROM_CONNECTION_ID,
+    ToolServer,
+    register_builtin_read_tools,
+)
 
 _current_bearer_token: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "cinipal_tools_bearer_token",
@@ -62,7 +68,7 @@ def build_mcp_server(tool_server: ToolServer) -> FastMCP:
     )
 
     @mcp.tool(name="read", description="Run an allowlisted read-only tool and record evidence.")
-    def read_tool(
+    async def read_tool(
         connection: str,
         tool: str,
         arguments: dict[str, Any],
@@ -71,7 +77,8 @@ def build_mcp_server(tool_server: ToolServer) -> FastMCP:
         token = _current_bearer_token.get()
         header_inv = _current_header_inv.get()
         expected_inv = investigation_id or header_inv
-        result = tool_server.read(
+        result = await asyncio.to_thread(
+            tool_server.read,
             token=token,
             connection=connection,
             tool=tool,
@@ -126,14 +133,24 @@ def _egress_config_from_env() -> EgressConfig | None:
 def create_default_app() -> Starlette:
     """Entrypoint factory for the cinipal-tools container."""
     dsn = (os.environ.get("DATABASE_URL") or "").strip()
+    default_org = (os.environ.get("CINIPAL_DEFAULT_ORG_ID") or DEFAULT_ORG_ID).strip()
     if dsn:
         apply_migrations(dsn)
         store = PostgresStore(dsn)
+        with store.connection() as conn:
+            for connection_id, name in (
+                (BUILTIN_LOKI_CONNECTION_ID, "loki"),
+                (BUILTIN_PROM_CONNECTION_ID, "prometheus"),
+            ):
+                conn.execute(
+                    """INSERT INTO connections (id, org_id, name, plugin)
+                       VALUES (%s, %s, %s, %s) ON CONFLICT (id) DO NOTHING""",
+                    (connection_id, default_org, name, name),
+                )
     else:
         store = MemoryStore()
     registry: ToolRegistryBase = registry_for_store(store)
 
-    default_org = (os.environ.get("CINIPAL_DEFAULT_ORG_ID") or "00000000-0000-0000-0000-000000000001").strip()
     register_builtin_read_tools(registry, default_org)
 
     server = ToolServer(

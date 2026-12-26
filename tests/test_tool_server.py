@@ -261,7 +261,7 @@ def test_limits_clamped_before_connector_call():
         token=token,
         connection="loki",
         tool="loki_query_range",
-        arguments={"query": '{job="a"}', "since": "7d", "limit": 500, "timeout_s": 60},
+        arguments={"query": '{job="a"}', "since": "3600s", "limit": 500, "timeout_s": 60},
     )
 
     assert len(seen) == 1
@@ -270,6 +270,59 @@ def test_limits_clamped_before_connector_call():
     assert ctx.arguments["since"] == "3600s"
     assert ctx.timeout_s == 5.0
     assert (ctx.range_end - ctx.range_start).total_seconds() == 3600
+
+
+@pytest.mark.parametrize(("since", "target_url", "reason"), [
+    ("25h", "http://lgtm:3100/loki/api/v1/query_range", "range_exceeded"),
+    ("30m", "http://lgtm:3100/loki/api/v1/delete", "read_only"),
+])
+def test_telemetry_refusal_precedes_dispatch_and_writes_one_evidence_row(since, target_url, reason):
+    def unexpected_call(_ctx):
+        pytest.fail("upstream dispatched before guards")
+
+    server, _, store = _make_server(
+        connectors={"loki_query_range": unexpected_call}, endpoint_urls={"loki": target_url},
+    )
+    result = server.read(
+        token=mint_turn_token(ORG_ID, INV_A, secret=TOKEN_SECRET),
+        connection="loki", tool="loki_query_range", arguments={"query": '{job="a"}', "since": since},
+    )
+    rows = list_evidence_by_investigation(store, ORG_ID, INV_A)
+    assert len(rows) == 1
+    row = rows[0]
+    assert result.to_dict() == {"status": "refused", "reason": reason, "evidence_id": row["id"]}
+    assert row["refused"] is True
+    assert row["result_sha256"] is None
+    assert row["result"] == {}
+
+
+@pytest.mark.parametrize("failure", ["raises", "missing_rules", "unscannable"])
+def test_redaction_failure_returns_no_body(monkeypatch, tmp_path, failure):
+    from tools import server as server_module
+
+    def fail(_text, **_kwargs):
+        raise RuntimeError("private upstream data")
+
+    if failure == "raises":
+        monkeypatch.setattr(server_module, "redact_text", fail)
+    elif failure == "missing_rules":
+        monkeypatch.setenv("CINIPAL_AUDIT_CONFIG", str(tmp_path / "missing.yml"))
+
+    body = {"private": "upstream data"} if failure == "unscannable" else "private upstream data"
+    server, _, store = _make_server(
+        connectors={"loki_query_range": lambda _ctx: ConnectorReadOutput(text=body)},
+    )
+    result = server.read(
+        token=mint_turn_token(ORG_ID, INV_A, secret=TOKEN_SECRET),
+        connection="loki", tool="loki_query_range", arguments={"query": '{job="a"}'},
+    )
+    row, = list_evidence_by_investigation(store, ORG_ID, INV_A)
+    assert result.to_dict() == {
+        "status": "refused", "reason": "redaction_unavailable", "evidence_id": row["id"],
+    }
+    assert row["result_sha256"] is None
+    assert row["refused"] is True
+    assert row["result_redacted"] == ""
 
 
 def test_read_secret_injected_and_scrubbed_from_output_and_evidence(tmp_path):

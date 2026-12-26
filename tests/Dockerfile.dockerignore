@@ -4,4 +4,6 @@
 !control/requirements.txt
 !demo/requirements.txt
 !tools/requirements.txt
+!tools/package.json
+!tools/package-lock.json
 !tests/requirements.txt

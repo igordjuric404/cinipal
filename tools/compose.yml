@@ -18,13 +18,15 @@ services:
       - "8075"
     environment:
       TOOLS_PORT: "8075"
+      TOOLS_MAX_RANGE: "${TOOLS_MAX_RANGE:-24h}"
+      TOOLS_MAX_INDICES: "${TOOLS_MAX_INDICES:-5}"
       LOKI_URL: ${LOKI_URL:-http://lgtm:3100}
       PROM_URL: ${PROM_URL:-http://lgtm:9090}
       GRAFANA_URL: ${GRAFANA_URL:-http://lgtm:3000}
       DATABASE_URL: postgres://cinipal:cinipal@postgres:5432/cinipal
       TOOLS_TOKEN_SECRET: ${TOOLS_TOKEN_SECRET:-cinipal-dev-tool-token-secret}
       TOOLS_EGRESS_ALLOW_LIST: ${TOOLS_EGRESS_ALLOW_LIST:-lgtm,localhost,127.0.0.1}
-      CINIPAL_DEFAULT_ORG_ID: ${CINIPAL_DEFAULT_ORG_ID:-00000000-0000-0000-0000-000000000001}
+      CINIPAL_DEFAULT_ORG_ID: ${CINIPAL_DEFAULT_ORG_ID:-00000000-0000-4000-8000-000000000001}
     depends_on:
       postgres:
         condition: service_healthy
