@@ -261,7 +261,7 @@ class TaskManager:
         if proposal_state is None:
             self.finish(task["id"], "failed", error="the fix proposal no longer exists")
         else:
-            self.finish(task["id"], "done", outcome=proposal_state)
+            self.finish(task["id"], "done", outcome="denied" if proposal_state == "rejected" else proposal_state)
 
     def _alive(self, workflow_id: str) -> bool:
         status = DBOS.get_workflow_status(workflow_id)

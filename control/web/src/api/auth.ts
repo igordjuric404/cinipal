@@ -11,6 +11,7 @@ export type Permission =
   | "knowledge.read"
   | "knowledge.write"
   | "events.read"
+  | "actions.approve"
   | "actions.policy"
   | "connections.manage"
   | "keys.manage_own"

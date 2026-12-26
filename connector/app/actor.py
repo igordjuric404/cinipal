@@ -8,6 +8,7 @@ import json
 import os
 import urllib.error
 import urllib.request
+import uuid
 from collections.abc import Collection
 from dataclasses import dataclass
 
@@ -34,6 +35,30 @@ class ActorResult:
         if not self.mapped or self.is_bot or self.principal_kind != "person":
             return False
         return (self.role or "").strip().lower() in {r.strip().lower() for r in roles}
+
+
+def org_user_id(user_id: str) -> bool:
+    try:
+        return str(uuid.UUID(user_id)) == user_id
+    except ValueError:
+        return False
+
+
+def org_approval_actor(store, org_id: str, user_id: str) -> ActorResult:
+    row = None
+    if org_user_id(user_id) and not store.is_memory:
+        with store.connection() as conn:
+            row = conn.execute(
+                "SELECT role, status FROM users WHERE org_id = %s AND id = %s",
+                (org_id, user_id),
+            ).fetchone()
+    active = row is not None and row["status"] == "active"
+    role = row["role"] if active else None
+    return ActorResult(
+        mapped=active, is_bot=False, user_id=user_id, org_id=org_id, role=role,
+        can_approve=role in ALLOWED_SLACK_ROLES,
+        reason="" if active else "account_disabled",
+    )
 
 
 class ControlActorClient:
