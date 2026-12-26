@@ -74,6 +74,7 @@ from .reinvestigate import Reinvestigator
 from .roles import Communicator
 from .rules import IntakeRule, default_intake_rule, match_intake_rule, should_investigate
 from .runbook import Runbooks
+from .sandbox import SandboxManager
 from .skill_activation import skill_names_in_stream_line
 from .skills import SkillInvalid, SkillStore
 from .store import DEFAULT_ORG_ID, InvalidSessionTransitionError, StaleWorkerError
@@ -196,6 +197,7 @@ class Flow:
         self.session_owners: dict[str, str] = {}  # channel id -> owner_user_id
         self.session_owner_labels: dict[str, str] = {}  # channel id -> human-readable owner label
         self.workflow = WorkflowRuntime(self.store, self.org_id, flow=self)
+        self.sandbox = SandboxManager(events=self.events, store=self.store, org_id=org_id)
         self.tasks = TaskManager(self)  # M01-04: work that outlives a restart
         self.names: dict[str, str] = {}  # channel id -> channel name
         self.asked: set[tuple[str, str]] = set()  # (channel id, message ts) of mentions already handled
@@ -224,6 +226,20 @@ class Flow:
         self.issues = Issues(self)
         self.reinvestigator = Reinvestigator(self)  # M10-14
         self.communicator = Communicator(update_fn=self.update_quiet)
+
+    def stop_investigation(self, investigation_or_channel: str, *, actor_id: str, actor_role: str | None = None) -> dict:
+        from . import follow_up_stop
+        return follow_up_stop.stop_investigation(
+            self, investigation_or_channel, actor_id=actor_id, actor_role=actor_role
+        )
+
+    def follow_up(
+        self, investigation_id: str, *, question: str, asked_by: str, actor_role: str | None = None, runner=None
+    ) -> dict:
+        from . import follow_up_stop
+        return follow_up_stop.accept_followup(
+            self, investigation_id, question=question, asked_by=asked_by, actor_role=actor_role, runner=runner
+        )
 
     def _action_clock(self):
         return self.clock() if self.clock else datetime.now(timezone.utc)
@@ -518,10 +534,12 @@ class Flow:
 
     def _summary_payload(self, cid: str, line: str) -> tuple[str, list]:
         settings = self.get_channel_settings(cid)
+        inv_id = self.investigations.get((cid, ""))
         return M.summary_message(
             line,
             proactive_posting=settings["proactive_posting"],
             pin_summary=settings["pin_summary"],
+            investigation_id=inv_id,
         )
 
     def _is_pinned(self, cid: str, ts: str) -> bool:
@@ -1068,6 +1086,12 @@ class Flow:
             if resolved_inv_id is None:
                 with self.lock:
                     resolved_inv_id = self.investigations.get((cid, ""))
+            if (
+                resolved_inv_id
+                and turn != "ask"
+                and store_investigations.is_stop_requested(self.store, self.org_id, resolved_inv_id)
+            ):
+                return {"type": "cinipal_result", "ok": False, "error": "stopped", "stopped": True}
             self._requester_for_turn(input_obj, resolved_inv_id)
             wf_id = workflow_id or f"turn-{cid}-{turn}-{uuid.uuid4().hex[:8]}"
             sandbox = (store_investigations.get_sandbox(self.store, self.org_id, resolved_inv_id)
@@ -1080,6 +1104,14 @@ class Flow:
             def _run_attempt(attempt: int, timeout_s: int | float) -> dict:
                 attempt_name = name if (attempt == 1 and name) else turn_container_name(cid, turn, wf_id, attempt)
                 current_container["name"] = attempt_name
+                if resolved_inv_id:
+                    self.sandbox.register_turn(
+                        resolved_inv_id,
+                        attempt_name,
+                        owner_id=(store_investigations.get_investigation(self.store, self.org_id, resolved_inv_id) or {}).get("owner_id"),
+                    )
+                    if cid and cid != resolved_inv_id:
+                        self.sandbox.register_turn(cid, attempt_name)
                 step_run_id: str | None = None
                 if resolved_inv_id:
                     step_run = store_workflows.begin_step_run(
@@ -3813,7 +3845,13 @@ class Flow:
         inv = self._investigation_for_reply(cid, thread_ts)
         if inv is None:
             return
-        self.on_mention(event, "slack_thread", correction_investigation=inv["id"])
+        # Follow-ups still run after a stop; clear the flag so the ask turn is not treated as cancelled work.
+        if inv.get("stop_requested") or inv.get("status") in ("stopped", "failed"):
+            store_investigations.set_stop_requested(
+                self.store, self.org_id, inv["id"], requested=False, actor_id=user
+            )
+        # Same path as on_mention: run the ask turn and post the answer in this thread.
+        self.on_mention(event, "slack_thread")
 
     def on_mention(self, event: dict, source: str, *, correction_investigation: str | None = None) -> None:
         """app_mention. Runs in Bolt's listener thread: it posts "Looking..." at once, in the
@@ -4344,15 +4382,21 @@ class Flow:
                 return
             def make_input() -> dict | None:
                 session_id = self.sessions.get(cid) if skill is None else None
-                if in_investigation_thread and investigation_id:
+                if investigation_id:
                     session_row = store_sessions.get_latest_session(self.store, self.org_id, investigation_id)
-                    if session_row is not None:
+                    if session_row is not None and session_row.get("agent_session_id"):
                         session_id = session_row["agent_session_id"]
+                if not session_id and investigation_id:
+                    inv = store_investigations.get_investigation(self.store, self.org_id, investigation_id) or {}
+                    # Stopped or failed investigations still accept follow-ups on the kept session volume.
+                    if inv.get("status") in ("stopped", "failed", "closed"):
+                        session_id = self.sessions.get(cid) or (session_row or {}).get("agent_session_id")
                 if not session_id and skill is None:
                     return None
                 return self._ask_input(
                     cid, session_id, question, user, investigation_id, skill=skill, skill_body=skill_body,
                     in_investigation_thread=in_investigation_thread,
+                    correction_only=in_investigation_thread,
                     requester_id=requester_id, trigger_source=trigger_source, requester=requester,
                 )
 

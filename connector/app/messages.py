@@ -426,35 +426,47 @@ def status_message(line: str) -> tuple[str, list]:
     return text, [_section("cinipal_status", text)]
 
 
+STOP_INVESTIGATION_ACTION = "stop_investigation"
+
+
 def summary_message(
     line: str,
     *,
     proactive_posting: bool = True,
     pin_summary: bool = False,
+    investigation_id: str | None = None,
 ) -> tuple[str, list]:
     """Single living agent summary message for an incident channel, with setting buttons."""
     text = f":hourglass_flowing_sand: {line}"
     proactive_label = f"Proactive posting: {'on' if proactive_posting else 'off'}"
     pin_label = f"Pin summary: {'on' if pin_summary else 'off'}"
+    elements = [
+        {
+            "type": "button",
+            "action_id": SETTING_PROACTIVE_ACTION,
+            "text": {"type": "plain_text", "text": proactive_label},
+            "value": "off" if proactive_posting else "on",
+        },
+        {
+            "type": "button",
+            "action_id": SETTING_PIN_ACTION,
+            "text": {"type": "plain_text", "text": pin_label},
+            "value": "off" if pin_summary else "on",
+        },
+        {
+            "type": "button",
+            "action_id": STOP_INVESTIGATION_ACTION,
+            "text": {"type": "plain_text", "text": "Stop"},
+            "style": "danger",
+            "value": investigation_id or "stop",
+        },
+    ]
     blocks = [
         _section("cinipal_status", text),
         {
             "type": "actions",
             "block_id": "cinipal_summary_controls",
-            "elements": [
-                {
-                    "type": "button",
-                    "action_id": SETTING_PROACTIVE_ACTION,
-                    "text": {"type": "plain_text", "text": proactive_label},
-                    "value": "off" if proactive_posting else "on",
-                },
-                {
-                    "type": "button",
-                    "action_id": SETTING_PIN_ACTION,
-                    "text": {"type": "plain_text", "text": pin_label},
-                    "value": "off" if pin_summary else "on",
-                },
-            ],
+            "elements": elements,
         },
     ]
     return text, blocks

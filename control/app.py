@@ -22,6 +22,7 @@ from tools.registry import registry_for_store
 from .api import actions, alert_connections, alert_filters, analytics, approval_authz, approvals, auth, connections, keys, mcp, slack_actor, users
 from .api import events as events_api
 from .api import evidence as evidence_api
+from .api import investigations as investigations_api
 from .api import instructions as instructions_api
 from .api import limits as limits_api
 from .api import service_accounts
@@ -200,6 +201,7 @@ def create_app(settings: Settings, store: AuthStore, org_id: str, *, oidc: OidcC
     app.include_router(tools_api.router)
     app.include_router(events_api.router)
     app.include_router(evidence_api.router)
+    app.include_router(investigations_api.router)
     app.include_router(usage_api.router)
     app.include_router(usage_settings_api.router)
     app.include_router(retention_api.router)

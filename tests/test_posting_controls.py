@@ -354,8 +354,8 @@ def test_settings_buttons_redacted_by_redact_all():
     controls = next(b for b in blocks if b.get("block_id") == "cinipal_summary_controls")
     action_ids = [el["action_id"] for el in controls["elements"]]
     labels = [el["text"]["text"] for el in controls["elements"]]
-    assert action_ids == [M.SETTING_PROACTIVE_ACTION, M.SETTING_PIN_ACTION]
-    assert labels == ["Proactive posting: off", "Pin summary: on"]
+    assert action_ids == [M.SETTING_PROACTIVE_ACTION, M.SETTING_PIN_ACTION, M.STOP_INVESTIGATION_ACTION]
+    assert labels == ["Proactive posting: off", "Pin summary: on", "Stop"]
 
 
 def test_judge_hub_pin_is_unaffected(tmp_path):

@@ -39,7 +39,6 @@ from .judge import START_ACTION, JudgeButton
 from .knowledge_proposals import GENERALISE_MODAL_CALLBACK
 from .messages import CONFIRM_ROOT_CAUSE_ACTION, TRIAGE_ESCALATE_ACTION, redact
 from .policy import policy_store_for_store, seed_default_policies
-from .sandbox import SandboxManager
 from .skills import SkillInvalid, SkillStore, validate_name
 from .skills_api import skills_router
 from .store import DEFAULT_ORG_ID, PostgresStore, database_url_from_env, migrate
@@ -93,7 +92,6 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
     except Exception as e:  # incident response must still start; the next start tries again
         print(f"legacy import failed: {redact(e)}", flush=True)
     events = EventLog(event_log_path, store=store, org_id=org_id)
-    sandbox = SandboxManager(events=events, store=store, org_id=org_id)
     tool_registry = registry_for_store(store)
     write_secrets = execution_secret_store(store)
     builtin_connections = ensure_builtin_connections_for_store(store, org_id, secret_store=write_secrets)
@@ -360,7 +358,7 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
         user_id = (body.get("user") or {}).get("id") or ""
         if channel_id and user_id:
             try:
-                sandbox.stop_investigation(channel_id, actor_id=user_id, reason="stopped_by_user")
+                flow.stop_investigation(channel_id, actor_id=user_id)
             except PermissionError:
                 pass
 
@@ -465,18 +463,39 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
     def stop_investigation(investigation_id: str, request: Request, payload: dict = Body(default={})):
         actor_id = (payload or {}).get("actor_id") or request.headers.get("X-Actor-Id", "")
         actor_role = (payload or {}).get("actor_role") or request.headers.get("X-Actor-Role")
-        reason = (payload or {}).get("reason") or "stopped_by_user"
         try:
-            return sandbox.stop_investigation(
+            result = flow.stop_investigation(
                 investigation_id,
                 actor_id=actor_id,
                 actor_role=actor_role,
-                reason=reason,
             )
         except PermissionError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if not result.get("ok") and result.get("message") == "nothing to stop":
+            return JSONResponse(result, status_code=200)
+        return result
+
+    @api.post("/api/v1/investigations/{investigation_id}/stop")
+    def api_stop_investigation(investigation_id: str, request: Request, payload: dict = Body(default={})):
+        return stop_investigation(investigation_id, request, payload)
+
+    @api.post("/api/v1/investigations/{investigation_id}/followups")
+    def api_followup(investigation_id: str, payload: dict = Body(default={})):
+        question = str((payload or {}).get("question") or "")
+        asked_by = str((payload or {}).get("asked_by") or "")
+        try:
+            actor_role = str((payload or {}).get("actor_role") or "") or None
+            return flow.follow_up(
+                investigation_id, question=question, asked_by=asked_by, actor_role=actor_role
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="investigation not found") from exc
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
 
     @api.get("/assessments")
     def get_assessments(since: str | None = None):

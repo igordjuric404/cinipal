@@ -11,7 +11,7 @@ from psycopg.types.json import Jsonb
 from .db import now_utc, str_uuid
 from .workflows import current_step_run_id
 
-TEST_RUN_STATUSES: tuple[str, ...] = ("running", "done", "failed")
+TEST_RUN_STATUSES: tuple[str, ...] = ("running", "done", "failed", "cancelled")
 
 
 def _validate_status(status: str) -> str:

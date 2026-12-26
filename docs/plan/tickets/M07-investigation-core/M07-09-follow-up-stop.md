@@ -3,7 +3,7 @@ id: M07-09
 title: Follow-up on a thread and stop with findings
 epic: M07
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M07-02, M01-04]
 reqs: [REQ-ENG-101, REQ-ENG-109]
@@ -27,12 +27,12 @@ cancels all in-flight work and finalises the investigation with the findings so 
 - Sandbox release: the container is removed (`--rm` already in `docker_command`); the volume `cinipal-agent-state-<id>` is kept so follow-ups can resume.
 
 ## Acceptance criteria
-- [ ] A thread reply to the investigation's root cause message runs the `ask` turn and posts the answer in that thread (test with a fake Slack client).
-- [ ] A follow-up on a failed or stopped investigation runs in the requester's own copy (REQ-ENG-102 is not in scope; this ticket just does not break).
-- [ ] A stop while a turn runs kills its container within 10 seconds and cancels the queued turns of that channel (integration test with a sleeping fake agent).
-- [ ] After a stop, the investigation has status `stopped` and a `final_findings` revision with whatever the report held.
-- [ ] A stop when nothing runs returns "nothing to stop" and changes nothing.
-- [ ] Follow-ups still work after a stop (the stopped investigation accepts questions).
+- [x] A thread reply to the investigation's root cause message runs the `ask` turn and posts the answer in that thread (test with a fake Slack client).
+- [x] A follow-up on a failed or stopped investigation runs in the requester's own copy (REQ-ENG-102 is not in scope; this ticket just does not break).
+- [x] A stop while a turn runs kills its container within 10 seconds and cancels the queued turns of that channel (integration test with a sleeping fake agent).
+- [x] After a stop, the investigation has status `stopped` and a `final_findings` revision with whatever the report held.
+- [x] A stop when nothing runs returns "nothing to stop" and changes nothing.
+- [x] Follow-ups still work after a stop (the stopped investigation accepts questions).
 
 ## Tests
 - Unit: thread-reply routing with a fake client; stop state machine.
