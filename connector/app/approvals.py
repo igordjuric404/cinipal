@@ -133,6 +133,10 @@ def _decide(request_id, actor, source, state, flow, reply, on_ended, background)
                                      origin=origin),
         "user_name": actor.name, "click_source": source, "actor_surface": origin,
     }
+    if state != ActionState.DISMISSED:
+        event_data["approver"] = identity.user_id or user_id
+    if approve:
+        event_data.update(permission=check.permission.value, identity=check.identity)
     with flow.lock:
         ended = flow._ended_text(p)
         claimed = None if ended else flow._action_transition(row, state, user_id, state, data=event_data)
