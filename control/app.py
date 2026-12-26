@@ -67,6 +67,7 @@ def create_app(settings: Settings, store: AuthStore, org_id: str, *, oidc: OidcC
                events_rate_limiter: RateLimiter | None = None,
                routers: Sequence[APIRouter] = (), limit_store=None, audit_store=None,
                secret_store=None, connection_store=None, connection_service=None,
+               connection_test_query=None,
                alert_store: AlertStore | None = None, on_alert_ingested=None,
                slack_client=None) -> FastAPI:
     oidc = oidc or OidcClient(settings)
@@ -97,6 +98,7 @@ def create_app(settings: Settings, store: AuthStore, org_id: str, *, oidc: OidcC
     app.state.secret_store = secret_store
     app.state.connection_store = connection_store
     app.state.connection_service = connection_service
+    app.state.connection_test_query = connection_test_query
     app.state.alert_store = alert_store if alert_store is not None else _default_alert_store(store)
     app.state.on_alert_ingested = on_alert_ingested
     app.state.slack_client = slack_client
@@ -106,6 +108,7 @@ def create_app(settings: Settings, store: AuthStore, org_id: str, *, oidc: OidcC
     async def protect(request: Request, call_next):
         if (
             request.url.path.startswith(slack_actor.INTERNAL_SLACK_PREFIX)
+            or request.url.path == connections.INTERNAL_HEALTH_PATH
             or request.url.path.startswith(alerts_ingest.HOOKS_ALERTS_PREFIX)
             or request.url.path.startswith(channels_ingest.HOOKS_CHANNELS_PREFIX)
         ):
@@ -155,6 +158,7 @@ def create_app(settings: Settings, store: AuthStore, org_id: str, *, oidc: OidcC
     app.include_router(auth.router)
     app.include_router(connections.router)
     app.include_router(connections.router, prefix="/api/v1")
+    app.include_router(connections.internal_router)
     app.include_router(keys.router)
     app.include_router(users.router)
     app.include_router(limits_api.router)

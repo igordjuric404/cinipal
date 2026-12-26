@@ -8,7 +8,9 @@ from collections.abc import Mapping
 from tools.registry import AGENT_READ_TOOLS, DEMO_CONNECTION_IDS
 
 from .orders_sync import OrdersSyncPlugin
-from .store import ConnectionConflictError, ConnectionRecord, ConnectionStoreBase, PostgresConnectionStore
+from .store import (
+    ConnectionConflictError, ConnectionRecord, ConnectionStoreBase, PostgresConnectionStore, parse_destination_url,
+)
 
 DEFAULT_ORDERS_SYNC_URL = "http://orders-sync:8080"
 AGENT_PLUGIN_ID = "agent"
@@ -87,4 +89,13 @@ def ensure_builtin_connections_for_store(store, org_id: str, base_url: str | Non
     database_url = getattr(store, "database_url", None)
     if not database_url:
         return []
-    return ensure_builtin_connections(PostgresConnectionStore(database_url), org_id, base_url)
+    connections = PostgresConnectionStore(database_url)
+    rows = ensure_builtin_connections(connections, org_id, base_url)
+    url = (base_url or os.environ.get("ORDERS_SYNC_URL") or DEFAULT_ORDERS_SYNC_URL).rstrip("/")
+    for row in rows:
+        if row.plugin == "orders-sync" and row.config.get("base_url") == url and not connections.destination_for(
+            org_id, row.id, url,
+        ):
+            host, port, scheme = parse_destination_url(url)
+            connections.add_destination(org_id, row.id, host=host, port=port, scheme=scheme, approved_by=org_id)
+    return rows

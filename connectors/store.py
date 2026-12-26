@@ -223,9 +223,13 @@ class ConnectionStoreBase:
     def list_connections(self, org_id: str) -> list[ConnectionRecord]:
         raise NotImplementedError
 
+    def connections_for_health(self) -> list[ConnectionRecord]:
+        raise NotImplementedError
+
     def record_health(self, org_id: str, connection_id: str, *, ok: bool, detail_redacted: str,
                       latency_ms: int, status: str | None = None,
-                      checked_at: datetime | None = None) -> ConnectionHealthRecord:
+                      checked_at: datetime | None = None,
+                      expected_updated_at: datetime | None = None) -> ConnectionHealthRecord:
         raise NotImplementedError
 
     def latest_health(self, org_id: str, connection_id: str) -> ConnectionHealthRecord | None:
@@ -340,9 +344,14 @@ class InMemoryConnectionStore(ConnectionStoreBase):
             rows = [row for row in self.connections.values() if row.org_id == org_id]
         return sorted(rows, key=lambda row: row.name.lower())
 
+    def connections_for_health(self) -> list[ConnectionRecord]:
+        with self.lock:
+            return [row for row in self.connections.values() if row.status != "credentials_revoked"]
+
     def record_health(self, org_id: str, connection_id: str, *, ok: bool, detail_redacted: str,
                       latency_ms: int, status: str | None = None,
-                      checked_at: datetime | None = None) -> ConnectionHealthRecord:
+                      checked_at: datetime | None = None,
+                      expected_updated_at: datetime | None = None) -> ConnectionHealthRecord:
         checked = checked_at or utc_now()
         if status is not None:
             status = _validate_status(status)
@@ -350,6 +359,8 @@ class InMemoryConnectionStore(ConnectionStoreBase):
             connection = self.get_connection(connection_id, org_id=org_id)
             if connection is None:
                 raise ConnectionNotFoundError(connection_id)
+            if expected_updated_at is not None and connection.updated_at != expected_updated_at:
+                raise ConnectionConflictError("Connection changed during health check.")
             row = ConnectionHealthRecord(
                 id=str(uuid.uuid4()), org_id=org_id, connection_id=str(connection_id),
                 checked_at=checked, ok=bool(ok), detail_redacted=str(detail_redacted or ""),
@@ -529,9 +540,15 @@ class PostgresConnectionStore(ConnectionStoreBase):
             ).fetchall()
         return [self._connection(row) for row in rows]
 
+    def connections_for_health(self) -> list[ConnectionRecord]:
+        with self._connect() as conn:
+            rows = conn.execute("SELECT * FROM connections WHERE status <> 'credentials_revoked'").fetchall()
+        return [self._connection(row) for row in rows]
+
     def record_health(self, org_id: str, connection_id: str, *, ok: bool, detail_redacted: str,
                       latency_ms: int, status: str | None = None,
-                      checked_at: datetime | None = None) -> ConnectionHealthRecord:
+                      checked_at: datetime | None = None,
+                      expected_updated_at: datetime | None = None) -> ConnectionHealthRecord:
         checked = checked_at or utc_now()
         health_id = str(uuid.uuid4())
         if status is not None:
@@ -554,10 +571,13 @@ class PostgresConnectionStore(ConnectionStoreBase):
                     status = COALESCE(%s, status),
                     updated_at = now()
                 WHERE id = %s AND org_id = %s
-                """,
-                (checked, status, connection_id, org_id),
+                """ + (" AND updated_at = %s" if expected_updated_at is not None else ""),
+                (checked, status, connection_id, org_id)
+                + ((expected_updated_at,) if expected_updated_at is not None else ()),
             )
             if updated.rowcount == 0:
+                if expected_updated_at is not None:
+                    raise ConnectionConflictError("Connection changed during health check.")
                 raise ConnectionNotFoundError(connection_id)
         return self._health(row)
 
