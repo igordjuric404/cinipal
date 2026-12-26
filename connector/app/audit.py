@@ -61,6 +61,8 @@ EVENT_MAP: dict[str, tuple[str, str, str]] = {
     "issue_click_rejected": ("investigation", "issue_click_refused", "system"),
     "issue_failed": ("investigation", "issue_failed", "system"),
     "recovery_posted": ("investigation", "recovery_posted", "agent"),
+    "scratchpad_updated": ("investigation", "scratchpad_updated", "system"),
+    "scratchpad_invalid": ("investigation", "scratchpad_invalid", "system"),
     "investigation_refused": ("investigation", "investigation_refused", "system"),
     "escalation_triggered": ("investigation", "escalation_triggered", "system"),
     "limit_check_unavailable": ("investigation", "limit_check_unavailable", "system"),

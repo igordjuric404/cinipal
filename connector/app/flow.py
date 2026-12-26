@@ -38,7 +38,7 @@ from tools.registry import (
 )
 
 from . import agent as agent_mod
-from . import access, agent, approvals, audit, budget, calls, caps, causal, kb, limits, metering, parallel_tests
+from . import access, agent, approvals, audit, budget, calls, caps, causal, kb, limits, metering, parallel_tests, scratchpad
 from . import messages as M
 from . import verify
 from .actor import ActorResult, org_approval_actor, org_user_id
@@ -196,6 +196,7 @@ class Flow:
         self.channel_settings: dict[str, dict] = {}  # channel id -> {proactive_posting, pin_summary, ...}
         self.summary_ts: dict[str, str] = {}  # channel id -> ts of the single agent summary message
         self.summary_lines: dict[str, str] = {}  # channel id -> latest text shown in the summary message
+        self.scratchpad_retries: set[tuple[str, str]] = set()  # (channel_id, turn) marked for one retry
         # Channels whose judge incident ended (judge.py) -> the text that replaces their fix buttons.
         self.ended_channels: dict[str, str] = {}
         # Set by main.py (judge.agent_failed): called with the channel id when the investigate
@@ -1439,6 +1440,13 @@ class Flow:
             recorded = store_hypotheses.record_investigate_result(
                 self.store, self.org_id, inv_id, body
             )
+            self._persist_scratchpad(
+                cid,
+                inv_id,
+                turn="investigate",
+                body=body,
+                ref_to_evidence_id=recorded.get("evidence_map") or {},
+            )
             # M07-02: when parallel mode is enabled (>1) and open hypotheses remain, test them in parallel.
             # When INVESTIGATE_MAX_PARALLEL=1, the single investigate path is unchanged.
             parallel_limit = parallel_tests.max_parallel_from_env()
@@ -2181,6 +2189,59 @@ class Flow:
         return any(ev.get("type") == "fix_executed" and (ev.get("data") or {}).get("proposal_id") == proposal_id
                    for ev in self.events.get(cid))
 
+    def _persist_scratchpad(
+        self,
+        cid: str,
+        inv_id: str | None,
+        *,
+        turn: str,
+        body: dict,
+        ref_to_evidence_id: dict[str, str] | None = None,
+    ) -> dict | None:
+        raw_sp = body.get("scratchpad")
+        if raw_sp is None or turn not in scratchpad.WRITABLE_TURNS:
+            return None
+        try:
+            saved = scratchpad.record_scratchpad(
+                self.store,
+                self.org_id,
+                incident_id=cid,
+                channel_id=cid,
+                investigation_id=inv_id,
+                turn=turn,
+                scratchpad=raw_sp,
+                ref_to_evidence_id=ref_to_evidence_id,
+            )
+            if saved is not None:
+                self.events.add(
+                    cid,
+                    "scratchpad_updated",
+                    {
+                        "turn": turn,
+                        "worker_id": saved["worker_id"],
+                        "mitigation_status": saved["mitigation_status"],
+                        "citation_count": len(saved["evidence"]),
+                    },
+                    investigation_id=inv_id,
+                )
+            return saved
+        except scratchpad.ScratchpadValidationError as exc:
+            retry_key = (cid, turn)
+            retry_marked = retry_key not in self.scratchpad_retries
+            if retry_marked:
+                self.scratchpad_retries.add(retry_key)
+            self.events.add(
+                cid,
+                "scratchpad_invalid",
+                {
+                    "turn": turn,
+                    "retry_marked": retry_marked,
+                    "reason_count": len(exc.reasons),
+                },
+                investigation_id=inv_id,
+            )
+            return None
+
     def _verify_fix(self, cid: str, inv_id: str | None, info: dict, session_id: str, verify_name: str) -> dict:
         """Resume the agent session to check the fix, and post what it found."""
         fix_res_ts = info["result_ts"]
@@ -2205,6 +2266,7 @@ class Flow:
         if inv_id:
             self._transition_session(inv_id, "idle")
         body = res.get("result") or {}
+        self._persist_scratchpad(cid, inv_id, turn="verify", body=body)
         try:
             rec_ts = self.post(cid, M.recovery_message(body), proactive=True)
             self.events.add(cid, "recovery_posted", {"message_ts": rec_ts, "result": body}, investigation_id=inv_id)
