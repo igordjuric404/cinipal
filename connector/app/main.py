@@ -327,6 +327,20 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
 
         return list_assessments(since=since)
 
+    @api.get("/incidents/{incident_id}/scratchpad")
+    def get_incident_scratchpad(incident_id: str, investigation_id: str | None = None):
+        from .scratchpad import read_scratchpad_with_citations
+
+        row = read_scratchpad_with_citations(
+            flow.store,
+            flow.org_id,
+            incident_id,
+            investigation_id=investigation_id,
+        )
+        if row is None:
+            raise HTTPException(status_code=404, detail="scratchpad not found")
+        return row
+
     @api.get("/runs/{run_id}/usage")
     def get_run_usage(run_id: str):
         try:
