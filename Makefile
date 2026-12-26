@@ -4,6 +4,12 @@ DC := docker compose
 # Every make target runs the demo, so the demo connections get write access (D22).
 export CINIPAL_DEMO_PROFILE ?= 1
 
+# Locked e2e scripts read the legacy /events endpoint without credentials. Open that
+# compatibility path only while an e2e target runs; it stays admin-only in make up.
+ifneq ($(filter e2e%,$(MAKECMDGOALS)),)
+export CINIPAL_LEGACY_EVENTS_OPEN ?= 1
+endif
+
 # make e2e AGENT=real|replay CLICK=inject|wait
 AGENT ?= real
 CLICK ?= inject

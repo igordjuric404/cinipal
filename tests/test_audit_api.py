@@ -153,6 +153,7 @@ def test_connector_legacy_channel_events_keep_old_shape_and_order(monkeypatch, t
     monkeypatch.setenv("SLACK_BOT_TOKEN", "xoxb-unit-test")
     monkeypatch.setenv("SLACK_APP_TOKEN", "xapp-unit-test")
     monkeypatch.setenv("EVENT_LOG_PATH", str(tmp_path / "events.jsonl"))
+    monkeypatch.setenv("E2E_TEST_HOOKS", "1")
     monkeypatch.setattr(WebClient, "auth_test", lambda self, **kwargs: {"ok": True, "user_id": "UBOT"})
     monkeypatch.setattr(RetentionManager, "start_background", lambda self: None)
     store = MemoryStore()

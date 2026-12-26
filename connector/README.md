@@ -26,7 +26,7 @@ Channels named `inc-preflight-...` get a one-button message instead (preflight s
 | Endpoint | Effect |
 |---|---|
 | `GET /healthz` | `{ok, socket_mode, bot_user_id, team_domain}`. 503 while Socket Mode is not connected. `GET /healthz?detail=connections` adds per-integration connected/needs-attention counts and redacted connection details. |
-| `GET /events?channel=<id>` | Event log of one incident. Without `channel`: all events. |
+| `GET /events?channel=<id>` | Legacy event log of one incident. Without `channel`: all events. Open in test mode (`E2E_TEST_HOOKS=1` or `CINIPAL_LEGACY_EVENTS_OPEN=1`); otherwise it needs an admin personal API key. |
 | `POST /test/slack-action` | Only with `E2E_TEST_HOOKS=1`. Body: a `block_actions` payload. The event `fix_approved` then has `click_source: "test-hook"`. |
 | `POST /skills` | Create a skill. Body: the bytes of a `SKILL.md`. Any upload file name is ignored. |
 | `PUT /skills/<name>/SKILL.md` | The same; 400 when the front matter `name` is not `<name>`. |

@@ -26,7 +26,7 @@ from connectors.store import PostgresConnectionStore
 from secrets_store.store import secret_repo_for_store
 from tools.registry import registry_for_store, seed_builtin_tools
 
-from . import approval_schedule, kb, legacy_import, metering, retention, retention_schedule, setup_checklist, workflow
+from . import approval_schedule, kb, legacy_events, legacy_import, metering, retention, retention_schedule, setup_checklist, workflow
 from .actor import actor_client_from_env
 from .approvals_api import router as approvals_router
 from .eventlog import EventLog
@@ -412,7 +412,8 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
         return Response(content=body, media_type="text/markdown")
 
     @api.get("/events")
-    def get_events(channel: str | None = None):
+    def get_events(request: Request, channel: str | None = None):
+        legacy_events.require_legacy_events_access(request, store, org_id)
         return events.get(channel)
 
     @api.get("/tasks")

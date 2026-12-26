@@ -31,6 +31,8 @@ services:
       # Spec 4.3.1: per-run settings.
       AGENT_MODE: ${AGENT_MODE:-real}
       E2E_TEST_HOOKS: ${E2E_TEST_HOOKS:-0}
+      # 1 only for local/e2e tests: legacy GET /events may be read without an admin API key.
+      CINIPAL_LEGACY_EVENTS_OPEN: ${CINIPAL_LEGACY_EVENTS_OPEN:-0}
       # D22: 1 (set by the Makefile and deploy/setup-vm.sh) grants the demo connections write access.
       CINIPAL_DEMO_PROFILE: ${CINIPAL_DEMO_PROFILE:-0}
       E2E_TEST_TOKEN: ${E2E_TEST_TOKEN:-}

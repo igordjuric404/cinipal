@@ -9,6 +9,15 @@ Section B (git and branches) and item 20 (nightly CI) were left out on request.
 
 ---
 
+## 2026-12-26: legacy event log test flag (M06-09)
+
+- The connector's legacy `GET /events` needs an admin personal API key outside test mode.
+  `E2E_TEST_HOOKS=1` or `CINIPAL_LEGACY_EVENTS_OPEN=1` keeps the unauthenticated read used by
+  the locked e2e scripts. The Makefile exports the compatibility flag only for `e2e*` targets;
+  `make up` and `make demo-ready` leave the endpoint admin-only.
+
+---
+
 ## 2026-12-25: setup-checklist demo override
 
 - `SETUP_CHECKLIST_DEFAULT_STATE=closed` closes the new org setup checklist at connector start.

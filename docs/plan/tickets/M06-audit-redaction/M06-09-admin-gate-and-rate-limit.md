@@ -3,7 +3,7 @@ id: M06-09
 title: Admin-only access for audit reads
 epic: M06
 priority: P1
-status: todo
+status: done
 size: S
 depends_on: [M06-08, M04-04]
 reqs: [REQ-GOV-079]
