@@ -67,6 +67,7 @@ from .policy import (
     write_refusal,
 )
 from .roles import Communicator
+from .rules import IntakeRule, default_intake_rule, match_intake_rule, should_investigate
 from .runbook import Runbooks
 from .skill_activation import skill_names_in_stream_line
 from .skills import SkillInvalid, SkillStore
@@ -76,6 +77,7 @@ from .store import alerts as store_alerts
 from .store import channel_settings as store_channel_settings
 from .store import events as store_events
 from .store import hypotheses as store_hypotheses
+from .store import intake as store_intake
 from .store import investigations as store_investigations
 from .store import knowledge as store_knowledge
 from .store import ledger as store_ledger
@@ -158,6 +160,7 @@ class Flow:
             self.connection_store = PostgresConnectionStore(self.store.database_url)
         agent_mod.set_blocked_reads_provider(self.blocked_reads)
         self.lock = threading.Lock()
+        self.created_channels: set[str] = set()
         self.seen_channels: set[str] = set()
         self.investigations: dict[tuple[str, str], str] = {}  # (channel id, thread_ts) -> investigation id
         self.session_rows: dict[str, str] = {}  # investigation id -> sessions.id
@@ -1128,18 +1131,52 @@ class Flow:
 
     # ---------- point 1: a new channel ----------
 
+    def intake_rules(self) -> list[IntakeRule]:
+        try:
+            rows = store_intake.list_intake_rules(self.store, self.org_id)
+            return [
+                IntakeRule(row["pattern"], row["channel_type"], row["action"], row["auto_deploy"], row["id"])
+                for row in rows
+            ] or [default_intake_rule(PREFIX)]
+        except Exception as e:
+            print(f"intake rule lookup failed: {M.redact(e)}", flush=True)
+            return [default_intake_rule(PREFIX)]
+
+    def _claim_channel_intake(self, cid: str) -> bool:
+        with self.lock:
+            if cid in self.seen_channels:
+                return False
+            self.seen_channels.add(cid)
+            return True
+
+    def _start_channel_investigation(self, cid: str, name: str, *, already_joined: bool = False) -> None:
+        target = self.run_preflight if name.startswith(PREFIX + "preflight-") else self.run_incident
+        if already_joined:
+            self.start(target, cid, name, True)
+        else:
+            self.start(target, cid, name)
+
     def on_channel_created(self, channel: dict) -> None:
         cid, name = channel.get("id", ""), channel.get("name", "")
-        if cid and name:
-            with self.lock:
-                self.names[cid] = name
         if not cid or not name:
             return
         with self.lock:
-            if cid in self.seen_channels:
+            self.names[cid] = name
+            if cid in self.created_channels:
                 return
-            self.seen_channels.add(cid)
-        matched_pattern = self.matching_channel_pattern(name)
+            self.created_channels.add(cid)
+
+        rules = self.intake_rules()
+        custom_rules = rules[0].id is not None
+        rule = match_intake_rule(name, rules, auto_deploy_only=True) if custom_rules else None
+        manual_rule = custom_rules and rule is None and match_intake_rule(name, rules) is not None
+        matched_pattern = rule.pattern if rule else None
+        if not custom_rules:
+            # Keep the M05-03 filter patterns (including their legacy prefix fallback).
+            matched_pattern = self.matching_channel_pattern(name)
+        elif rule is None and not manual_rule:
+            # A custom rule controls its own channels; use only explicit M05 patterns elsewhere.
+            matched_pattern = self.matching_channel_pattern(name, default_pattern="")
         auto_joined = self.channel_auto_joined(cid)
         self.events.add(
             cid,
@@ -1151,10 +1188,32 @@ class Flow:
                 "auto_join": auto_joined,
             },
         )
-        if matched_pattern is None and not auto_joined:
+        if manual_rule or (matched_pattern is None and not auto_joined):
             return
-        target = self.run_preflight if name.startswith(PREFIX + "preflight-") else self.run_incident
-        self.start(target, cid, name)
+        if not self._claim_channel_intake(cid):
+            return
+        if rule is not None and not should_investigate(rule):
+            self.start(self.join, cid)
+        else:
+            self._start_channel_investigation(cid, name)
+
+    def on_member_joined_channel(self, event: dict) -> None:
+        cid = event.get("channel")
+        if event.get("user") != self.bot_user_id or not cid:
+            return
+        with self.lock:
+            if cid in self.seen_channels:
+                return
+        try:
+            name = self.channel_name(cid)
+        except Exception as e:
+            print(f"invite channel lookup failed: {M.redact(e)}", flush=True)
+            return
+        if not name:
+            return
+        rule = match_intake_rule(name, self.intake_rules())
+        if rule is not None and should_investigate(rule) and self._claim_channel_intake(cid):
+            self._start_channel_investigation(cid, name, already_joined=True)
 
     def join(self, cid: str) -> None:
         res = self.join_manager.join_channel(self.client, cid)
@@ -1226,7 +1285,7 @@ class Flow:
             print(f"memory lookup failed: {M.redact(e)}", flush=True)
         return list(memories.values())
 
-    def run_incident(self, cid: str, name: str) -> None:
+    def run_incident(self, cid: str, name: str, already_joined: bool = False) -> None:
         judge_user = self.get_judge_starter(cid) if self.get_judge_starter else None
         actor = None
         if judge_user:
@@ -1270,7 +1329,8 @@ class Flow:
                 "trigger_source": trigger_source,
             })
             try:
-                self.join(cid)
+                if not already_joined:
+                    self.join(cid)
                 self.post(cid, M.cap_refused_message(
                     reason=cap_decision.reason or "cap_monthly",
                     resets_at_iso=resets_iso,
@@ -1332,7 +1392,8 @@ class Flow:
             })
             refusal_text = limits.format_refusal_text(decision)
             try:
-                self.join(cid)
+                if not already_joined:
+                    self.join(cid)
             except Exception as e:
                 print(f"join before refusal notice failed: {M.redact(e)}", flush=True)
             if trigger_class == "human" and judge_user:
@@ -1386,7 +1447,8 @@ class Flow:
                 investigation_id=inv_id,
             )
             try:
-                self.join(cid)
+                if not already_joined:
+                    self.join(cid)
             except Exception as e:
                 print(f"join before budget refusal notice failed: {M.redact(e)}", flush=True)
             try:
@@ -1434,7 +1496,8 @@ class Flow:
             self.store, self.org_id, inv_id, "sandbox", {"volume_name": volume_name}
         )
         try:
-            self.join(cid)
+            if not already_joined:
+                self.join(cid)
             self.post(cid, M.ack_message(), proactive=True)
             alert_text, alert_route = self.wait_for_alert(cid)
             alert_text = alert_text or f"(no alert message found in {ALERT_WAIT_SECONDS} s) channel {name}"
@@ -2756,17 +2819,17 @@ class Flow:
     def default_slack_channel_pattern(self) -> str:
         return default_channel_pattern(PREFIX)
 
-    def slack_channel_patterns(self) -> list[str]:
-        default = self.default_slack_channel_pattern()
+    def slack_channel_patterns(self, *, default_pattern: str | None = None) -> list[str]:
+        default = self.default_slack_channel_pattern() if default_pattern is None else default_pattern
         try:
             return store_alerts.list_channel_patterns(self.store, self.org_id, default_pattern=default)
         except Exception as e:
             print(f"alert-filter channel pattern lookup failed: {M.redact(e)}", flush=True)
             return [default]
 
-    def matching_channel_pattern(self, name: str) -> str | None:
-        for pattern in self.slack_channel_patterns():
-            if channel_pattern_matches(pattern, name):
+    def matching_channel_pattern(self, name: str, *, default_pattern: str | None = None) -> str | None:
+        for pattern in self.slack_channel_patterns(default_pattern=default_pattern):
+            if pattern and channel_pattern_matches(pattern, name):
                 return pattern
         return None
 
@@ -3664,9 +3727,10 @@ class Flow:
 
     # ---------- preflight (spec 6, preflight step 3 and 4) ----------
 
-    def run_preflight(self, cid: str, name: str) -> None:
+    def run_preflight(self, cid: str, name: str, already_joined: bool = False) -> None:
         try:
-            self.join(cid)
+            if not already_joined:
+                self.join(cid)
             ts = self.post(cid, M.preflight_message(), proactive=False)
             self.events.add(cid, "preflight_posted", {"message_ts": ts})
         except Exception as e:
