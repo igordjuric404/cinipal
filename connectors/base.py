@@ -70,6 +70,10 @@ class ConnectorPlugin(ABC):
     def tools(self) -> list[ToolDef]:
         """Declare tools this plugin can expose through the tool server."""
 
+    def test_query(self) -> tuple[str, Mapping[str, Any]] | None:
+        """Return a fixed read tool and arguments, if this plugin supports setup checks."""
+        return None
+
     def webhook_parsers(self) -> dict[str, Any]:
         """Declare webhook parsers by event type. Plugins without webhooks return an empty mapping."""
         return {}

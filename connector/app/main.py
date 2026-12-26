@@ -4,6 +4,8 @@ import hmac
 import os
 import sys
 import uuid
+from functools import partial
+from threading import Event, Thread
 
 import uvicorn
 from fastapi import Body, FastAPI, HTTPException, Request
@@ -14,6 +16,10 @@ from slack_bolt.request import BoltRequest
 from slack_sdk import WebClient
 
 from connectors.demo import ensure_builtin_connections_for_store
+from connectors.health import check_connections, health_period_s, request_health_checks, run_health_checks
+from connectors.service import ConnectionService
+from connectors.store import PostgresConnectionStore
+from secrets_store.store import secret_repo_for_store
 from tools.registry import registry_for_store, seed_builtin_tools
 
 from . import kb, legacy_import, metering, workflow
@@ -382,7 +388,19 @@ def main() -> None:
     handler.connect()  # does not block; the HTTP server keeps the process alive
     judge.start()      # the start message in #incidents, then the watchdog (a thread)
     port = int(os.environ.get("CONNECTOR_PORT") or os.environ.get("HTTP_PORT") or "8070")
-    uvicorn.run(api, host="0.0.0.0", port=port)
+    service_key = os.environ.get("CINIPAL_CONNECTOR_SERVICE_KEY", "").strip()
+    if service_key:
+        check = partial(request_health_checks, os.environ.get("CINIPAL_CONTROL_URL") or "http://web:3100", service_key)
+    else:
+        service = ConnectionService(PostgresConnectionStore(database_url), None, secret_repo=secret_repo_for_store(store))
+        check = partial(check_connections, service)
+    stop = Event()
+    health_worker = Thread(target=run_health_checks, args=(check, stop, health_period_s()), daemon=True)
+    health_worker.start()
+    try:
+        uvicorn.run(api, host="0.0.0.0", port=port)
+    finally:
+        stop.set()
 
 
 if __name__ == "__main__":

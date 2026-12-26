@@ -29,6 +29,7 @@ from starlette.routing import Mount, Route
 
 from connector.app.store import DEFAULT_ORG_ID, MemoryStore, PostgresStore
 from connector.app.store.migrate import apply_migrations
+from connectors.store import ConnectionConflictError, PostgresConnectionStore, parse_destination_url
 from gateway.http import EgressConfig
 from tools.policy_resolve import TaskOverride
 from tools.registry import ToolPermission, ToolRegistryBase, registry_for_store
@@ -36,6 +37,8 @@ from tools.server import (
     BUILTIN_LOKI_CONNECTION_ID,
     BUILTIN_PROM_CONNECTION_ID,
     ToolServer,
+    _default_loki_url,
+    _default_prom_url,
     register_builtin_read_tools,
 )
 
@@ -193,16 +196,29 @@ def create_default_app() -> Starlette:
     if dsn:
         apply_migrations(dsn)
         store = PostgresStore(dsn)
-        with store.connection() as conn:
-            for connection_id, name in (
-                (BUILTIN_LOKI_CONNECTION_ID, "loki"),
-                (BUILTIN_PROM_CONNECTION_ID, "prometheus"),
-            ):
-                conn.execute(
-                    """INSERT INTO connections (id, org_id, name, plugin)
-                       VALUES (%s, %s, %s, %s) ON CONFLICT (id) DO NOTHING""",
-                    (connection_id, default_org, name, name),
+        connections = PostgresConnectionStore(dsn)
+        for connection_id, name, base_url in (
+            (BUILTIN_LOKI_CONNECTION_ID, "loki", _default_loki_url()),
+            (BUILTIN_PROM_CONNECTION_ID, "prometheus", _default_prom_url()),
+        ):
+            row = connections.get_connection(connection_id, org_id=default_org)
+            if row is None:
+                try:
+                    row = connections.create_connection(
+                        default_org, name, name, (), {"base_url": base_url}, connection_id=connection_id,
+                    )
+                except ConnectionConflictError:
+                    row = connections.get_connection(connection_id, org_id=default_org)
+                    if row is None:
+                        raise
+            if not row.config:
+                row = connections.update_connection(
+                    row.id, default_org, name=row.name, plugin=row.plugin, environments=row.environments,
+                    config={"base_url": base_url}, status=row.status,
                 )
+            if row.config.get("base_url") == base_url and connections.destination_for(default_org, row.id, base_url) is None:
+                host, port, scheme = parse_destination_url(base_url)
+                connections.add_destination(default_org, row.id, host=host, port=port, scheme=scheme, approved_by=default_org)
     else:
         store = MemoryStore()
     registry: ToolRegistryBase = registry_for_store(store)

@@ -275,7 +275,7 @@ def test_orders_sync_config_schema_is_valid_and_enforced():
 
 def test_orders_sync_plugin_declares_write_tools_and_no_webhook_parsers():
     plugin = OrdersSyncPlugin()
-    declarations = plugin.tools()
+    declarations = [item for item in plugin.tools() if item.kind == "write"]
 
     assert len(declarations) == 6
     assert {item.name for item in declarations} == {

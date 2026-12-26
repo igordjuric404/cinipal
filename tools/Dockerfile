@@ -17,6 +17,7 @@ COPY connectors/ /app/connectors/
 COPY secrets_store/ /app/secrets_store/
 COPY gateway/ /app/gateway/
 COPY connector/ /app/connector/
+COPY connector/app/ /app/app/
 COPY db/ /app/db/
 COPY --from=query-parser /usr/local/bin/node /usr/local/bin/node
 COPY --from=query-parser /parser/node_modules /opt/query-parser/node_modules

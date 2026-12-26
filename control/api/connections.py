@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, Field
 
 from api.errors import ApiError, ErrorCode
+from connectors.health import check_connections, health_badge, health_period_s
 from connectors.service import ConnectionValidationError
 from connectors.store import (
     ConnectionConflictError,
@@ -25,9 +26,21 @@ from secrets_store.store import secret_repo_for_store
 
 from ..authz import require
 from ..store import User
+from .slack_actor import require_connector_service_key
 
 log = logging.getLogger("cinipal.control")
 router = APIRouter(prefix="/connections")
+internal_router = APIRouter()
+INTERNAL_HEALTH_PATH = "/api/v1/internal/connections/health"
+
+
+@internal_router.post(INTERNAL_HEALTH_PATH, dependencies=[Depends(require_connector_service_key)])
+def refresh_connection_health(request: Request):
+    service = request.app.state.connection_service
+    if service is None:
+        raise ApiError(ErrorCode.unavailable, "The connection health service is not configured.")
+    check_connections(service)
+    return {"ok": True}
 
 
 class ConnectionCreateRequest(BaseModel):
@@ -67,7 +80,7 @@ def _connection_store(request: Request):
 def _connection_parts(request: Request):
     store = _connection_store(request)
     service = getattr(request.app.state, "connection_service", None)
-    if service is None:
+    if service is None or service.secret_store is None:
         raise ApiError(ErrorCode.unavailable, "The connection credential service is not configured.")
     return store, service
 
@@ -163,14 +176,50 @@ def get_connection(connection_id: str, request: Request,
                    user: User = Depends(require("connections.manage"))):
     """One connection with its scope text and latest health; never credentials."""
     store = _connection_store(request)
+    row = _get_connection(store, user.org_id, connection_id)
+    return _serialize_connection(row, store.latest_health(user.org_id, row.id))
+
+
+def _get_connection(store, org_id: str, connection_id: str) -> ConnectionRecord:
     try:
         normalized_id = str(uuid.UUID(connection_id))
     except ValueError:
         raise ApiError(ErrorCode.invalid_argument, "Invalid connection id.") from None
-    row = store.get_connection(normalized_id, org_id=user.org_id)
+    row = store.get_connection(normalized_id, org_id=org_id)
     if row is None:
         raise ApiError(ErrorCode.not_found, "Connection not found.")
-    return _serialize_connection(row, store.latest_health(user.org_id, row.id))
+    return row
+
+
+@router.get("/{connection_id}/health")
+def get_connection_health(connection_id: str, request: Request,
+                          user: User = Depends(require("connections.manage"))):
+    store = _connection_store(request)
+    row = _get_connection(store, user.org_id, connection_id)
+    health = store.latest_health(user.org_id, row.id)
+    return {
+        "ok": health.ok if health else None,
+        "checked_at": health.checked_at.isoformat() if health else None,
+        "detail_redacted": health.detail_redacted if health else None,
+        "badge": health_badge(health, request.app.state.sessions.clock(), health_period_s()),
+    }
+
+
+@router.post("/{connection_id}/test-query")
+def run_connection_test_query(connection_id: str, request: Request,
+                             user: User = Depends(require("connections.manage"))):
+    row = _get_connection(_connection_store(request), user.org_id, connection_id)
+    if row.status != "healthy":
+        raise ApiError(ErrorCode.precondition_failed, "Connection must be healthy before running a test query.")
+    check = request.app.state.connection_test_query
+    if check is None:
+        raise ApiError(ErrorCode.unavailable, "The connection test-query service is not configured.")
+    try:
+        return check(user.org_id, row.id, user.id)
+    except KeyError:
+        raise ApiError(ErrorCode.not_found, "Connection not found.") from None
+    except PermissionError:
+        raise ApiError(ErrorCode.precondition_failed, "Test query is not available for this connection.") from None
 
 
 @router.post("/{connection_id}/rotate")
