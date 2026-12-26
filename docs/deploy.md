@@ -139,7 +139,7 @@ sudo systemctl start docker
 
 Postgres stores sensitive columns encrypted with AES-256-GCM through the shared `common/crypto.py` module and the `org_keys` table:
 - **Key hierarchy:** one versioned 256-bit DEK per org in `org_keys.wrapped_dek`, wrapped with RFC 3394 AES-256 key wrap by the KEK.
-- **KEK source:** `CINIPAL_KMS_KEY_ID` selects the KMS adapter; otherwise `CINIPAL_KEK_FILE` loads (or creates with mode `0600`) a 32-byte key file outside the repository. Mount the KEK only into the control-plane service (`control/compose.yml`); `cinipal-agent` containers never mount the KEK path or any volume holding it.
+- **KEK source:** `CINIPAL_KMS_KEY_ID` selects the KMS adapter; otherwise `CINIPAL_KEK_FILE` loads (or creates with mode `0600`) a 32-byte key file outside the repository. Mount the KEK only into the control-plane service (`control/compose.yml`), the connector that runs the action executor (`connector/compose.yml`) and the tool server (`tools/compose.yml`), which adds MCP auth headers; `cinipal-agent` containers never mount the KEK path or any volume holding it.
 - **Per-record protection:** fresh 96-bit random nonce per encryption and canonical `(org_id, purpose, record_id)` Additional Authenticated Data (AAD).
 - **O(1) key rotation:** rotating the KEK re-wraps `org_keys.wrapped_dek` in place without re-encrypting stored ciphertext rows; rotating an org DEK activates a new version while keeping previous DEKs readable.
 - **Covered columns:** `secrets.ciphertext` (integration credentials) plus customer/tool text columns (`evidence.query_text_ciphertext`, `evidence.result_ciphertext`, `ledger_entries.payload_ciphertext`, `events.data_ciphertext`).

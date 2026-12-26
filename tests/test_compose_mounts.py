@@ -100,8 +100,10 @@ def test_no_agent_compose_service_mounts_kek_or_shares_kek_volume() -> None:
                         )
                         assert vol.endswith(":ro"), f"KEK mount in {svc_name} must be read-only: {vol}"
 
-    # Only the control plane and the service hosting the action executor mount the KEK.
-    assert kek_holding_services == ["connector/compose.yml:connector", "control/compose.yml:web"]
+    # Only the control plane, the action executor's service and the tool server (M02-14) mount the KEK.
+    assert sorted(kek_holding_services) == [
+        "connector/compose.yml:connector", "control/compose.yml:web", "tools/compose.yml:tools",
+    ]
 
 
 def test_deploy_doc_documents_host_disk_encryption_and_check_script() -> None:
