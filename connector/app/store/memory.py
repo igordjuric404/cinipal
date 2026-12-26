@@ -30,6 +30,8 @@ class MemoryDatabase:
         self.alert_write_enabled: dict[tuple[str, str], bool] = {}
         self.alerts: dict[str, dict] = {}
         self.alert_filters: dict[str, dict] = {}
+        self.intake_rules: dict[str, dict] = {}
+        self.intake_join_tokens: dict[str, dict] = {}
         self.tool_overrides = InMemoryToolOverrides(self)
         self.sessions: dict[str, dict] = {}
         self.proposals: dict[str, dict] = {}

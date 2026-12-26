@@ -15,6 +15,8 @@ from slack_bolt import App
 from slack_bolt.adapter.socket_mode import SocketModeHandler
 from slack_bolt.request import BoltRequest
 from slack_sdk import WebClient
+from slack_sdk.errors import SlackApiError
+from starlette.concurrency import run_in_threadpool
 
 from connectors.demo import DEFAULT_ORDERS_SYNC_URL, ensure_builtin_connections_for_store, execution_secret_store
 from connectors.health import check_connections, health_period_s, request_health_checks, run_health_checks
@@ -37,6 +39,7 @@ from .skills import SkillInvalid, SkillStore, validate_name
 from .skills_api import skills_router
 from .store import DEFAULT_ORG_ID, PostgresStore, database_url_from_env, migrate
 from .store import feedback as store_feedback
+from .store import intake as store_intake
 from .store import investigations as store_investigations
 from .store import knowledge as store_knowledge
 
@@ -135,10 +138,9 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
         if (event or {}).get("thread_ts"):
             flow.start(flow.on_investigation_reply, event)
 
-    # Events we get but do not use. A handler stops Bolt warnings.
     @app.event("member_joined_channel")
-    def on_member_joined():
-        pass
+    def on_member_joined(event):
+        flow.on_member_joined_channel(event or {})
 
     # A question to the bot. Bolt acks the event; on_mention only posts "Looking..." and starts a thread.
     @app.event("app_mention")
@@ -301,6 +303,32 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
     api = FastAPI()
     api.include_router(approvals_router(flow))
     api.include_router(skills_router(SkillStore(store, org_id)))
+
+    @api.post("/hooks/channel-join")
+    async def channel_join(request: Request):
+        parts = request.headers.get("authorization", "").split()
+        if (
+            len(parts) != 2 or parts[0].lower() != "bearer"
+            or not await run_in_threadpool(store_intake.verify_join_token, store, org_id, parts[1])
+        ):
+            raise HTTPException(status_code=401, detail="Invalid bearer token")
+        try:
+            body = await request.json()
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid JSON") from None
+        cid = body.get("channelId") if isinstance(body, dict) else None
+        if not isinstance(cid, str) or not cid.strip() or body.get("channelType") != "incident":
+            raise HTTPException(status_code=400, detail="Expected channelId and channelType=incident")
+        cid = cid.strip()
+        try:
+            await run_in_threadpool(flow.join, cid)
+        except SlackApiError:
+            raise HTTPException(status_code=502, detail="Slack could not join the channel") from None
+        await run_in_threadpool(
+            events.add, cid, "channel_seen",
+            {"source": "channel_join_webhook", "channel_id": cid, "channel_type": "incident"},
+        )
+        return {"ok": True, "channelId": cid, "channelType": "incident"}
 
     @api.get("/healthz")
     def healthz():
