@@ -21,7 +21,7 @@ from urllib.parse import urlencode
 
 from slack_sdk import WebClient
 
-from common.alert_filters import channel_pattern_matches, default_channel_pattern
+from common.alert_filters import FILTER_ROUTE_BLOCK, channel_pattern_matches, default_channel_pattern
 from connectors.demo import DEFAULT_ORDERS_SYNC_URL, ensure_builtin_connections_for_store
 from connectors.store import ConnectionRecord, DestinationNotApprovedError, PostgresConnectionStore
 from secrets_store import SecretStore
@@ -1144,7 +1144,7 @@ class Flow:
 
     # ---------- points 2 to 5: investigate ----------
 
-    def wait_for_alert(self, cid: str) -> str:
+    def wait_for_alert(self, cid: str) -> tuple[str, dict]:
         """Point 2: wait up to 20 s for the first message of the incident tool."""
         deadline = time.time() + ALERT_WAIT_SECONDS
         while time.time() < deadline:
@@ -1154,9 +1154,22 @@ class Flow:
                     continue
                 if m.get("user") == self.bot_user_id:
                     continue
-                return m.get("text", "")
+                for block in m.get("blocks") or ():
+                    key, _, route = block.get("block_id", "").partition(":")
+                    if key != FILTER_ROUTE_BLOCK:
+                        continue
+                    fid, _, level = route.partition(":")
+                    if level in ("investigate", "handle_pages"):
+                        try:
+                            fid = str(uuid.UUID(fid))
+                        except ValueError:
+                            continue
+                        return m.get("text", ""), {
+                            "filter_id": fid, "filter_level": level, "deep_path": level == "handle_pages",
+                        }
+                return m.get("text", ""), {}
             time.sleep(2)
-        return ""
+        return "", {}
 
     def linked_runbook_input(self, alert_text: str) -> dict | None:
         """The alert-linked runbook for an investigate input, capped per file at 20,000 chars."""
@@ -1404,9 +1417,10 @@ class Flow:
         try:
             self.join(cid)
             self.post(cid, M.ack_message(), proactive=True)
-            alert_text = self.wait_for_alert(cid) or f"(no alert message found in {ALERT_WAIT_SECONDS} s) channel {name}"
+            alert_text, alert_route = self.wait_for_alert(cid)
+            alert_text = alert_text or f"(no alert message found in {ALERT_WAIT_SECONDS} s) channel {name}"
             store_ledger.append_ledger_entry(
-                self.store, self.org_id, inv_id, "message", {"role": "alert", "text": alert_text}
+                self.store, self.org_id, inv_id, "message", {"role": "alert", "text": alert_text, **alert_route}
             )
             status_ts = self.ensure_summary(cid, "Starting the investigation...", investigation_id=inv_id)
         except Exception as e:
@@ -1434,6 +1448,7 @@ class Flow:
             alert_text=alert_text,
             status_ts=status_ts,
             session_row_id=sess["id"],
+            alert_route=alert_route,
         ).get_result()
 
     def _run_investigate_step(
@@ -1444,6 +1459,7 @@ class Flow:
         status_ts: str,
         inv_id: str,
         step_run: dict,
+        alert_route: dict | None = None,
     ) -> dict:
         if step_run.get("attempt", 1) > 1:
             agent.remove_volume_agents(agent.state_volume(cid))
@@ -1469,6 +1485,7 @@ class Flow:
             "available_actions": available_actions,
             "available_skills": self.skill_discovery_block(),
             "instruction_layers": self.instruction_layers(cid, inv_id),
+            **(alert_route or {}),
         }
         alert_name = kb.alert_rule_from_text(alert_text)
         if alert_name:
@@ -1484,6 +1501,7 @@ class Flow:
             "linked_runbook_path": linked_runbook.get("path") if linked_runbook else None,
             "linked_runbook_text": linked_runbook.get("text") if linked_runbook else "",
             "memories": memories,
+            **(alert_route or {}),
             "instruction_layers": [
                 {"layer": block["layer"], "sha256": store_knowledge.sha256_text(block["body"])}
                 for block in input_obj["instruction_layers"]
@@ -2669,13 +2687,12 @@ class Flow:
         return default_channel_pattern(PREFIX)
 
     def slack_channel_patterns(self) -> list[str]:
-        """Configured alert-filter channel patterns, falling back to the legacy prefix pattern."""
+        default = self.default_slack_channel_pattern()
         try:
-            patterns = store_alerts.list_channel_patterns(self.store, self.org_id)
+            return store_alerts.list_channel_patterns(self.store, self.org_id, default_pattern=default)
         except Exception as e:
             print(f"alert-filter channel pattern lookup failed: {M.redact(e)}", flush=True)
-            patterns = []
-        return patterns or [self.default_slack_channel_pattern()]
+            return [default]
 
     def matching_channel_pattern(self, name: str) -> str | None:
         for pattern in self.slack_channel_patterns():

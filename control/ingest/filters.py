@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from common.alert_filters import DEFAULT_CHANNEL_PATTERN, filter_matches
+from common.alert_filters import DEFAULT_CHANNEL_PATTERN, conditions_match, filter_matches
 
 from .store import AlertConnection, AlertFilter
 
@@ -18,6 +18,8 @@ class AlertFilterDecision:
     slack_channel_pattern: str
     matched: bool
     defaulted: bool = False
+    level: str | None = None
+    matched_ids: tuple[str, ...] = ()
 
 
 def evaluate_alert_filters(
@@ -27,24 +29,7 @@ def evaluate_alert_filters(
     labels: dict[str, Any],
     source_id: str = "",
 ) -> AlertFilterDecision:
-    """Apply the first matching filter in position order.
-
-    With no configured filters, the connection's M05-02 `auto_investigate` boolean remains
-    the backward-compatible default (true for the demo connection). Once any filter exists,
-    an alert matching none of them is manual-only (`investigable`). A matching filter with
-    `auto_investigate = false` is manual-only too.
-    """
-    if not filters:
-        auto = bool(connection.auto_investigate)
-        return AlertFilterDecision(
-            filter=None,
-            auto_investigate=auto,
-            investigable=not auto,
-            slack_channel_pattern=DEFAULT_CHANNEL_PATTERN,
-            matched=False,
-            defaulted=True,
-        )
-
+    """Count every match but route on the first one in position order."""
     ordered = sorted(
         filters,
         key=lambda f: (f.position, f.created_at.isoformat() if f.created_at else "", f.id),
@@ -53,26 +38,35 @@ def evaluate_alert_filters(
     if source == "custom" and connection.kind not in ("generic", "channel"):
         # Rows created before M05-02 have source='custom' even when their kind names the source.
         source = connection.kind
-    for filt in ordered:
-        if filter_matches(
-            filt.match,
-            labels=labels,
-            name=source_id,
-            source=source,
-        ):
-            auto = bool(filt.auto_investigate)
-            return AlertFilterDecision(
-                filter=filt,
-                auto_investigate=auto,
-                investigable=not auto,
-                slack_channel_pattern=filt.slack_channel_pattern or DEFAULT_CHANNEL_PATTERN,
-                matched=True,
-            )
+    matched = [
+        filt for filt in ordered
+        if (
+            conditions_match(filt.conditions, labels=labels, name=source_id)
+            if filt.conditions is not None
+            else filter_matches(filt.match, labels=labels, name=source_id, source=source)
+        )
+    ]
+    if matched:
+        first = matched[0]
+        level = first.level
+        return AlertFilterDecision(
+            filter=first,
+            auto_investigate=level != "off",
+            investigable=level == "off",
+            slack_channel_pattern=first.slack_channel_pattern or DEFAULT_CHANNEL_PATTERN,
+            matched=True,
+            level=level,
+            matched_ids=tuple(filt.id for filt in matched),
+        )
 
+    defaulted = not any(filt.conditions is None for filt in filters)
+    auto = defaulted and connection.auto_investigate
     return AlertFilterDecision(
         filter=None,
-        auto_investigate=False,
-        investigable=True,
+        auto_investigate=auto,
+        investigable=not auto,
         slack_channel_pattern=DEFAULT_CHANNEL_PATTERN,
         matched=False,
+        defaulted=defaulted,
+        level="investigate" if auto else None,
     )

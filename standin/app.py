@@ -133,6 +133,7 @@ def _hhmmss(ts: str) -> str:
 
 
 CONNECTOR_URL = os.environ.get("CONNECTOR_URL", "http://connector:8070")
+FILTER_ROUTE_BLOCK = "cinipal_alert_filter"
 
 
 def forward_to_control_ingest(body: dict) -> dict | None:
@@ -164,24 +165,23 @@ def forward_to_control_ingest(body: dict) -> dict | None:
         return None
 
 
-def should_open_incident(alert: dict, ingest_result: dict | None) -> bool:
-    """Whether the control plane's first matching alert filter auto-investigates this alert.
-
-    When ingestion is not configured or unavailable, keep the historical demo behavior and
-    open a channel. Once ingestion answered, its per-alert decision is authoritative.
-    """
+def alert_filter_route(alert: dict, ingest_result: dict | None) -> dict:
+    """Find the control plane's routing decision, if ingestion was available."""
     if not isinstance(ingest_result, dict):
-        return True
+        return {}
     rows = ingest_result.get("alerts")
     if not isinstance(rows, list):
-        return True
-    fingerprint = str(alert.get("fingerprint") or "")
+        return {}
+    fingerprint = str(alert.get("fingerprint") or (alert.get("labels") or {}).get("alertname") or "").strip()
     row = next((r for r in rows if isinstance(r, dict) and str(r.get("fingerprint") or "") == fingerprint), None)
     if row is None and fingerprint:
         row = next((r for r in rows if isinstance(r, dict) and str(r.get("source_id") or "") == fingerprint), None)
-    if row is None:
-        return True
-    return bool(row.get("auto_investigate", True))
+    return row or {}
+
+
+def should_open_incident(alert: dict, ingest_result: dict | None) -> bool:
+    route = alert_filter_route(alert, ingest_result)
+    return route.get("filter_level") != "off" and bool(route.get("auto_investigate", True))
 
 
 def _esc(text: str) -> str:
@@ -260,11 +260,14 @@ def incident_blocks(inc: dict, outcome: dict | None = None) -> list:
         f":label: *Team*: `Orders Platform`",
     ])
     emoji = ":white_check_mark:" if resolved else ":fire:"
+    divider = {"type": "divider"}
+    if inc.get("filter_id") and inc.get("filter_level"):
+        divider["block_id"] = f"{FILTER_ROUTE_BLOCK}:{inc['filter_id']}:{inc['filter_level']}"
     return [
         {"type": "header", "block_id": "incident_title",
          "text": {"type": "plain_text", "text": f"{emoji} {inc['alert']}", "emoji": True}},
         {"type": "section", "block_id": "incident_alert", "text": {"type": "mrkdwn", "text": summary}},
-        {"type": "divider"},
+        divider,
         {"type": "section", "block_id": "incident_fields", "text": {"type": "mrkdwn", "text": fields}},
         {"type": "divider"},
         {"type": "actions", "block_id": "incident_buttons", "elements": [
@@ -293,7 +296,8 @@ def save_number(n: int) -> None:
     os.replace(tmp, COUNTER_PATH)
 
 
-def open_incident(alert: dict, items: list) -> None:
+def open_incident(alert: dict, items: list, *, filter_id: str | None = None,
+                  filter_level: str | None = None) -> None:
     name = alert.get("labels", {}).get("alertname", "alert")
     short = re.sub(r"[^a-z0-9]+", "", name.lower())[:40] or "alert"
     os.makedirs(os.path.dirname(STATE_PATH) or ".", exist_ok=True)
@@ -328,6 +332,8 @@ def open_incident(alert: dict, items: list) -> None:
         "started": _hhmmss(alert.get("startsAt", "")),
         "lead": lead,
     }
+    if filter_id:
+        inc.update(filter_id=filter_id, filter_level=filter_level, deep_path=filter_level == "handle_pages")
     resp = client.chat_postMessage(channel=cid, text=alert_text(alert), blocks=incident_blocks(inc))
     inc["alert_ts"] = resp["ts"]
     client.conversations_setTopic(channel=cid, topic="Status: investigating")
@@ -396,7 +402,8 @@ async def alert(request: Request):
             fp = a.get("fingerprint", "")
             open_inc = next((i for i in items if i["fingerprint"] == fp and not i["resolved_at"]), None)
             if a.get("status") == "firing" and open_inc is None and should_open_incident(a, ingest_result):
-                open_incident(a, items)
+                route = alert_filter_route(a, ingest_result)
+                open_incident(a, items, filter_id=route.get("filter_id"), filter_level=route.get("filter_level"))
             elif a.get("status") == "resolved" and open_inc is not None:
                 resolve_incident(open_inc)
                 open_inc["alert_stopped"] = True
