@@ -59,6 +59,8 @@ class ConnectorPlugin(ABC):
 
     plugin_id: str = ""
     config_schema: Mapping[str, Any] = {"type": "object", "additionalProperties": False}
+    # The exact scope or role the integration needs. Required when a tool writes.
+    scope_text: str = ""
 
     @abstractmethod
     def health(self, config: Mapping[str, Any], secrets: SecretValues) -> HealthResult:
@@ -67,6 +69,10 @@ class ConnectorPlugin(ABC):
     @abstractmethod
     def tools(self) -> list[ToolDef]:
         """Declare tools this plugin can expose through the tool server."""
+
+    def test_query(self) -> tuple[str, Mapping[str, Any]] | None:
+        """Return a fixed read tool and arguments, if this plugin supports setup checks."""
+        return None
 
     def webhook_parsers(self) -> dict[str, Any]:
         """Declare webhook parsers by event type. Plugins without webhooks return an empty mapping."""
@@ -273,6 +279,12 @@ def validate_plugin_config(plugin: ConnectorPlugin, config: Mapping[str, Any]) -
     if errors:
         raise ConfigValidationError("invalid connection config: " + "; ".join(errors))
     return config
+
+
+def validate_plugin_scope(plugin: ConnectorPlugin) -> None:
+    """A write-capable plugin must say which scope or role it needs (REQ-DEP-221)."""
+    if not plugin.scope_text.strip() and any(tool.kind == "write" for tool in plugin.tools()):
+        raise ConfigValidationError(f"plugin {plugin.plugin_id} can write but has no scope_text")
 
 
 def secret_texts(secrets: SecretValues) -> list[str]:

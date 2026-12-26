@@ -15,7 +15,7 @@ from starlette.routing import Match
 
 from api.errors import ApiError, ErrorCode, error_response, register_error_handlers
 
-from .api import actions, analytics, auth, connections, keys, mcp, slack_actor, users
+from .api import actions, alert_connections, analytics, auth, connections, keys, mcp, slack_actor, users
 from .api import events as events_api
 from .api import limits as limits_api
 from .api import sessions as sessions_api
@@ -24,6 +24,7 @@ from .api import usage_settings as usage_settings_api
 from .audit import is_v1_api_path, record_api_request
 from .auth import allowed_methods_for_request, enforce_request_auth, is_public_api_path
 from .ingest import alerts as alerts_ingest
+from .ingest import channels as channels_ingest
 from .ingest.store import AlertStore, MemoryAlertStore, PostgresAlertStore
 from .oidc import OidcClient
 from .ratelimit import MemoryRateLimiter, PostgresRateLimiter, RateLimiter
@@ -66,7 +67,9 @@ def create_app(settings: Settings, store: AuthStore, org_id: str, *, oidc: OidcC
                events_rate_limiter: RateLimiter | None = None,
                routers: Sequence[APIRouter] = (), limit_store=None, audit_store=None,
                secret_store=None, connection_store=None, connection_service=None,
-               alert_store: AlertStore | None = None, on_alert_ingested=None) -> FastAPI:
+               connection_test_query=None,
+               alert_store: AlertStore | None = None, on_alert_ingested=None,
+               slack_client=None) -> FastAPI:
     oidc = oidc or OidcClient(settings)
     sessions = SessionService(settings, store, oidc, clock)
     rate_limiter = rate_limiter or MemoryRateLimiter()
@@ -95,15 +98,19 @@ def create_app(settings: Settings, store: AuthStore, org_id: str, *, oidc: OidcC
     app.state.secret_store = secret_store
     app.state.connection_store = connection_store
     app.state.connection_service = connection_service
+    app.state.connection_test_query = connection_test_query
     app.state.alert_store = alert_store if alert_store is not None else _default_alert_store(store)
     app.state.on_alert_ingested = on_alert_ingested
+    app.state.slack_client = slack_client
     register_error_handlers(app)
 
     @app.middleware("http")
     async def protect(request: Request, call_next):
         if (
             request.url.path.startswith(slack_actor.INTERNAL_SLACK_PREFIX)
+            or request.url.path == connections.INTERNAL_HEALTH_PATH
             or request.url.path.startswith(alerts_ingest.HOOKS_ALERTS_PREFIX)
+            or request.url.path.startswith(channels_ingest.HOOKS_CHANNELS_PREFIX)
         ):
             response = await call_next(request)
         else:
@@ -151,6 +158,7 @@ def create_app(settings: Settings, store: AuthStore, org_id: str, *, oidc: OidcC
     app.include_router(auth.router)
     app.include_router(connections.router)
     app.include_router(connections.router, prefix="/api/v1")
+    app.include_router(connections.internal_router)
     app.include_router(keys.router)
     app.include_router(users.router)
     app.include_router(limits_api.router)
@@ -163,7 +171,9 @@ def create_app(settings: Settings, store: AuthStore, org_id: str, *, oidc: OidcC
     app.include_router(usage_settings_api.router)
     app.include_router(mcp.router)
     app.include_router(mcp.well_known_router)
+    app.include_router(alert_connections.router)
     app.include_router(alerts_ingest.router)
+    app.include_router(channels_ingest.router)
     for router in routers:
         app.include_router(router)
     _serve_web(app, settings.web_dist)

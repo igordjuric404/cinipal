@@ -4,6 +4,8 @@ import hmac
 import os
 import sys
 import uuid
+from functools import partial
+from threading import Event, Thread
 
 import uvicorn
 from fastapi import Body, FastAPI, HTTPException, Request
@@ -14,6 +16,10 @@ from slack_bolt.request import BoltRequest
 from slack_sdk import WebClient
 
 from connectors.demo import ensure_builtin_connections_for_store
+from connectors.health import check_connections, health_period_s, request_health_checks, run_health_checks
+from connectors.service import ConnectionService
+from connectors.store import PostgresConnectionStore
+from secrets_store.store import secret_repo_for_store
 from tools.registry import registry_for_store, seed_builtin_tools
 
 from . import kb, legacy_import, metering, workflow
@@ -63,8 +69,6 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
         database_url = database_url_from_env()
         migrate.apply_migrations(database_url)
         store = PostgresStore(database_url)
-    if not store.is_memory and os.environ.get("CINIPAL_DISABLE_DBOS", "") != "1":
-        workflow.init_dbos(store.database_url)
     if actor_client is None:
         actor_client = actor_client_from_env()
     event_log_path = os.environ.get("EVENT_LOG_PATH", "/data/events.jsonl")
@@ -92,9 +96,15 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
     # Feature D2: the judge button in #incidents (connector/app/judge.py).
     # At every end of a judge incident, the fix buttons of its channel stop working; a failed
     # investigate turn ends the judge incident at once.
-    judge = JudgeButton(app.client, auth["user_id"], auth.get("bot_id", ""), events, on_end=flow.on_judge_end)
+    judge = JudgeButton(app.client, auth["user_id"], auth.get("bot_id", ""), events, on_end=flow.on_judge_end,
+                        tasks=flow.tasks)
     flow.on_investigate_failed = judge.agent_failed
     flow.get_judge_starter = judge.starter_for_channel
+    flow.tasks.on_judge_timer = judge.on_timer
+    # DBOS starts the interrupted workflows as soon as it launches, so everything they use is ready.
+    if not store.is_memory and os.environ.get("CINIPAL_DISABLE_DBOS", "") != "1":
+        workflow.init_dbos(store.database_url)
+    flow.tasks.resume()
 
     @app.event("channel_created")
     def on_channel_created(event):
@@ -163,6 +173,22 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
     @app.view("runbook_edit_modal")
     def on_runbook_submit(ack, body, view):
         flow.runbooks.on_submit(ack, body, view)
+
+    # M10-03: generic knowledge proposals (doc_edit, guidance_edit, memory).
+    @app.action("knowledge_proposal_approve")
+    def on_knowledge_proposal_approve(ack, body):
+        ack()
+        flow.start(flow.knowledge_proposals.on_click, body, "approve")
+
+    @app.action("knowledge_proposal_reject")
+    def on_knowledge_proposal_reject(ack, body):
+        ack()
+        flow.start(flow.knowledge_proposals.on_click, body, "reject")
+
+    @app.action("knowledge_proposal_full_text")
+    def on_knowledge_proposal_full_text(ack, body):
+        ack()
+        flow.start(flow.knowledge_proposals.on_click, body, "full_text")
 
     # M10-13: thumbs up / thumbs down feedback on investigation reports and chat answers.
     @app.action("feedback_up")
@@ -267,6 +293,11 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
     @api.get("/events")
     def get_events(channel: str | None = None):
         return events.get(channel)
+
+    @api.get("/tasks")
+    def get_tasks(channel: str | None = None):
+        """Background tasks, oldest first."""
+        return [t for t in flow.tasks.list() if channel is None or t["payload"].get("channel") == channel]
 
     @api.post("/investigations/{investigation_id}/stop")
     def stop_investigation(investigation_id: str, request: Request, payload: dict = Body(default={})):
@@ -374,7 +405,19 @@ def main() -> None:
     handler.connect()  # does not block; the HTTP server keeps the process alive
     judge.start()      # the start message in #incidents, then the watchdog (a thread)
     port = int(os.environ.get("CONNECTOR_PORT") or os.environ.get("HTTP_PORT") or "8070")
-    uvicorn.run(api, host="0.0.0.0", port=port)
+    service_key = os.environ.get("CINIPAL_CONNECTOR_SERVICE_KEY", "").strip()
+    if service_key:
+        check = partial(request_health_checks, os.environ.get("CINIPAL_CONTROL_URL") or "http://web:3100", service_key)
+    else:
+        service = ConnectionService(PostgresConnectionStore(database_url), None, secret_repo=secret_repo_for_store(store))
+        check = partial(check_connections, service)
+    stop = Event()
+    health_worker = Thread(target=run_health_checks, args=(check, stop, health_period_s()), daemon=True)
+    health_worker.start()
+    try:
+        uvicorn.run(api, host="0.0.0.0", port=port)
+    finally:
+        stop.set()
 
 
 if __name__ == "__main__":

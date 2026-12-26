@@ -41,6 +41,10 @@ EVENT_MAP: dict[str, tuple[str, str, str]] = {
     "agent_retry": ("investigation", "agent_retried", "system"),
     "call_attempt": ("investigation", "call_attempted", "system"),
     "agent_finished": ("investigation", "agent_finished", "agent"),
+    "hypothesis_test_started": ("investigation", "hypothesis_test_started", "agent"),
+    "hypothesis_test_finished": ("investigation", "hypothesis_test_finished", "agent"),
+    "hypothesis_test_failed": ("investigation", "hypothesis_test_failed", "system"),
+    "hypothesis_test_round_done": ("investigation", "hypothesis_test_round_done", "system"),
     "root_cause_posted": ("investigation", "root_cause_posted", "agent"),
     "issue_linked": ("investigation", "issue_linked", "agent"),
     "issue_proposed": ("investigation", "issue_proposed", "agent"),
@@ -71,6 +75,12 @@ EVENT_MAP: dict[str, tuple[str, str, str]] = {
     "runbook_stale": ("knowledge", "runbook_stale", "system"),
     "runbook_failed": ("knowledge", "runbook_failed", "system"),
     "runbook_save_failed": ("knowledge", "runbook_save_failed", "system"),
+    "knowledge_proposal_created": ("knowledge", "proposal_created", "agent"),
+    "knowledge_proposal_published": ("knowledge", "proposal_published", "user"),
+    "knowledge_proposal_rejected": ("knowledge", "proposal_rejected", "user"),
+    "knowledge_proposal_stale": ("knowledge", "proposal_stale", "system"),
+    "knowledge_proposal_click_ignored": ("knowledge", "proposal_click_ignored", "user"),
+    "knowledge_proposal_full_text_opened": ("knowledge", "proposal_full_text_opened", "user"),
     "judge_press": ("judge", "judge_pressed", "user"),
     "judge_started": ("judge", "judge_started", "user"),
     "judge_start_failed": ("judge", "judge_start_failed", "system"),
@@ -96,8 +106,13 @@ EVENT_MAP: dict[str, tuple[str, str, str]] = {
     "auth.failed": ("auth", "auth.failed", "user"),
     "role.changed": ("auth", "role.changed", "user"),
     "api.request": ("api", "api.request", "user"),
-    # Tool permission policy changes (M12-01, REQ-ADM-018)
+    # Tool permission policy changes and enforcement checks (M12-01, M03-03)
     "tool_permissions_updated": ("policy", "tool_permissions_updated", "user"),
+    "policy_check": ("policy", "policy_check", "system"),
+    "permission_checked": ("policy", "permission_checked", "system"),
+    "policy_blocked": ("policy", "policy_blocked", "system"),
+    "approval_refused": ("policy", "approval_refused", "system"),
+    "action_blocked": ("action", "action_blocked", "system"),
     # Access control denials (M15-02)
     "follow_up_denied": ("auth", "follow_up_denied", "user"),
     "access_denied": ("auth", "access_denied", "user"),
@@ -117,11 +132,12 @@ PAYLOAD_KEYS = frozenset({
     "allowed", "approve", "click_source", "ok", "turn", "retry", "runbook_id", "draft_id",
     "trigger_class", "trigger_source", "origin", "reset", "pending_proposals",
     "proactive_posting", "pin_summary", "setting", "proactive", "feedback_id", "direction",
+    "stage", "decision", "permission", "tool",
 })
 
 _NO_CHANGE_TYPES = frozenset({
     "fix_blocked", "fix_denied", "fix_click_after_end", "fix_click_rejected", "proposal_after_end",
-    "follow_up_denied", "access_denied",
+    "follow_up_denied", "access_denied", "approval_refused", "action_blocked", "policy_blocked",
 })
 _SOURCE_BY_TRIGGER = {
     "alert": "alert", "judge": "alert",

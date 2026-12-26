@@ -97,6 +97,10 @@ Work in this order:
    name the runbook file of this problem (`runbooks/<name>.md`), or the incident note you
    used when there is no runbook. If no runbook or note matches this problem, the count
    is 0 and the source is `none`.
+10. Optional `memory_candidates`: if the investigation uncovered a durable, non-obvious
+    system fact worth keeping for future incidents, include it in `memory_candidates`
+    (`title`, `body`, `evidence_refs`) so a person can review and approve it. Leave it
+    empty when there is nothing new to remember. Never write to `/kb`.
 
 Rules:
 - Use only the component names of the service cards. `component` is where the cause is.

@@ -18,24 +18,29 @@ Team-level policy scope is excluded (no enterprise features). Task rows are stor
 and take effect as soon as callers supply `task_id`.
 """
 
-from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from enum import Enum
 import threading
 from typing import Any
 import uuid
 
+from tools.policy_resolve import TaskOverride, can_set_override, effective_permission as resolve_tool_permission
 from tools.registry import (
     DEFAULT_ORG_ID,
     ToolKind,
     ToolPermission,
     ToolRecord,
     ToolSpec,
+    classify_spec,
     coerce_kind,
     default_permission,
     demo_fix_action_view,
 )
+
+from .actor import ALLOWED_SLACK_ROLES, ActorResult
+from .store.proposals import args_hash
 
 VALID_PERMISSIONS = frozenset(p.value for p in ToolPermission)
 _BUILTIN_FIX_ACTIONS = frozenset(demo_fix_action_view())
@@ -46,8 +51,76 @@ class PolicyScope(str, Enum):
     TASK = "task"
 
 
+class PolicyStage(str, Enum):
+    REQUEST = "request"
+    APPROVE = "approve"
+    RUN = "run"
+
+
+class PolicyDecision(str, Enum):
+    ALLOW = "allow"
+    NEEDS_APPROVAL = "needs_approval"
+    DENY = "deny"
+
+
 class PolicyValidationError(ValueError):
     """Raised when a policy row carries an invalid permission, scope, or identifier."""
+
+
+@dataclass(frozen=True)
+class CheckResult:
+    """Result of a single M03-03 policy check at request, approve, or run."""
+
+    decision: PolicyDecision
+    reason: str
+    stage: PolicyStage
+    tool_id: str
+    org_id: str
+    task_id: str | None = None
+    permission: ToolPermission = ToolPermission.BLOCKED
+    tool_kind: ToolKind | None = None
+    actor_id: str | None = None
+    source: str = "org_default"
+
+    @property
+    def allowed(self) -> bool:
+        return self.decision is PolicyDecision.ALLOW
+
+    @property
+    def denied(self) -> bool:
+        return self.decision is PolicyDecision.DENY
+
+    @property
+    def requires_approval(self) -> bool:
+        return self.decision is PolicyDecision.NEEDS_APPROVAL
+
+    def to_event_data(self) -> dict[str, Any]:
+        return {
+            "org_id": self.org_id,
+            "tool": self.tool_id,
+            "stage": self.stage.value,
+            "decision": self.decision.value,
+            "permission": self.permission.value,
+            "reason": self.reason,
+            "task_id": self.task_id,
+            "actor": self.actor_id,
+            "source": self.source,
+        }
+
+
+def validate_stage(value: Any) -> PolicyStage:
+    """Accept only the three enforcement stages: request, approve, run."""
+    if isinstance(value, PolicyStage):
+        return value
+    if not isinstance(value, str):
+        raise PolicyValidationError(f"invalid policy stage: {value!r}")
+    normalized = value.strip().lower()
+    try:
+        return PolicyStage(normalized)
+    except ValueError as exc:
+        raise PolicyValidationError(
+            f"invalid policy stage {value!r}; expected one of ('approve', 'request', 'run')"
+        ) from exc
 
 
 @dataclass(frozen=True)
@@ -250,13 +323,20 @@ def effective_permission(
     if tool_default is None or not candidate_ids:
         return ToolPermission.BLOCKED
 
+    selected = _matching_policy(candidate_ids, cleaned_org, task_id, policies)
+    return selected[0] if selected else tool_default
+
+
+def _matching_policy(
+    candidate_ids: tuple[str, ...], org_id: str, task_id: str | None, policies: Any,
+) -> tuple[ToolPermission, str] | None:
     cleaned_task = str(task_id).strip() if task_id is not None else ""
     task_matches: dict[str, ToolPermission] = {}
     org_matches: dict[str, ToolPermission] = {}
 
-    for raw_row in _extract_policy_rows(policies, cleaned_org):
+    for raw_row in _extract_policy_rows(policies, org_id):
         row_org, row_tool, row_scope, row_scope_id, row_perm = _normalize_row(raw_row)
-        if row_org != cleaned_org or row_tool not in candidate_ids:
+        if row_org != org_id or row_tool not in candidate_ids:
             continue
         if cleaned_task and row_scope is PolicyScope.TASK and row_scope_id == cleaned_task:
             task_matches[row_tool] = row_perm
@@ -265,11 +345,36 @@ def effective_permission(
 
     for cid in candidate_ids:
         if cid in task_matches:
-            return task_matches[cid]
+            return task_matches[cid], "task_policy"
     for cid in candidate_ids:
         if cid in org_matches:
-            return org_matches[cid]
-    return tool_default
+            return org_matches[cid], "org_policy"
+    return None
+
+
+def _gate_permission(
+    record: ToolRecord | None,
+    default: ToolPermission,
+    selected: tuple[ToolPermission, str] | None,
+    override_task_id: str | None,
+    override_lookup: Callable[[ToolRecord, str], TaskOverride | None] | None,
+) -> tuple[ToolPermission, str]:
+    if record is None:
+        return selected or (default, "org_default")
+    override = override_lookup(record, override_task_id) if override_lookup and override_task_id else None
+    resolved, source = resolve_tool_permission(record, override_task_id, lookup=lambda _record, _task: override)
+    if override and source == "task_override" and (
+        selected is None or can_set_override(selected[0], resolved, override.set_by_role)
+    ):
+        return resolved, source
+    if selected is None or record.permission is ToolPermission.BLOCKED:
+        return record.permission, "org_default"
+    return selected
+
+
+def org_policy_for_tool(tool: ToolRecord, policies: Any) -> ToolPermission | None:
+    selected = _matching_policy((tool.id, tool.name), tool.org_id, None, policies)
+    return selected[0] if selected else None
 
 
 def allows(
@@ -337,6 +442,449 @@ def _action_key(action: Any) -> str:
     if isinstance(action, Mapping):
         return str(action.get("name") or action.get("tool_id") or action.get("id") or "").strip()
     return str(action or "").strip()
+
+
+def _resolve_tool_metadata(
+    tool: Any,
+    org_id: str,
+    registry: Any = None,
+) -> tuple[ToolRecord | None, ToolKind | None, str]:
+    """Return `(registry_record, tool_kind, display_tool_id)` for `tool` in `org_id`."""
+    if tool is None:
+        return None, None, ""
+    if isinstance(tool, ToolRecord):
+        if tool.org_id != org_id:
+            return None, None, tool.name or tool.id
+        return tool, tool.kind, tool.name or tool.id
+    if isinstance(tool, ToolSpec):
+        if tool.org_id != org_id:
+            return None, None, tool.name
+        return None, classify_spec(tool), tool.name
+    if isinstance(tool, Mapping):
+        tool_org = tool.get("org_id")
+        tid = str(tool.get("id") or tool.get("tool_id") or "").strip()
+        tname = str(tool.get("name") or "").strip()
+        display = tname or tid
+        if tool_org is not None and str(tool_org).strip() != org_id:
+            return None, None, display
+        if registry is not None:
+            record = registry.get(tid, org_id=org_id) if tid else None
+            if record is None and tname:
+                record = _find_in_registry_by_name(registry, org_id, tname)
+            if record is None:
+                return None, None, display
+            return record, record.kind, record.name or record.id
+        if "kind" in tool and tool["kind"] is not None:
+            return None, coerce_kind(tool["kind"]), display
+        if tname in _BUILTIN_FIX_ACTIONS or tid in _BUILTIN_FIX_ACTIONS:
+            return None, ToolKind.WRITE, display
+        return None, None, display
+    if isinstance(tool, str):
+        key = tool.strip()
+        if not key:
+            return None, None, ""
+        if registry is not None:
+            record = registry.get(key, org_id=org_id)
+            if record is None:
+                record = _find_in_registry_by_name(registry, org_id, key)
+            if record is None:
+                return None, None, key
+            return record, record.kind, record.name or record.id
+        if key in _BUILTIN_FIX_ACTIONS:
+            return None, ToolKind.WRITE, key
+        return None, None, key
+    return None, None, str(tool)
+
+
+def _check_connection_state(
+    connection: Any,
+    connection_store: Any,
+    record: ToolRecord | None,
+    tool: Any,
+    org_id: str,
+    tool_kind: ToolKind | None,
+) -> str | None:
+    """Verify M02 connection health, credentials, and write access when connection state is supplied."""
+    conn = connection
+    if conn is None and connection_store is not None:
+        conn_id = (
+            record.connection_id
+            if record is not None
+            else (_row_field(tool, "connection_id") if tool is not None else None)
+        )
+        if conn_id:
+            conn = connection_store.get_connection(str(conn_id), org_id=org_id)
+            if conn is None:
+                return "connection_not_found"
+        elif tool_kind is ToolKind.WRITE:
+            return "connection_not_found"
+    if conn is None:
+        return None
+    conn_org = _row_field(conn, "org_id")
+    if conn_org is not None and str(conn_org).strip() != org_id:
+        return "connection_wrong_org"
+    status = str(_row_field(conn, "status", "") or "").strip().lower()
+    if status == "credentials_revoked":
+        return "connection_credentials_revoked"
+    if status == "unhealthy":
+        return "connection_unhealthy"
+    cred_state = str(_row_field(conn, "credential_state", "") or "").strip().lower()
+    if cred_state in ("revoked", "expired", "invalid", "missing"):
+        return "connection_credentials_revoked"
+    if _row_field(conn, "credentials_valid", None) is False:
+        return "connection_credentials_revoked"
+    if tool_kind is ToolKind.WRITE and _row_field(conn, "write_enabled", None) is False:
+        return "connection_write_disabled"
+    return None
+
+
+def _check_actor_state(
+    actor: Any,
+    stage: PolicyStage,
+    org_id: str,
+) -> tuple[str | None, str | None]:
+    """Verify M04 actor identity and roles for `stage`. Returns `(actor_id, deny_reason)`."""
+    if actor is None:
+        if stage is PolicyStage.APPROVE:
+            return None, "missing_actor"
+        return None, None
+    if isinstance(actor, str):
+        cleaned = actor.strip()
+        if not cleaned:
+            return None, "missing_actor" if stage is PolicyStage.APPROVE else None
+        if cleaned == "USLACKBOT":
+            return cleaned, "actor_is_bot"
+        return cleaned, None
+    if isinstance(actor, ActorResult):
+        aid = actor.user_id or actor.email or None
+        if actor.is_bot:
+            return aid, "actor_is_bot"
+        if actor.org_id and str(actor.org_id).strip() != org_id:
+            return aid, "actor_wrong_org"
+        if stage in (PolicyStage.APPROVE, PolicyStage.RUN):
+            if not actor.mapped:
+                return aid, actor.reason or "actor_not_linked"
+            if actor.principal_kind != "person":
+                return aid, "actor_not_person"
+            if not actor.has_role():
+                return aid, actor.reason or "actor_lacks_role"
+            if not actor.can_approve:
+                return aid, actor.reason or "actor_cannot_approve"
+        return aid, None
+    if isinstance(actor, Mapping):
+        aid = str(actor.get("user_id") or actor.get("id") or actor.get("email") or "").strip() or None
+        if actor.get("is_bot") or aid == "USLACKBOT":
+            return aid, "actor_is_bot"
+        actor_org = actor.get("org_id")
+        if actor_org is not None and str(actor_org).strip() != org_id:
+            return aid, "actor_wrong_org"
+        if stage in (PolicyStage.APPROVE, PolicyStage.RUN):
+            if actor.get("mapped") is False:
+                return aid, str(actor.get("reason") or "actor_not_linked")
+            principal_kind = actor.get("principal_kind") or actor.get("kind")
+            if principal_kind is not None and str(principal_kind).strip().lower() != "person":
+                return aid, "actor_not_person"
+            if "role" in actor:
+                role = str(actor.get("role") or "").strip().lower()
+                if role not in ALLOWED_SLACK_ROLES:
+                    return aid, str(actor.get("reason") or "actor_lacks_role")
+            if actor.get("can_approve") is False:
+                return aid, str(actor.get("reason") or "actor_cannot_approve")
+        return aid, None
+    return str(actor), "invalid_actor"
+
+
+def check(
+    stage: PolicyStage | str,
+    tool: Any,
+    org_id: str = DEFAULT_ORG_ID,
+    task_id: str | None = None,
+    actor: Any = None,
+    *,
+    policies: Any = None,
+    registry: Any = None,
+    connection: Any = None,
+    connection_store: Any = None,
+    stored_permission: ToolPermission | str | None = None,
+    approved: bool | None = None,
+    action_args: Mapping[str, Any] | None = None,
+    approval_record: Mapping[str, Any] | None = None,
+    event_sink: Callable[[dict[str, Any]], None] | None = None,
+    override_task_id: str | None = None,
+    override_lookup: Callable[[ToolRecord, str], TaskOverride | None] | None = None,
+) -> CheckResult:
+    """Single write-decision authority enforced at `request`, `approve`, and `run` (M03-03).
+
+    Uses M03-02's `effective_permission`, M03-01's tool registry, current M04 actor identity
+    and roles, and current M02 connection and credential state. No cached approval or
+    connection switch can override a denial. With an `approval_record`, `action_args`
+    (`action`, `target`, `params`) must hash to the record's `args_hash`.
+    """
+    parsed_stage = validate_stage(stage)
+    cleaned_org = str(org_id or "").strip()
+    cleaned_task = str(task_id).strip() if task_id is not None and str(task_id).strip() else None
+    source = "unknown_tool"
+
+    def _emit(res: CheckResult) -> CheckResult:
+        res = replace(res, source=source)
+        if event_sink is not None:
+            event_sink(res.to_event_data())
+        return res
+
+    if not cleaned_org:
+        return _emit(
+            CheckResult(
+                decision=PolicyDecision.DENY,
+                reason="missing_org_id",
+                stage=parsed_stage,
+                tool_id=_action_key(tool),
+                org_id="",
+                task_id=cleaned_task,
+                permission=ToolPermission.BLOCKED,
+            )
+        )
+
+    record, tool_kind, display_tool = _resolve_tool_metadata(tool, cleaned_org, registry=registry)
+    candidate_ids, tool_default = _resolve_tool(tool, cleaned_org, registry=registry)
+    if tool_default is None or not candidate_ids:
+        return _emit(
+            CheckResult(
+                decision=PolicyDecision.DENY,
+                reason="unknown_tool",
+                stage=parsed_stage,
+                tool_id=display_tool or _action_key(tool),
+                org_id=cleaned_org,
+                task_id=cleaned_task,
+                permission=ToolPermission.BLOCKED,
+                tool_kind=tool_kind,
+            )
+        )
+
+    selected = _matching_policy(candidate_ids, cleaned_org, cleaned_task, policies)
+    perm, source = _gate_permission(record, tool_default, selected, override_task_id, override_lookup)
+    explicit_allow = source != "org_default"
+    actor_id, actor_deny = _check_actor_state(actor, parsed_stage, cleaned_org)
+
+    if perm is ToolPermission.BLOCKED:
+        return _emit(
+            CheckResult(
+                decision=PolicyDecision.DENY,
+                reason="tool_blocked",
+                stage=parsed_stage,
+                tool_id=display_tool,
+                org_id=cleaned_org,
+                task_id=cleaned_task,
+                permission=ToolPermission.BLOCKED,
+                tool_kind=tool_kind,
+                actor_id=actor_id,
+            )
+        )
+
+    # Re-check stored permission from request time: a blocked stored permission stays denied.
+    if stored_permission is not None:
+        parsed_stored = validate_permission(stored_permission)
+        if parsed_stored is ToolPermission.BLOCKED:
+            return _emit(
+                CheckResult(
+                    decision=PolicyDecision.DENY,
+                    reason="stored_permission_blocked",
+                    stage=parsed_stage,
+                    tool_id=display_tool,
+                    org_id=cleaned_org,
+                    task_id=cleaned_task,
+                    permission=perm,
+                    tool_kind=tool_kind,
+                    actor_id=actor_id,
+                )
+            )
+
+    # The approval covers only the exact action filed (REQ-INT-048).
+    if approval_record is not None:
+        args = action_args or {}
+        sent = args_hash(args.get("action"), args.get("target"), args.get("params"))
+        if not action_args or approval_record.get("args_hash") != sent:
+            return _emit(
+                CheckResult(
+                    decision=PolicyDecision.DENY,
+                    reason="args_hash_mismatch",
+                    stage=parsed_stage,
+                    tool_id=display_tool,
+                    org_id=cleaned_org,
+                    task_id=cleaned_task,
+                    permission=perm,
+                    tool_kind=tool_kind,
+                    actor_id=actor_id,
+                )
+            )
+
+    # Check current M02 connection and credential state.
+    conn_deny = _check_connection_state(
+        connection, connection_store, record, tool, cleaned_org, tool_kind
+    )
+    if conn_deny is not None:
+        return _emit(
+            CheckResult(
+                decision=PolicyDecision.DENY,
+                reason=conn_deny,
+                stage=parsed_stage,
+                tool_id=display_tool,
+                org_id=cleaned_org,
+                task_id=cleaned_task,
+                permission=perm,
+                tool_kind=tool_kind,
+                actor_id=actor_id,
+            )
+        )
+
+    # Check current M04 identity and roles.
+    if actor_deny is not None:
+        return _emit(
+            CheckResult(
+                decision=PolicyDecision.DENY,
+                reason=actor_deny,
+                stage=parsed_stage,
+                tool_id=display_tool,
+                org_id=cleaned_org,
+                task_id=cleaned_task,
+                permission=perm,
+                tool_kind=tool_kind,
+                actor_id=actor_id,
+            )
+        )
+
+    # Stage-specific decision.
+    if parsed_stage is PolicyStage.REQUEST:
+        if perm is ToolPermission.NEEDS_APPROVAL:
+            return _emit(
+                CheckResult(
+                    decision=PolicyDecision.NEEDS_APPROVAL,
+                    reason="needs_approval",
+                    stage=parsed_stage,
+                    tool_id=display_tool,
+                    org_id=cleaned_org,
+                    task_id=cleaned_task,
+                    permission=perm,
+                    tool_kind=tool_kind,
+                    actor_id=actor_id,
+                )
+            )
+        if tool_kind is ToolKind.WRITE and not explicit_allow:
+            return _emit(
+                CheckResult(
+                    decision=PolicyDecision.NEEDS_APPROVAL,
+                    reason="always_allow_requires_policy_row",
+                    stage=parsed_stage,
+                    tool_id=display_tool,
+                    org_id=cleaned_org,
+                    task_id=cleaned_task,
+                    permission=ToolPermission.NEEDS_APPROVAL,
+                    tool_kind=tool_kind,
+                    actor_id=actor_id,
+                )
+            )
+        return _emit(
+            CheckResult(
+                decision=PolicyDecision.ALLOW,
+                reason="always_allow",
+                stage=parsed_stage,
+                tool_id=display_tool,
+                org_id=cleaned_org,
+                task_id=cleaned_task,
+                permission=perm,
+                tool_kind=tool_kind,
+                actor_id=actor_id,
+            )
+        )
+
+    if parsed_stage is PolicyStage.APPROVE:
+        return _emit(
+            CheckResult(
+                decision=PolicyDecision.ALLOW,
+                reason="approval_allowed",
+                stage=parsed_stage,
+                tool_id=display_tool,
+                org_id=cleaned_org,
+                task_id=cleaned_task,
+                permission=perm,
+                tool_kind=tool_kind,
+                actor_id=actor_id,
+            )
+        )
+
+    # PolicyStage.RUN
+    if perm is ToolPermission.ALWAYS_ALLOW:
+        if tool_kind is ToolKind.WRITE and not explicit_allow:
+            perm = ToolPermission.NEEDS_APPROVAL
+        else:
+            return _emit(
+                CheckResult(
+                    decision=PolicyDecision.ALLOW,
+                    reason="always_allow",
+                    stage=parsed_stage,
+                    tool_id=display_tool,
+                    org_id=cleaned_org,
+                    task_id=cleaned_task,
+                    permission=perm,
+                    tool_kind=tool_kind,
+                    actor_id=actor_id,
+                )
+            )
+
+    # perm is ToolPermission.NEEDS_APPROVAL at run stage: requires human approval (REQ-DEP-203).
+    if approved is False or (approved is None and actor_id is None):
+        return _emit(
+            CheckResult(
+                decision=PolicyDecision.DENY,
+                reason="approval_required",
+                stage=parsed_stage,
+                tool_id=display_tool,
+                org_id=cleaned_org,
+                task_id=cleaned_task,
+                permission=perm,
+                tool_kind=tool_kind,
+                actor_id=actor_id,
+            )
+        )
+    return _emit(
+        CheckResult(
+            decision=PolicyDecision.ALLOW,
+            reason="approved",
+            stage=parsed_stage,
+            tool_id=display_tool,
+            org_id=cleaned_org,
+            task_id=cleaned_task,
+            permission=perm,
+            tool_kind=tool_kind,
+            actor_id=actor_id,
+        )
+    )
+
+
+def agent_visible_tools(
+    org_id: str = DEFAULT_ORG_ID,
+    task_id: str | None = None,
+    *,
+    policies: Any = None,
+    registry: Any = None,
+    kind: ToolKind | str | None = None,
+    override_task_id: str | None = None,
+    override_lookup: Callable[[ToolRecord, str], TaskOverride | None] | None = None,
+) -> list[ToolRecord]:
+    """Return tools visible to the agent for `(org_id, task_id)`, excluding all blocked tools (GOV-005)."""
+    if registry is None:
+        return []
+    cleaned_org = str(org_id or "").strip()
+    if not cleaned_org:
+        return []
+    visible: list[ToolRecord] = []
+    for row in registry.list_tools(cleaned_org, kind=kind):
+        selected = _matching_policy((row.id, row.name), cleaned_org, task_id, policies)
+        perm, _ = _gate_permission(row, row.default_permission, selected, override_task_id, override_lookup)
+        if perm is ToolPermission.BLOCKED:
+            continue
+        visible.append(row)
+    visible.sort(key=lambda r: (r.connection_id, r.name))
+    return visible
 
 
 class PolicyStoreBase:
@@ -442,6 +990,40 @@ class PolicyStoreBase:
             task_id=task_id,
             policies=self,
             registry=registry,
+        )
+
+    def check(
+        self,
+        stage: PolicyStage | str,
+        tool: Any,
+        org_id: str = DEFAULT_ORG_ID,
+        task_id: str | None = None,
+        actor: Any = None,
+        *,
+        registry: Any = None,
+        connection: Any = None,
+        connection_store: Any = None,
+        stored_permission: ToolPermission | str | None = None,
+        approved: bool | None = None,
+        action_args: Mapping[str, Any] | None = None,
+        approval_record: Mapping[str, Any] | None = None,
+        event_sink: Callable[[dict[str, Any]], None] | None = None,
+    ) -> CheckResult:
+        return check(
+            stage,
+            tool,
+            org_id,
+            task_id,
+            actor,
+            policies=self,
+            registry=registry,
+            connection=connection,
+            connection_store=connection_store,
+            stored_permission=stored_permission,
+            approved=approved,
+            action_args=action_args,
+            approval_record=approval_record,
+            event_sink=event_sink,
         )
 
 

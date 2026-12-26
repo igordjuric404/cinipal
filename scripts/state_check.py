@@ -194,6 +194,7 @@ assert prop_id in flow.proposals, f"proposal {prop_id} missing after restart"
 assert flow.proposals[prop_id]["state"] == "pending"
 
 executed = []
+os.environ["CINIPAL_ADMIN_SLACK_IDS"] = "U-CHECK"
 flow.execute = lambda ch, p, pid, uid: executed.append((ch, pid, uid, p["plan"]["path"]))
 
 flow.on_click(

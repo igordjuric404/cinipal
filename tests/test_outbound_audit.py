@@ -15,6 +15,8 @@ from app.eventlog import EventLog
 from app.store import DEFAULT_ORG_ID, MemoryStore, PostgresStore, create_org, migrate, proposals
 from app.store import audit as store_audit
 
+pytestmark = pytest.mark.usefixtures("approvers")
+
 URL = "http://orders-sync:8080/admin/fix/rebuild-price-cache"
 BODY = b'{"note": "body-content-marker"}'
 

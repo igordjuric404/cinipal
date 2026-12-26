@@ -15,8 +15,9 @@ from .base import (
     SecretValues,
     redact_with_secrets,
     validate_plugin_config,
+    validate_plugin_scope,
 )
-from .plugins import built_in_plugins
+from .plugins import built_in_plugins, register_plugins
 from .store import ConnectionRecord, ConnectionStoreBase, normalize_environments
 
 
@@ -97,12 +98,15 @@ class ConnectionService:
     def __init__(
         self,
         connections: ConnectionStoreBase,
-        secret_store: SecretStore,
+        secret_store: SecretStore | None,
         plugins: Mapping[str, ConnectorPlugin] | None = None,
+        *,
+        secret_repo=None,
     ):
         self.connections = connections
         self.secret_store = secret_store
-        self.plugins = dict(plugins if plugins is not None else built_in_plugins())
+        self.secret_repo = secret_store.repo if secret_store is not None else secret_repo
+        self.plugins = built_in_plugins() if plugins is None else register_plugins(plugins)
 
     def plugin_for(self, plugin_id: str) -> ConnectorPlugin:
         key = str(plugin_id or "").strip()
@@ -117,6 +121,7 @@ class ConnectionService:
         plugin = self.plugin_for(plugin_id)
         try:
             validate_plugin_config(plugin, config)
+            validate_plugin_scope(plugin)
         except ConfigValidationError as exc:
             raise ConnectionValidationError(str(exc)) from exc
         return clean_name, envs, plugin, normalize_credentials(credentials)
@@ -149,6 +154,8 @@ class ConnectionService:
             credentials=credentials,
         )
         config = dict(raw_config)
+        if self.secret_store is None:
+            raise ConnectionValidationError("The connection credential service is unavailable.")
 
         created = connection_id is None
         if created:
@@ -159,6 +166,7 @@ class ConnectionService:
                 envs,
                 config,
                 write_enabled=bool(write_enabled) if write_enabled is not None else False,
+                scope_text=plugin.scope_text,
             )
         else:
             connection = self.connections.update_connection(
@@ -170,6 +178,7 @@ class ConnectionService:
                 config=config,
                 status="unverified",
                 write_enabled=write_enabled,
+                scope_text=plugin.scope_text,
             )
 
         previous_active = {
@@ -229,16 +238,28 @@ class ConnectionService:
         connection = self.connections.get_connection(connection_id, org_id=org_id)
         if connection is None:
             raise KeyError(connection_id)
+        if connection.status == "credentials_revoked":
+            return ConnectionSaveResult(connection, False, error="Connection credentials are revoked.")
         plugin = self.plugin_for(connection.plugin)
         secret_values: dict[str, bytes] = {}
-        active = self.secret_store.active_secret(connection.id, "read", org=org_id)
-        if active is not None:
-            secret_values["read"] = self.secret_store.get_for_use(active.id, "tool_server")
         started = time.monotonic()
         try:
+            url = connection.config.get("base_url") or connection.config.get("url")
+            if url:
+                self.connections.require_destination(org_id, connection.id, str(url))
+            if self.secret_store is not None:
+                active = self.secret_store.active_secret(connection.id, "read", org=org_id)
+                if active is not None:
+                    secret_values["read"] = self.secret_store.get_for_use(active.id, "tool_server", org_id=org_id)
+            elif self.secret_repo is not None and any(
+                row.status == "active" for row in self.secret_repo.list_for_connection(
+                    connection.id, org_id=org_id, purpose="read",
+                )
+            ):
+                raise RuntimeError("read credential store is unavailable")
             health = plugin.health(connection.config, secret_values)
         except Exception as exc:
-            health = HealthResult(False, f"health check raised {type(exc).__name__}: {exc}",
+            health = HealthResult(False, f"health check raised {type(exc).__name__}",
                                   int((time.monotonic() - started) * 1000))
         detail = redact_health_text(health.detail or ("ok" if health.ok else "health check failed"), secret_values)
         health = HealthResult(bool(health.ok), detail, max(0, int(health.latency_ms)))
@@ -249,6 +270,7 @@ class ConnectionService:
             detail_redacted=detail,
             latency_ms=health.latency_ms,
             status="healthy" if health.ok else "unhealthy",
+            expected_updated_at=connection.updated_at,
         )
         updated = self.connections.get_connection(connection.id, org_id=org_id) or connection
         return ConnectionSaveResult(updated, health.ok, health, error="" if health.ok else detail)

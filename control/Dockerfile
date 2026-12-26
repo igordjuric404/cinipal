@@ -17,6 +17,11 @@ RUN npm run build
 # The mock API must never ship.
 RUN ! grep -rlE "mockServiceWorker|identity-provider|cinipal-mock" dist
 
+FROM node:24-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202 AS query-parser
+WORKDIR /parser
+COPY tools/package.json tools/package-lock.json ./
+RUN npm ci --ignore-scripts --no-audit --no-fund
+
 FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
 WORKDIR /srv
 COPY control/requirements.txt .
@@ -31,6 +36,8 @@ COPY connector/app/caps.py ./app/caps.py
 COPY connector/app/causal.py ./app/causal.py
 COPY connector/app/metering.py ./app/metering.py
 COPY connector/app/store ./app/store
+COPY connector/app/policy.py ./app/policy.py
+COPY connector/app/actor.py ./app/actor.py
 COPY db/migrations /opt/cinipal/migrations
 COPY analytics ./analytics
 COPY api ./api
@@ -44,7 +51,9 @@ COPY control/api ./control/api
 COPY control/connectors ./control/connectors
 COPY control/ingest ./control/ingest
 COPY --from=web-build /web/dist ./control/web/dist
-ENV PYTHONUNBUFFERED=1
+COPY --from=query-parser /usr/local/bin/node /usr/local/bin/node
+COPY --from=query-parser /parser/node_modules /opt/query-parser/node_modules
+ENV PYTHONUNBUFFERED=1 NODE_PATH=/opt/query-parser/node_modules
 USER 1000:1000
 EXPOSE 3100
 CMD ["python", "-m", "control.main"]

@@ -25,17 +25,24 @@ services:
       INCIDENT_CHANNEL_PREFIX: ${INCIDENT_CHANNEL_PREFIX:-inc-}
       # Optional (app/*.py has the same defaults): where a fix runs, and the agent turn limit.
       ORDERS_SYNC_URL: ${ORDERS_SYNC_URL:-http://orders-sync:8080}
+      CONNECTION_HEALTH_S: ${CONNECTION_HEALTH_S:-300}
       AGENT_TURN_TIMEOUT: ${AGENT_TURN_TIMEOUT:-300}
       # Spec 4.3.1: per-run settings.
       AGENT_MODE: ${AGENT_MODE:-real}
       E2E_TEST_HOOKS: ${E2E_TEST_HOOKS:-0}
+      # D22: 1 (set by the Makefile and deploy/setup-vm.sh) grants the demo connections write access.
+      CINIPAL_DEMO_PROFILE: ${CINIPAL_DEMO_PROFILE:-0}
       E2E_TEST_TOKEN: ${E2E_TEST_TOKEN:-}
       CINIPAL_E2E_SEED_SLACK_USERS: ${CINIPAL_E2E_SEED_SLACK_USERS:-}
+      # Who may approve when there is no control API (app/access.py, M02-09).
+      CINIPAL_ADMIN_SLACK_IDS: ${CINIPAL_ADMIN_SLACK_IDS:-}
       CINIPAL_CONTROL_URL: ${CINIPAL_CONTROL_URL:-}
       CINIPAL_CONNECTOR_SERVICE_KEY: ${CINIPAL_CONNECTOR_SERVICE_KEY:-}
       LOKI_URL: ${LOKI_URL:-http://lgtm:3100}
       PROM_URL: ${PROM_URL:-http://lgtm:9090}
       GRAFANA_URL: ${GRAFANA_URL:-http://lgtm:3000}
+      CINIPAL_TOOLS_URL: ${CINIPAL_TOOLS_URL:-http://tools:8075}
+      TOOLS_TOKEN_SECRET: ${TOOLS_TOKEN_SECRET:-cinipal-dev-tool-token-secret}
       # The dashboard link in the root cause message (people open it in a browser).
       GRAFANA_PUBLIC_URL: ${GRAFANA_PUBLIC_URL:-http://localhost:3000}
       # Feature D2: the judge button guards. The tests pass short timers.
@@ -48,6 +55,9 @@ services:
       SKILLS_API_KEY: ${SKILLS_API_KEY:-}
       # M01-01: Postgres state store.
       DATABASE_URL: ${DATABASE_URL:-postgresql://${POSTGRES_USER:-cinipal}:${POSTGRES_PASSWORD:-cinipal}@postgres:5432/${POSTGRES_DB:-cinipal}}
+      # M01-04: DBOS gives a restarted connector the unfinished work of the worker with the same id.
+      # The host name would change when the container is made again. Only one connector may run.
+      CINIPAL_WORKER_ID: ${CINIPAL_WORKER_ID:-connector}
     depends_on:
       postgres:
         condition: service_healthy

@@ -1,6 +1,8 @@
 # Cinipal MVP. The spec is in docs/build-spec.md.
 SHELL := /bin/bash
 DC := docker compose
+# Every make target runs the demo, so the demo connections get write access (D22).
+export CINIPAL_DEMO_PROFILE ?= 1
 
 # make e2e AGENT=real|replay CLICK=inject|wait
 AGENT ?= real
@@ -35,7 +37,7 @@ help:
 	@echo "  make e2e-scenarios-hermetic  demo phase of the 7-kind scenario test, no Slack (~17 min, KINDS=a,b)"
 	@echo ""
 	@echo "Tests that use Slack and/or Claude (real agent runs cost money and post to the test workspace)"
-	@echo "  make preflight[-click]       check tokens, Slack, Docker and the Claude token"
+	@echo "  make preflight[-click]       check tokens, Slack, Docker, Claude and integration health"
 	@echo "  make e2e-agent               one real investigate turn"
 	@echo "  make e2e AGENT=real|replay CLICK=inject|wait   the happy path"
 	@echo "  make e2e-strict              happy path plus container, session and leak checks"
@@ -123,12 +125,23 @@ e2e-scenarios-hermetic:
 	$(DC) up -d --build --wait lgtm orders-sync
 	$(DC) run --rm e2e scenarios_check.py --phase demo $(if $(KINDS),--kinds $(KINDS))
 
+# The judge guards live in Postgres. The recipes of the judge tests (locked, e2e/mk/tests-cd.mk)
+# only wipe the old file, so they get this extra prerequisite.
+.PHONY: judge-reset
+judge-reset:
+	-$(DC) stop connector
+	$(DC) up -d --wait postgres
+	$(DC) run --rm --no-deps -T connector python -m app.judge_reset
+
+e2e-judges e2e-judges-real: judge-reset
+
 # Back to the normal demo state after tests. The judge state is wiped with the connector stopped,
 # so the connector does not write it back. Then normal settings (hooks off, the person invited),
 # no faults, and a read-only check of the pinned button and the faults.
 demo-ready:
 	-$(DC) stop connector
 	-$(DC) run --rm --no-deps -T --entrypoint sh connector -c 'rm -f /data/judge-state.json /data/judge-state.json.corrupt*'
+	$(MAKE) judge-reset
 	$(MAKE) up
 	$(MAKE) reset
 	$(DC) run --rm -v "$(CURDIR)/scripts:/checks:ro" e2e /checks/end_state.py
@@ -178,13 +191,25 @@ reset:
 	curl -fsS -X POST http://localhost:8080/admin/reset && echo
 
 # The preflight runs with the connector stopped: only one Socket Mode process may be connected.
+define connection_preflight
+if $(DC) ps --status running --services web | grep -qx web; then \
+	$(DC) run --rm -v "$(CURDIR)/scripts:/checks:ro" e2e /checks/health_check.py --preflight; \
+else echo "Connection health: skipped (web is not running)"; fi
+endef
+
 preflight: build
 	-$(DC) stop connector
-	$(DC) run --rm e2e preflight.py; rc=$$?; $(DC) up -d connector; exit $$rc
+	$(DC) run --rm e2e preflight.py; slack_rc=$$?; $(DC) up -d connector; start_rc=$$?; \
+	$(connection_preflight); health_rc=$$?; \
+	if [ $$slack_rc -ne 0 ]; then exit $$slack_rc; fi; \
+	if [ $$start_rc -ne 0 ]; then exit $$start_rc; fi; exit $$health_rc
 
 preflight-click: build
 	-$(DC) stop connector
-	$(DC) run --rm e2e preflight.py --click; rc=$$?; $(DC) up -d connector; exit $$rc
+	$(DC) run --rm e2e preflight.py --click; slack_rc=$$?; $(DC) up -d connector; start_rc=$$?; \
+	$(connection_preflight); health_rc=$$?; \
+	if [ $$slack_rc -ne 0 ]; then exit $$slack_rc; fi; \
+	if [ $$start_rc -ne 0 ]; then exit $$start_rc; fi; exit $$health_rc
 
 e2e-demo:
 	$(DC) up -d --build --wait lgtm orders-sync

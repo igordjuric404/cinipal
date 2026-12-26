@@ -24,6 +24,8 @@ from app.store import (
 )
 from conftest import ROOT
 
+pytestmark = pytest.mark.usefixtures("approvers")
+
 CREATE_TABLE_RE = re.compile(
     r"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([a-zA-Z_][a-zA-Z0-9_]*)\s*\((.*?)\);",
     re.IGNORECASE | re.DOTALL,

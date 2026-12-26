@@ -4,21 +4,26 @@ from __future__ import annotations
 
 import json
 import time
-import urllib.error
-import urllib.request
 from typing import Any, Mapping
+
+import httpx
 
 from tools.registry import demo_tool_specs
 
 from .base import ConnectorPlugin, HealthResult, SecretValues, ToolDef, redact_with_secrets
 
 _USER_AGENT = "Cinipal-Connection-Health/1.0"
+ORDERS_HEALTH_TOOL = "orders_sync_health"
 
 
 class OrdersSyncPlugin(ConnectorPlugin):
     """Verify and describe the synthetic Acme orders-sync/payment-webhook service."""
 
     plugin_id = "orders-sync"
+    scope_text = (
+        "Network access to the service: GET /healthz (read) and POST /admin/fix/* (write). "
+        "The service has no roles or token scopes."
+    )
     config_schema: Mapping[str, Any] = {
         "type": "object",
         "required": ["base_url"],
@@ -49,22 +54,19 @@ class OrdersSyncPlugin(ConnectorPlugin):
                 headers["Authorization"] = f"Bearer {token}"
         started = time.monotonic()
         try:
-            request = urllib.request.Request(f"{base_url}/healthz", headers=headers, method="GET")
-            with urllib.request.urlopen(request, timeout=timeout) as response:
-                body = response.read(4096)
+            with httpx.stream("GET", f"{base_url}/healthz", headers=headers, timeout=timeout,
+                              follow_redirects=False) as response:
                 latency = int((time.monotonic() - started) * 1000)
-                if not 200 <= response.status < 300:
-                    return HealthResult(False, f"health endpoint returned HTTP {response.status}", latency)
+                if not response.is_success:
+                    return HealthResult(False, f"health endpoint returned HTTP {response.status_code}", latency)
+                body = next(response.iter_bytes(chunk_size=4096), b"")
                 try:
                     payload = json.loads(body.decode("utf-8")) if body else {}
                 except (UnicodeDecodeError, json.JSONDecodeError):
                     payload = {}
                 if payload.get("ok") is False:
                     return HealthResult(False, "health endpoint reports not ready", latency)
-                return HealthResult(True, f"health endpoint returned HTTP {response.status}", latency)
-        except urllib.error.HTTPError as exc:
-            latency = int((time.monotonic() - started) * 1000)
-            return HealthResult(False, f"health endpoint returned HTTP {exc.code}", latency)
+                return HealthResult(True, f"health endpoint returned HTTP {response.status_code}", latency)
         except Exception as exc:
             latency = int((time.monotonic() - started) * 1000)
             detail = redact_with_secrets(f"health check failed: {type(exc).__name__}: {exc}", secrets)
@@ -82,7 +84,15 @@ class OrdersSyncPlugin(ConnectorPlugin):
                 description=f"Demo remediation action {spec.name} on {service}.",
                 metadata=dict(spec.metadata),
             ))
-        return declarations
+        return declarations + [ToolDef(
+            name=ORDERS_HEALTH_TOOL,
+            kind="read",
+            input_schema={"type": "object", "additionalProperties": False},
+            description="Read orders-sync readiness.",
+        )]
+
+    def test_query(self) -> tuple[str, dict]:
+        return ORDERS_HEALTH_TOOL, {}
 
     def webhook_parsers(self) -> dict[str, Any]:
         return {}

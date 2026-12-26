@@ -51,6 +51,7 @@ class ConnectionRecord:
     config: Mapping[str, Any] = field(default_factory=dict)
     status: str = "unverified"
     write_enabled: bool = False
+    scope_text: str = ""
     created_at: datetime = field(default_factory=utc_now)
     updated_at: datetime = field(default_factory=utc_now)
     last_health_at: datetime | None = None
@@ -65,6 +66,7 @@ class ConnectionRecord:
             "config": dict(self.config),
             "status": self.status,
             "write_enabled": self.write_enabled,
+            "scope_text": self.scope_text,
             "created_at": self.created_at.isoformat() if self.created_at else None,
             "updated_at": self.updated_at.isoformat() if self.updated_at else None,
             "last_health_at": self.last_health_at.isoformat() if self.last_health_at else None,
@@ -203,12 +205,13 @@ def require_destination(destinations: list[DestinationRecord] | tuple[Destinatio
 class ConnectionStoreBase:
     def create_connection(self, org_id: str, name: str, plugin: str, environments,
                           config: Mapping[str, Any], *, write_enabled: bool = False,
-                          connection_id: str | None = None) -> ConnectionRecord:
+                          connection_id: str | None = None, scope_text: str = "") -> ConnectionRecord:
         raise NotImplementedError
 
     def update_connection(self, connection_id: str, org_id: str, *, name: str, plugin: str,
                           environments, config: Mapping[str, Any], status: str = "unverified",
-                          write_enabled: bool | None = None) -> ConnectionRecord:
+                          write_enabled: bool | None = None,
+                          scope_text: str | None = None) -> ConnectionRecord:
         raise NotImplementedError
 
     def get_connection(self, connection_id: str, *, org_id: str | None = None) -> ConnectionRecord | None:
@@ -220,9 +223,13 @@ class ConnectionStoreBase:
     def list_connections(self, org_id: str) -> list[ConnectionRecord]:
         raise NotImplementedError
 
+    def connections_for_health(self) -> list[ConnectionRecord]:
+        raise NotImplementedError
+
     def record_health(self, org_id: str, connection_id: str, *, ok: bool, detail_redacted: str,
                       latency_ms: int, status: str | None = None,
-                      checked_at: datetime | None = None) -> ConnectionHealthRecord:
+                      checked_at: datetime | None = None,
+                      expected_updated_at: datetime | None = None) -> ConnectionHealthRecord:
         raise NotImplementedError
 
     def latest_health(self, org_id: str, connection_id: str) -> ConnectionHealthRecord | None:
@@ -272,7 +279,7 @@ class InMemoryConnectionStore(ConnectionStoreBase):
 
     def create_connection(self, org_id: str, name: str, plugin: str, environments,
                           config: Mapping[str, Any], *, write_enabled: bool = False,
-                          connection_id: str | None = None) -> ConnectionRecord:
+                          connection_id: str | None = None, scope_text: str = "") -> ConnectionRecord:
         org = str(org_id or "").strip()
         clean_name, clean_plugin = self._validate_name_plugin(name, plugin)
         envs = normalize_environments(environments)
@@ -285,14 +292,15 @@ class InMemoryConnectionStore(ConnectionStoreBase):
             row = ConnectionRecord(
                 id=str(connection_id or uuid.uuid4()), org_id=org, name=clean_name, plugin=clean_plugin,
                 environments=envs, config=dict(config), status="unverified",
-                write_enabled=bool(write_enabled), created_at=now, updated_at=now,
+                write_enabled=bool(write_enabled), scope_text=scope_text, created_at=now, updated_at=now,
             )
             self.connections[row.id] = row
             return row
 
     def update_connection(self, connection_id: str, org_id: str, *, name: str, plugin: str,
                           environments, config: Mapping[str, Any], status: str = "unverified",
-                          write_enabled: bool | None = None) -> ConnectionRecord:
+                          write_enabled: bool | None = None,
+                          scope_text: str | None = None) -> ConnectionRecord:
         clean_name, clean_plugin = self._validate_name_plugin(name, plugin)
         envs = normalize_environments(environments)
         status = _validate_status(status)
@@ -311,6 +319,7 @@ class InMemoryConnectionStore(ConnectionStoreBase):
                 config=dict(config),
                 status=status,
                 write_enabled=row.write_enabled if write_enabled is None else bool(write_enabled),
+                scope_text=row.scope_text if scope_text is None else scope_text,
                 updated_at=utc_now(),
             )
             self.connections[row.id] = updated
@@ -335,9 +344,14 @@ class InMemoryConnectionStore(ConnectionStoreBase):
             rows = [row for row in self.connections.values() if row.org_id == org_id]
         return sorted(rows, key=lambda row: row.name.lower())
 
+    def connections_for_health(self) -> list[ConnectionRecord]:
+        with self.lock:
+            return [row for row in self.connections.values() if row.status != "credentials_revoked"]
+
     def record_health(self, org_id: str, connection_id: str, *, ok: bool, detail_redacted: str,
                       latency_ms: int, status: str | None = None,
-                      checked_at: datetime | None = None) -> ConnectionHealthRecord:
+                      checked_at: datetime | None = None,
+                      expected_updated_at: datetime | None = None) -> ConnectionHealthRecord:
         checked = checked_at or utc_now()
         if status is not None:
             status = _validate_status(status)
@@ -345,6 +359,8 @@ class InMemoryConnectionStore(ConnectionStoreBase):
             connection = self.get_connection(connection_id, org_id=org_id)
             if connection is None:
                 raise ConnectionNotFoundError(connection_id)
+            if expected_updated_at is not None and connection.updated_at != expected_updated_at:
+                raise ConnectionConflictError("Connection changed during health check.")
             row = ConnectionHealthRecord(
                 id=str(uuid.uuid4()), org_id=org_id, connection_id=str(connection_id),
                 checked_at=checked, ok=bool(ok), detail_redacted=str(detail_redacted or ""),
@@ -423,7 +439,7 @@ class PostgresConnectionStore(ConnectionStoreBase):
         return ConnectionRecord(
             id=str(row["id"]), org_id=str(row["org_id"]), name=row["name"], plugin=row["plugin"],
             environments=tuple(row["environments"] or ()), config=dict(row["config"] or {}),
-            status=row["status"], write_enabled=bool(row["write_enabled"]),
+            status=row["status"], write_enabled=bool(row["write_enabled"]), scope_text=row["scope_text"],
             created_at=row["created_at"], updated_at=row["updated_at"], last_health_at=row["last_health_at"],
         )
 
@@ -454,19 +470,19 @@ class PostgresConnectionStore(ConnectionStoreBase):
 
     def create_connection(self, org_id: str, name: str, plugin: str, environments,
                           config: Mapping[str, Any], *, write_enabled: bool = False,
-                          connection_id: str | None = None) -> ConnectionRecord:
+                          connection_id: str | None = None, scope_text: str = "") -> ConnectionRecord:
         envs = normalize_environments(environments)
         try:
             with self._connect() as conn, conn.transaction():
                 row = conn.execute(
                     """
                     INSERT INTO connections
-                        (id, org_id, name, plugin, environments, config, status, write_enabled)
-                    VALUES (%s, %s, %s, %s, %s, %s, 'unverified', %s)
+                        (id, org_id, name, plugin, environments, config, status, write_enabled, scope_text)
+                    VALUES (%s, %s, %s, %s, %s, %s, 'unverified', %s, %s)
                     RETURNING *
                     """,
                     (str(connection_id or uuid.uuid4()), org_id, str(name).strip(), str(plugin).strip(),
-                     list(envs), Jsonb(dict(config)), bool(write_enabled)),
+                     list(envs), Jsonb(dict(config)), bool(write_enabled), scope_text),
                 ).fetchone()
         except psycopg.Error as exc:
             raise self._conflict(exc, str(name).strip()) from exc
@@ -474,7 +490,8 @@ class PostgresConnectionStore(ConnectionStoreBase):
 
     def update_connection(self, connection_id: str, org_id: str, *, name: str, plugin: str,
                           environments, config: Mapping[str, Any], status: str = "unverified",
-                          write_enabled: bool | None = None) -> ConnectionRecord:
+                          write_enabled: bool | None = None,
+                          scope_text: str | None = None) -> ConnectionRecord:
         envs = normalize_environments(environments)
         status = _validate_status(status)
         try:
@@ -483,12 +500,13 @@ class PostgresConnectionStore(ConnectionStoreBase):
                     """
                     UPDATE connections
                     SET name = %s, plugin = %s, environments = %s, config = %s,
-                        status = %s, write_enabled = COALESCE(%s, write_enabled), updated_at = now()
+                        status = %s, write_enabled = COALESCE(%s, write_enabled),
+                        scope_text = COALESCE(%s, scope_text), updated_at = now()
                     WHERE id = %s AND org_id = %s
                     RETURNING *
                     """,
                     (str(name).strip(), str(plugin).strip(), list(envs), Jsonb(dict(config)), status,
-                     write_enabled, connection_id, org_id),
+                     write_enabled, scope_text, connection_id, org_id),
                 ).fetchone()
         except psycopg.Error as exc:
             raise self._conflict(exc, str(name).strip()) from exc
@@ -522,9 +540,15 @@ class PostgresConnectionStore(ConnectionStoreBase):
             ).fetchall()
         return [self._connection(row) for row in rows]
 
+    def connections_for_health(self) -> list[ConnectionRecord]:
+        with self._connect() as conn:
+            rows = conn.execute("SELECT * FROM connections WHERE status <> 'credentials_revoked'").fetchall()
+        return [self._connection(row) for row in rows]
+
     def record_health(self, org_id: str, connection_id: str, *, ok: bool, detail_redacted: str,
                       latency_ms: int, status: str | None = None,
-                      checked_at: datetime | None = None) -> ConnectionHealthRecord:
+                      checked_at: datetime | None = None,
+                      expected_updated_at: datetime | None = None) -> ConnectionHealthRecord:
         checked = checked_at or utc_now()
         health_id = str(uuid.uuid4())
         if status is not None:
@@ -547,10 +571,13 @@ class PostgresConnectionStore(ConnectionStoreBase):
                     status = COALESCE(%s, status),
                     updated_at = now()
                 WHERE id = %s AND org_id = %s
-                """,
-                (checked, status, connection_id, org_id),
+                """ + (" AND updated_at = %s" if expected_updated_at is not None else ""),
+                (checked, status, connection_id, org_id)
+                + ((expected_updated_at,) if expected_updated_at is not None else ()),
             )
             if updated.rowcount == 0:
+                if expected_updated_at is not None:
+                    raise ConnectionConflictError("Connection changed during health check.")
                 raise ConnectionNotFoundError(connection_id)
         return self._health(row)
 
