@@ -9,13 +9,6 @@ from .store import events as store_events
 from .store import retention as store_retention
 from .store import workflows as store_workflows
 
-_ACTION_DECISIONS = {
-    "fix_approved": "approved",
-    "approval_rejected": "rejected",
-    "fix_expired": "expired",
-    "fix_dismissed": "dismissed",
-}
-
 
 class EventLog:
     def __init__(self, path: str = "/data/events.jsonl", store=None, org_id: str = DEFAULT_ORG_ID):
@@ -36,30 +29,20 @@ class EventLog:
         action_request: dict | None = None,
         action_outcome: str | None = None,
         action_reasoning: str = "",
-        action_result: dict | None = None,
     ) -> dict:
         """Record an event, its audit event and any action history update in one transaction."""
         if action_request is not None:
             if not action_outcome:
                 raise ValueError("an action history update requires an outcome")
             data = {**(data or {}), "proposal_id": action_request["id"]}
-            if type_ in ("fix_approved", "fix_executed"):
-                data.update(
-                    approver=data.get("approver") or action_request.get("decided_by"),
-                    proposing_agent=store_action_history.proposing_agent(action_request),
-                )
         audit_event = audit.build_event(
             self.store, self.org_id, incident_id, type_, data, investigation_id=investigation_id
         )
         audit_row = audit_event.to_row()
         if action_request is not None:
-            decision = _ACTION_DECISIONS.get(type_)
-            if decision is None and action_request.get("state") == "approved":
-                decision = "approved"
             history_row = store_action_history.lifecycle_row(
-                action_request, audit_row, identity=data.get("identity"), approver=data.get("approver"),
-                decision=decision, outcome=action_outcome, reasoning=action_reasoning,
-                result=action_result, executed=type_ == "fix_executed",
+                action_request, audit_row, identity=data.get("identity"),
+                outcome=action_outcome, reasoning=action_reasoning,
             )
         effective_step_run_id = (
             step_run_id if step_run_id is not None else store_workflows.current_step_run_id()
@@ -76,7 +59,6 @@ class EventLog:
             event_id=audit_event.event_id,
             audit_row=audit_row,
             history_row=history_row,
-            legacy_type="fix_denied" if type_ == "approval_rejected" and action_request is not None else None,
         )
         if investigation_id:
             store_retention.add_investigation_events(self.store, self.org_id, investigation_id, type_, data)

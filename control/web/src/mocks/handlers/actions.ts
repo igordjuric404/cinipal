@@ -406,6 +406,13 @@ export const handlers = [
     return row;
   }),
   route("get", "/api/v1/actions/activity", ADMIN, ({ query }) => all(filterActivityRows(query))),
+  route("post", "/api/v1/actions/approvals/:id/dismiss", ADMIN, ({ params }) => {
+    const row = db.activity.find((item) => item.id === params.id);
+    if (!row) throw notFound("approval request");
+    if (row.status !== "needs_approval") throw invalid("This approval request has already been decided.", 409);
+    row.status = "dismissed";
+    return { id: row.id, state: row.status };
+  }),
   route("get", "/api/v1/activity", ADMIN, ({ query }) => all(filterActivityRows(query))),
   route("get", "/api/v1/activity.csv", ADMIN, ({ query }) => {
     const csv = buildMockActivityCsv(filterActivityRows(query));

@@ -22,7 +22,7 @@ def router(flow) -> APIRouter:
     api = APIRouter()
 
     @api.post("/internal/approvals/{request_id}/{action}")
-    def decide(request_id: str, action: Literal["approve", "reject"], body: ApprovalClick,
+    def decide(request_id: str, action: Literal["approve", "reject", "dismiss"], body: ApprovalClick,
                authorization: str = Header(default="")):
         key = os.environ.get("CINIPAL_CONNECTOR_SERVICE_KEY", "").strip()
         if not key or not hmac.compare_digest(authorization.encode(), f"Bearer {key}".encode()):
@@ -33,6 +33,8 @@ def router(flow) -> APIRouter:
         actor = approvals.Actor(user_id, org_approval_actor(flow.store, flow.org_id, user_id))
         if action == "approve":
             return approvals.approve(request_id, actor, body.source, flow=flow, background=True)
+        if action == "dismiss":
+            return approvals.dismiss(request_id, actor, body.source, flow=flow)
         return approvals.reject(request_id, actor, body.source, flow=flow)
 
     return api

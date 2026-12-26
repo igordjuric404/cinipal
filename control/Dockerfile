@@ -28,6 +28,7 @@ COPY control/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 # Shared connector modules keep their import name, app.*.
 COPY connector/app/__init__.py ./app/__init__.py
+COPY connector/app/actions.py ./app/actions.py
 COPY connector/app/messages.py ./app/messages.py
 COPY connector/app/audit_redact.py ./app/audit_redact.py
 COPY connector/app/audit.py ./app/audit.py

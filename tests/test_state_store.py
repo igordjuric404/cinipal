@@ -251,7 +251,6 @@ def test_pending_proposal_survives_flow_restart_and_approve_reaches_executor():
         target="orders-sync",
         params={},
         reason="stale price cache",
-        state="pending",
     )
 
     # Simulate connector restart: brand new EventLog and Flow on a second store client.
@@ -261,7 +260,7 @@ def test_pending_proposal_survives_flow_restart_and_approve_reaches_executor():
 
     row = proposals.get_proposal(flow2.store, DEFAULT_ORG_ID, "prop-deadbeef1234")
     assert row is not None
-    assert row["state"] == "pending"
+    assert row["state"] == "needs_approval"
     assert flow2._proposal_entry(row)["plan"] == M.fix_plan({"action": "rebuild_price_cache", "params": {}})
 
     executed_calls = []
@@ -278,5 +277,5 @@ def test_pending_proposal_survives_flow_restart_and_approve_reaches_executor():
 
     assert executed_calls == [("C-INC-1", "prop-deadbeef1234", "U-ALICE", "rebuild-price-cache")]
     persisted = proposals.get_proposal(store2, DEFAULT_ORG_ID, "prop-deadbeef1234")
-    assert persisted["state"] == "approved"
+    assert persisted["state"] == "running"
     assert persisted["decided_by"] == "U-ALICE"

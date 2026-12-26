@@ -349,7 +349,7 @@ def test_permission_changed_between_request_and_approve_refuses_and_keeps_pendin
     res = flow._run_propose_fix_step("C_CHG1", inv_id, body, "1700.1", {"ok": True}, {})
     prop_id = res["proposal_id"]
     assert prop_id is not None
-    assert proposals.get_proposal(store, ORG_A, prop_id)["state"] == "pending"
+    assert proposals.get_proposal(store, ORG_A, prop_id)["state"] == "needs_approval"
 
     # Change policy to blocked between request and approval.
     pol_store.set_policy(ORG_A, "rebuild_price_cache", "blocked", set_by="admin-1", reason="freeze")
@@ -357,7 +357,7 @@ def test_permission_changed_between_request_and_approve_refuses_and_keeps_pendin
     flow.on_click({"actions": [{"value": prop_id}], "user": {"id": "U_MEMBER"}}, approve=True)
 
     # Approval refused, request stays pending, card buttons removed (not "Approved"), zero HTTP calls.
-    assert proposals.get_proposal(store, ORG_A, prop_id)["state"] == "pending"
+    assert proposals.get_proposal(store, ORG_A, prop_id)["state"] == "needs_approval"
     assert tx.requests == []
     assert any("blocked" in str(u).lower() and "approved by" not in str(u).lower() for u in slack.updated)
 
@@ -400,7 +400,7 @@ def test_permission_changed_between_approve_and_run_blocks_execute_with_zero_htt
     flow._send_fix = defer_send_fix
     flow.on_click({"actions": [{"value": prop_id}], "user": {"id": "U_MEMBER"}}, approve=True)
     assert len(deferred) == 1
-    assert proposals.get_proposal(store, ORG_A, prop_id)["state"] == "approved"
+    assert proposals.get_proposal(store, ORG_A, prop_id)["state"] == "running"
 
     # Now flip policy to blocked before _send_fix runs.
     pol_store.set_policy(ORG_A, "rebuild_price_cache", "blocked", set_by="admin-1", reason="emergency stop")
@@ -440,7 +440,7 @@ def test_needs_approval_cannot_run_without_human_approval():
     flow.execute("C_NOAPP", {}, prop_id, "U_MEMBER")
 
     assert tx.requests == []
-    assert proposals.get_proposal(store, ORG_A, prop_id)["state"] == "pending"
+    assert proposals.get_proposal(store, ORG_A, prop_id)["state"] == "needs_approval"
     blocked = [ev for ev in flow.events.get("C_NOAPP") if ev["type"] == "action_blocked"]
     assert len(blocked) == 1
     assert blocked[0]["data"]["reason"] == "approval_required"

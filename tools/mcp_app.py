@@ -13,6 +13,7 @@ import asyncio
 import contextlib
 import contextvars
 import hashlib
+import logging
 import os
 import re
 from collections.abc import Callable
@@ -28,10 +29,12 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Mount, Route
 
+from common.crypto import EnvelopeCrypto, kek_provider_from_env
 from connector.app.store import DEFAULT_ORG_ID, MemoryStore, PostgresStore
 from connector.app.store.migrate import apply_migrations
 from connectors.store import ConnectionConflictError, PostgresConnectionStore, parse_destination_url
 from gateway.http import EgressConfig
+from secrets_store import SecretStore, redact_text
 from tools.mcp_sync import McpSync
 from tools.policy_resolve import TaskOverride
 from tools.registry import ToolPermission, ToolRegistryBase, registry_for_store
@@ -43,6 +46,8 @@ from tools.server import (
     _default_prom_url,
     register_builtin_read_tools,
 )
+
+log = logging.getLogger(__name__)
 
 _current_bearer_token: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "cinipal_tools_bearer_token",
@@ -191,6 +196,14 @@ def _egress_config_from_env() -> EgressConfig | None:
     return EgressConfig(domain_allow_list=domains, allow_all_domains=allow_all)
 
 
+def _secret_store(store: PostgresStore) -> SecretStore | None:
+    try:
+        return SecretStore(EnvelopeCrypto(kek_provider_from_env(create_if_missing=False), store), store)
+    except Exception as exc:
+        log.warning("credential store is off, so MCP auth cannot load secrets: %s", redact_text(str(exc)))
+        return None
+
+
 def create_default_app() -> Starlette:
     """Entrypoint factory for the cinipal-tools container."""
     dsn = (os.environ.get("DATABASE_URL") or "").strip()
@@ -233,7 +246,8 @@ def create_default_app() -> Starlette:
         egress_config=_egress_config_from_env(),
     )
     if dsn:
-        sync = McpSync(connections, registry, check_outbound=server.check_outbound_policy)
+        sync = McpSync(connections, registry, check_outbound=server.check_outbound_policy,
+                       secret_store=_secret_store(store))
         Thread(target=sync.run, args=(Event(),), daemon=True).start()
     return create_asgi_app(server, override_actor=(lambda header: _personal_key_actor(store, header)) if dsn else None)
 

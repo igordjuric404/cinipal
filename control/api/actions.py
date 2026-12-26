@@ -8,13 +8,36 @@ from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import Response
 
 from api.errors import ApiError, ErrorCode
+from app.actions import ActionState, transition
 from app.store import action_history as store_action_history
+from app.store import proposals as store_proposals
 
 from .. import activity as activity_mod
 from ..authz import require
 from ..store import User
 
 router = APIRouter()
+
+
+@router.post("/api/v1/actions/approvals/{proposal_id}/dismiss")
+def dismiss_approval(
+    proposal_id: str,
+    request: Request,
+    user: User = Depends(require("actions.policy")),
+) -> dict:
+    org_id = request.app.state.org_id
+    store = getattr(request.app.state, "audit_store", None)
+    row = store_proposals.get_proposal(store, org_id, proposal_id) if store and user.org_id == org_id else None
+    if row is None:
+        raise ApiError(ErrorCode.not_found, "Approval request not found.")
+    clock = request.app.state.sessions.clock
+    updated = transition(
+        store, row, ActionState.DISMISSED, user.id, "dismissed", clock=clock,
+        data={"origin": "web", "actor_surface": "web"},
+    )
+    if updated is None:
+        raise ApiError(ErrorCode.conflict, "This approval request has expired or has already been decided.")
+    return {"id": proposal_id, "state": updated["state"]}
 
 
 def _list_history(

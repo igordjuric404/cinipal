@@ -106,8 +106,8 @@ def test_failed_calls_are_in_history_too(world):
 @pytest.mark.parametrize(("decision", "event_type"), [
     ("approved", "fix_approved"),
     ("rejected", "fix_denied"),
-    ("expired", "fix_expired"),
-    ("dismissed", "fix_dismissed"),
+    ("expired", "action_expired"),
+    ("dismissed", "action_dismissed"),
 ])
 def test_action_history_records_one_row_from_request_to_decision(world, decision, event_type):
     store, org_id = world
@@ -140,8 +140,10 @@ def test_action_history_records_one_row_from_request_to_decision(world, decision
 
     if decision in ("approved", "rejected"):
         flow.on_click({"actions": [{"value": proposal_id}], "user": {"id": "U1"}}, approve=decision == "approved")
+    elif decision == "dismissed":
+        flow.dismiss_action({"actions": [{"selected_option": {"value": proposal_id}}], "user": {"id": "U1"}})
     else:
-        flow.on_judge_end(channel, reset=decision == "dismissed")
+        flow.on_judge_end(channel, reset=False)
 
     [history] = action_history.list_action_history(store, org_id, proposal_id=proposal_id)
     assert history["id"] == pending["id"]
@@ -161,6 +163,9 @@ def test_action_history_records_one_row_from_request_to_decision(world, decision
     assert history["evidence_refs"] == [evidence["id"]]
     assert history["source"] == {"incident_id": inv["id"], "channel_id": channel, "alert_id": "alert-1"}
     assert history["org_id"] == org_id
+    assert action_history.get_action_history_entry(store, org_id, proposal_id)["status"] == (
+        "executed" if decision == "approved" else decision
+    )
 
     events = {ev["type"]: ev for ev in log.get(channel) if ev["data"].get("proposal_id") == proposal_id}
     assert event_type in events

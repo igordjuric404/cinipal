@@ -50,7 +50,7 @@ def clicked(tmp_path, monkeypatch):
 def test_user_without_the_approval_right_is_refused_and_nothing_runs(clicked, approve):
     click, slack, _events, executed = clicked
     row = click("U_OTHER", approve)
-    assert row["state"] == "pending"
+    assert row["state"] == "needs_approval"
     assert executed == []
     assert "do not have the approval right" in slack.ephemerals[0]["text"]
 
@@ -58,14 +58,14 @@ def test_user_without_the_approval_right_is_refused_and_nothing_runs(clicked, ap
 def test_nobody_can_approve_when_no_approver_is_set(clicked, monkeypatch):
     click, _slack, _events, executed = clicked
     monkeypatch.delenv(access.ADMIN_ENV_VAR)
-    assert click(APPROVER)["state"] == "pending"
+    assert click(APPROVER)["state"] == "needs_approval"
     assert executed == []
 
 
 def test_approver_approves_and_is_recorded(clicked):
     click, slack, events, executed = clicked
     row = click(APPROVER)
-    assert (row["state"], row["decided_by"]) == ("approved", APPROVER)
+    assert (row["state"], row["decided_by"]) == ("running", APPROVER)
     assert len(executed) == 1
     approved = [e for e in events.get("C1") if e["type"] == "fix_approved"]
     assert approved[0]["data"]["user_id"] == APPROVER
@@ -77,5 +77,5 @@ def test_approver_approves_and_is_recorded(clicked):
 @pytest.mark.parametrize("bot", ["B_LISTED", "USLACKBOT"])
 def test_a_bot_cannot_approve_even_if_listed(clicked, bot):
     click, _slack, _events, executed = clicked
-    assert click(bot)["state"] == "pending"
+    assert click(bot)["state"] == "needs_approval"
     assert executed == []

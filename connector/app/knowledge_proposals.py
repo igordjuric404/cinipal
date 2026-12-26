@@ -5,8 +5,11 @@ investigation-detected `memory` proposals (REQ-KNW-088), and unified diff review
 in Slack with truncation and full-text view on request (REQ-KNW-040).
 """
 
+import json
+import os
 import re
 import uuid
+from pathlib import PurePosixPath
 
 from slack_sdk.errors import SlackApiError
 
@@ -14,7 +17,9 @@ from . import kb
 from .messages import MAX_SECTION, redact
 from .store import (
     CHAT_PROPOSAL_KINDS,
+    InvalidProposalTransitionError,
     ProposalStaleError,
+    investigations,
     knowledge,
     knowledge_proposals,
 )
@@ -82,7 +87,7 @@ def format_body_for_slack(body: str, max_chars: int = MAX_DIFF_SECTION) -> tuple
     esc = escape(clean)
     if len(esc) <= max_chars:
         return esc, False
-    note = "\n_Truncated to fit Slack. Click \"Show full text\" for the full proposal._"
+    note = "\n_Truncated to fit Slack. Download the Markdown file for the full proposal._"
     budget = max(0, max_chars - len(note))
     lines = clean.split("\n")
     kept: list[str] = []
@@ -102,6 +107,7 @@ def format_body_for_slack(body: str, max_chars: int = MAX_DIFF_SECTION) -> tuple
 def proposal_message(proposal: dict, decision: str | None = None) -> tuple[str, list]:
     """Build a Slack review message for a knowledge proposal (diff or memory)."""
     kind = proposal.get("kind") or "doc_edit"
+    is_memory = kind == "memory"
     label = _KIND_LABELS.get(kind, "Knowledge proposal")
     path = proposal.get("target_path") or ""
     title = redact(str(proposal.get("title") or "")).strip()
@@ -124,7 +130,7 @@ def proposal_message(proposal: dict, decision: str | None = None) -> tuple[str, 
     ]
 
     diff_text = proposal.get("diff")
-    if diff_text:
+    if diff_text and not is_memory:
         rendered, _ = format_diff_for_slack(diff_text, max_chars=MAX_DIFF_SECTION)
         blocks.append(
             {
@@ -152,20 +158,20 @@ def proposal_message(proposal: dict, decision: str | None = None) -> tuple[str, 
                 "elements": [
                     {
                         "type": "button",
-                        "action_id": "knowledge_proposal_approve",
+                        "action_id": "memory_approve" if is_memory else "knowledge_proposal_approve",
                         "style": "primary",
                         "text": {"type": "plain_text", "text": "Approve"},
                         "value": pid,
                     },
                     {
                         "type": "button",
-                        "action_id": "knowledge_proposal_full_text",
-                        "text": {"type": "plain_text", "text": "Show full text"},
+                        "action_id": "memory_download" if is_memory else "knowledge_proposal_full_text",
+                        "text": {"type": "plain_text", "text": "Download" if is_memory else "Show full text"},
                         "value": pid,
                     },
                     {
                         "type": "button",
-                        "action_id": "knowledge_proposal_reject",
+                        "action_id": "memory_reject" if is_memory else "knowledge_proposal_reject",
                         "style": "danger",
                         "text": {"type": "plain_text", "text": "Reject"},
                         "value": pid,
@@ -182,8 +188,14 @@ def proposal_message(proposal: dict, decision: str | None = None) -> tuple[str, 
             }
         )
 
-    fallback = f"{label} for {path}: Approve or Reject."
+    fallback = f"{label} for {path}: {decision or 'Approve or Reject.'}"
     return fallback, blocks
+
+
+def memory_download(proposal: dict) -> tuple[str, str]:
+    if proposal["kind"] != "memory":
+        raise ValueError("not a memory proposal")
+    return PurePosixPath(proposal["target_path"]).name, proposal["body"]
 
 
 def full_text_view(proposal: dict) -> dict:
@@ -274,6 +286,8 @@ class KnowledgeProposals:
             rel_path = knowledge.clean_path(raw_path)
         except ValueError:
             return None
+        if knowledge.infer_kind(rel_path) == "memory":
+            return None
 
         existing = knowledge.get_published_document(self.store, self.org_id, rel_path)
         base_sha = existing["sha256"] if existing else None
@@ -325,11 +339,29 @@ class KnowledgeProposals:
         cid: str,
         investigation_id: str | None,
         candidates: list[dict],
+        *,
+        root_cause_ts: str | None = None,
+        alert_rule: str | None = None,
     ) -> list[dict]:
         """Create `memory` proposals in `proposed` state from investigate `memory_candidates`."""
         created: list[dict] = []
         if not isinstance(candidates, list):
             return created
+        if not investigation_id:
+            return created
+        inv = investigations.get_investigation(self.store, self.org_id, investigation_id)
+        if not inv:
+            return created
+        channel = (inv or {}).get("slack_channel_id") or cid
+        if (inv or {}).get("origin") == "web" or (inv or {}).get("trigger_source") == "web":
+            channel = None
+        thread_ts = ((inv or {}).get("thread_ts") or root_cause_ts) if channel else None
+        public_url = os.environ.get("CINIPAL_PUBLIC_URL", "").strip().rstrip("/")
+        session_url = f"{public_url}/investigations/{investigation_id}" if investigation_id and public_url else None
+        if not session_url and channel and thread_ts:
+            session_url = f"https://app.slack.com/archives/{channel}/p{thread_ts.replace('.', '')}"
+        if not session_url:
+            session_url = f"/investigations/{investigation_id}"
         for cand in candidates[:5]:
             if not isinstance(cand, dict):
                 continue
@@ -338,6 +370,12 @@ class KnowledgeProposals:
             if not title or not body:
                 continue
             rel_path = f"memories/{_slug(title)}-{uuid.uuid4().hex[:8]}.md"
+            markdown = (
+                "---\n"
+                f"source_investigation_id: {json.dumps(investigation_id)}\n"
+                f"session_url: {json.dumps(session_url)}\n"
+                f"---\n\n# {title}\n\n{body}\n"
+            )
             ev_refs = [str(ref) for ref in (cand.get("evidence_refs") or []) if str(ref).strip()]
             prop = knowledge_proposals.create_proposal(
                 self.store,
@@ -346,24 +384,31 @@ class KnowledgeProposals:
                 source="investigation",
                 target_path=rel_path,
                 title=title,
-                body=f"# {title}\n\n{body}\n",
+                body=markdown,
                 base_sha256=None,
                 investigation_id=investigation_id,
-                slack_channel_id=cid,
-                metadata={"evidence_refs": ev_refs, "expect_new": True},
+                slack_channel_id=channel,
+                metadata={
+                    "evidence_refs": ev_refs,
+                    "expect_new": True,
+                    "thread_ts": thread_ts,
+                    "session_url": session_url,
+                    "alert_rule": alert_rule,
+                },
             )
-            msg = proposal_message(prop)
             ts = None
-            try:
-                ts = self.flow.post(cid, msg, proactive=True)
-            except Exception as e:
-                print(f"memory proposal post failed: {redact(e)}", flush=True)
+            if channel:
+                msg = proposal_message(prop)
+                try:
+                    ts = self.flow.reply(channel, thread_ts, msg) if thread_ts else self.flow.post(channel, msg)
+                except Exception as e:
+                    print(f"memory proposal post failed: {redact(e)}", flush=True)
             if ts:
                 prop = knowledge_proposals.update_proposal_metadata(
                     self.store, self.org_id, prop["id"], slack_ts=ts
                 ) or prop
             self.flow.events.add(
-                cid,
+                cid or investigation_id,
                 "knowledge_proposal_created",
                 {
                     "proposal_id": prop["id"],
@@ -371,6 +416,8 @@ class KnowledgeProposals:
                     "source": "investigation",
                     "target_path": prop["target_path"],
                     "title": title,
+                    "body": prop["body"],
+                    "state": prop["state"],
                     "message_ts": ts,
                 },
                 investigation_id=investigation_id,
@@ -392,7 +439,6 @@ class KnowledgeProposals:
         return True, "", False
 
     def on_click(self, body: dict, what: str) -> None:
-        """Handle `knowledge_proposal_approve`, `knowledge_proposal_reject`, `knowledge_proposal_full_text`."""
         action = (body.get("actions") or [{}])[0]
         proposal_id = str(action.get("value") or "")
         user_id = (body.get("user") or {}).get("id", "")
@@ -405,6 +451,24 @@ class KnowledgeProposals:
                 "knowledge_proposal_click_ignored",
                 {"what": what, "proposal_id": proposal_id, "reason": "unknown proposal id", "source": source},
             )
+            return
+
+        channel = (body.get("channel") or {}).get("id")
+        if prop["kind"] == "memory" and (channel != prop["slack_channel_id"] or not channel):
+            return
+
+        if what == "download":
+            if prop["kind"] != "memory":
+                return
+            filename, content = memory_download(prop)
+            thread_ts = prop["metadata"].get("thread_ts") or prop["slack_ts"]
+            try:
+                self.flow.client.files_upload_v2(
+                    channel=channel, thread_ts=thread_ts, filename=filename, content=content,
+                )
+            except Exception as e:
+                print(f"memory download failed: {redact(e)}", flush=True)
+                self.flow.ephemeral(channel, user_id, "I could not attach the memory file. Please try again.")
             return
 
         if what == "full_text":
@@ -424,7 +488,9 @@ class KnowledgeProposals:
             )
             return
 
-        if prop["state"] != "proposed":
+        if prop["state"] != "proposed" and not (
+            prop["kind"] == "memory" and prop["state"] == "approved" and what == "approve"
+        ):
             self.flow.events.add(
                 cid,
                 "knowledge_proposal_click_ignored",
@@ -451,6 +517,15 @@ class KnowledgeProposals:
             return
 
         ts = (body.get("container") or {}).get("message_ts") or prop.get("slack_ts")
+        if prop["kind"] == "memory":
+            try:
+                self._decide_memory(prop, what, user_id, source, ts=prop["slack_ts"] or ts)
+            except InvalidProposalTransitionError:
+                return
+            except Exception as e:
+                print(f"memory decision failed: {redact(e)}", flush=True)
+                self.flow.ephemeral(cid, user_id, "I could not save the memory decision. Please try again.")
+            return
         if what == "reject":
             rejected = knowledge_proposals.reject_proposal(
                 self.store, self.org_id, prop["id"], decided_by=user_id
@@ -512,6 +587,69 @@ class KnowledgeProposals:
                 investigation_id=published.get("investigation_id"),
             )
 
+    def _decide_memory(self, prop, what, who, source, *, ts=None, on_publishing=None) -> dict:
+        if what == "approve":
+            if prop["state"] == "published":
+                return prop
+            if prop["state"] != "approved":
+                prop = knowledge_proposals.approve_proposal(self.store, self.org_id, prop["id"], decided_by=who)
+            try:
+                prop = knowledge_proposals.publish_proposal(
+                    self.store, self.org_id, prop["id"], kb_dir=kb.root(), on_publishing=on_publishing,
+                )
+            except ProposalStaleError:
+                prop = knowledge_proposals.get_proposal(self.store, self.org_id, prop["id"])
+        elif what == "reject":
+            prop = knowledge_proposals.reject_proposal(self.store, self.org_id, prop["id"], decided_by=who)
+        else:
+            raise ValueError("unknown memory decision")
+
+        state = prop["state"]
+        actor = f"<@{prop['decided_by']}>" if source != "web" else "an organization reviewer"
+        line = {
+            "published": f"Approved by {actor}. Published to `{prop['target_path']}`.",
+            "rejected": f"Rejected by {actor}. Nothing was published.",
+            "stale": STALE_PROPOSAL_TEXT,
+        }[state]
+        session_url = prop["metadata"].get("session_url")
+        if state == "published" and session_url and session_url.startswith(("https://", "http://")):
+            line += f" <{escape(session_url)}|Source investigation>"
+        cid = prop["slack_channel_id"]
+        ts = ts or prop["slack_ts"]
+        if cid and ts:
+            self.flow.update_quiet(cid, ts, proposal_message(prop, decision=line))
+        self.flow.events.add(
+            cid or prop["investigation_id"],
+            f"knowledge_proposal_{state}",
+            {
+                "proposal_id": prop["id"],
+                "kind": "memory",
+                "state": state,
+                "source": source,
+                "user_id": prop["decided_by"],
+                "document_id": prop["document_id"],
+                "published_at": prop["published_at"],
+                "target_path": prop["target_path"],
+            },
+            investigation_id=prop["investigation_id"],
+        )
+        return prop
+
+    @staticmethod
+    def _require_web_reviewer(actor_id: str, actor_role: str) -> str:
+        role = str(actor_role or "").strip().lower()
+        who = str(actor_id or "").strip()
+        if not who or role not in ("admin", "member"):
+            raise PermissionError("an organization member or admin is required to decide proposals")
+        return who
+
+    def reject_memory_web(self, proposal_id: str, *, actor_id: str, actor_role: str) -> dict:
+        who = self._require_web_reviewer(actor_id, actor_role)
+        prop = knowledge_proposals.get_proposal(self.store, self.org_id, proposal_id)
+        if not prop or prop["kind"] != "memory":
+            raise ValueError("not a memory proposal")
+        return self._decide_memory(prop, "reject", who, "web")
+
     def approve_and_publish_web(
         self,
         proposal_id: str,
@@ -521,10 +659,10 @@ class KnowledgeProposals:
         on_publishing=None,
     ) -> dict:
         """Web-action review entry point: requires Org member or Admin role."""
-        role = str(actor_role or "").strip().lower()
-        who = str(actor_id or "").strip()
-        if not who or role not in ("admin", "member"):
-            raise PermissionError("an organization member or admin is required to approve proposals")
+        who = self._require_web_reviewer(actor_id, actor_role)
+        prop = knowledge_proposals.get_proposal(self.store, self.org_id, proposal_id)
+        if prop and prop["kind"] == "memory":
+            return self._decide_memory(prop, "approve", who, "web", on_publishing=on_publishing)
         approved = knowledge_proposals.approve_proposal(
             self.store, self.org_id, proposal_id, decided_by=who
         )
