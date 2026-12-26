@@ -9,6 +9,7 @@ from app.outbound import OutboundClient
 from app.policy import policy_store_for_store
 from app.store import DEFAULT_ORG_ID, MemoryStore, investigations, proposals
 from app.store.audit import list_audit_events
+from conftest import enable_fix_writes
 from test_outbound_audit import FakeResponse
 from tools.policy_resolve import TaskOverride
 from tools.registry import ToolPermission
@@ -22,6 +23,7 @@ NOW = datetime(2026, 1, 1, tzinfo=timezone.utc)
 @pytest.fixture
 def action(approvers):
     store = MemoryStore()
+    enable_fix_writes(store, ORG, TOOL)
     clock = MagicMock(return_value=NOW)
     slack = MagicMock()
     slack.chat_postMessage.return_value = {"ts": "1.2"}

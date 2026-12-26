@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from conftest import enable_fix_writes
 
 from connector.app import agent as agent_mod
 from connector.app import flow as flow_mod
@@ -202,6 +203,7 @@ def test_crash_mid_workflow_recovery_skips_completed_steps_no_duplicate_root_cau
     db = MemoryDatabase()
     store_w1 = MemoryStore(db)
     store_w2 = MemoryStore(db)
+    enable_fix_writes(store_w1, DEFAULT_ORG_ID, "flush_price_cache")
     slack = FakeSlack()
 
     ev_w1 = EventLog(store=store_w1)
@@ -543,6 +545,7 @@ def test_subagent_queue_runs_in_parallel_lane():
 
 def test_run_incident_posts_root_cause_before_fix_proposal():
     store = MemoryStore()
+    enable_fix_writes(store, DEFAULT_ORG_ID, "flush_price_cache")
     slack = FakeSlack()
     events = EventLog(store=store)
     flow = Flow(slack, "U_BOT", "B_BOT", events, store=store)

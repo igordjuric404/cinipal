@@ -7,6 +7,7 @@ from app.actor import ActorResult, SeededActorClient, actor_client_from_env
 from app.eventlog import EventLog
 from app.flow import Flow
 from app.store import DEFAULT_ORG_ID, MemoryDatabase, MemoryStore, investigations, proposals
+from conftest import enable_fix_writes
 from fastapi import APIRouter, Depends, FastAPI, Request
 from fastapi.testclient import TestClient
 from pydantic import BaseModel
@@ -142,6 +143,32 @@ def test_role_matrix_against_triggers_and_policy_edits(tmp_path, actor, method, 
         assert resp.json()["error"]["code"] == "permission_denied"
     elif expected_status == 401:
         assert resp.json()["error"]["code"] == "unauthenticated"
+
+
+def test_write_settings_api_requires_admin_and_applies_org_scoped_changes(tmp_path):
+    world = _ControlWorld(tmp_path)
+    world.app.state.audit_store = MemoryStore()
+    base = "/api/v1/actions/write-settings"
+    action = "rebuild_price_cache"
+    conn = world.app.state.alert_store.create_connection(DEFAULT_ORG_ID, name="Alert feed", token_hash="test")
+    params = {"action": action, "alert_connection_id": conn.id}
+
+    member = world.client_for("member")
+    assert member.get(base, params=params).status_code == 403
+    member_headers = {"X-CSRF-Token": member.cookies["cinipal_csrf"]}
+    assert member.put(f"{base}/org", json={"enabled": True}, headers=member_headers).status_code == 403
+
+    admin = world.client_for("admin")
+    headers = {"X-CSRF-Token": admin.cookies["cinipal_csrf"]}
+    assert admin.get(base, params=params).json() == {
+        "write_access": False, "allowed": False, "blocked": False, "alert_write_enabled": False,
+    }
+    for path in ("org", f"alert-connections/{conn.id}", f"allowlist/{action}", f"guardrails/{action}"):
+        assert admin.put(f"{base}/{path}", json={"enabled": True}, headers=headers).status_code == 200
+    assert admin.get(base, params=params).json() == {
+        "write_access": True, "allowed": True, "blocked": True, "alert_write_enabled": True,
+    }
+    assert admin.put(f"{base}/alert-connections/missing", json={"enabled": True}, headers=headers).status_code == 404
 
 
 def test_require_role_checks_person_kind_status_and_roles():
@@ -290,6 +317,7 @@ def _make_slack_flow(tmp_path, *, users: dict[str, dict], identities: dict[str, 
 
 
 def _seed_proposal(store: MemoryStore, cid: str = "CINC1", pid: str = "prop-1"):
+    enable_fix_writes(store)
     inv = investigations.get_or_create_by_slack_thread(store, DEFAULT_ORG_ID, cid, "")
     proposals.create_proposal(
         store,

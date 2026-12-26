@@ -3,6 +3,8 @@
 # Usage: cinipal-logs <logql> [--since 30m] [--limit 100]
 set -euo pipefail
 
+[[ ",${CINIPAL_BLOCKED_READS:-}," != *",cinipal-logs,"* ]] || { echo "refused: cinipal-logs is blocked by an admin" >&2; exit 2; }
+
 usage() { echo "usage: cinipal-logs <logql> [--since 30m] [--limit 100]" >&2; exit 2; }
 [[ $# -ge 1 ]] || usage
 
@@ -37,6 +39,8 @@ if ! [[ "$backoff_base" =~ ^[0-9]+$ ]]; then
   backoff_base="1"
 fi
 max_attempts=$(( max_retries + 1 ))
+read -r call_id < /proc/sys/kernel/random/uuid
+started_at="$(date -u +%FT%TZ)"
 
 redact_err() {
   printf '%s' "$1" | tr '\r\n' '  ' | sed -E \
@@ -59,6 +63,7 @@ log_attempt() {
 }
 
 payload="$(jq -nc \
+  --arg call_id "$call_id" \
   --arg query "$query" \
   --arg since "$since" \
   --argjson limit "$limit" \
@@ -71,6 +76,7 @@ payload="$(jq -nc \
       arguments: {
         connection: "loki",
         tool: "loki_query_range",
+        call_id: $call_id,
         arguments: {
           query: $query,
           since: $since,
@@ -84,7 +90,20 @@ payload="$(jq -nc \
 url="${CINIPAL_TOOLS_URL%/}/mcp"
 body_file="$(mktemp)"
 err_file="$(mktemp)"
-trap 'rm -f "$body_file" "$err_file"' EXIT
+finish_call() {
+  if [ -n "${CINIPAL_HELPER_TRAIL:-}" ]; then
+    jq -nc --arg ended_at "$(date -u +%FT%TZ)" --arg started_at "$started_at" \
+      --argjson payload "$payload" --rawfile response "$body_file" '
+      $payload.params.arguments as $call
+      | (try ($response | fromjson | .result.structuredContent) catch null) as $result
+      | {type:"cinipal_helper_call", call_id:$call.call_id, tool:$call.tool, args:$call.arguments,
+         started_at:$started_at, ended_at:$ended_at, result_hash:$result.result_sha256,
+         row_count:($result.row_count // 0)}
+      ' >> "$CINIPAL_HELPER_TRAIL"
+  fi
+  rm -f "$body_file" "$err_file"
+}
+trap finish_call EXIT
 
 succeeded=0
 last_err="no answer"

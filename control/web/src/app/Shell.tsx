@@ -58,6 +58,7 @@ const NAV_GROUPS: NavGroup[] = [
     items: [
       { path: "knowledge", label: "Knowledge", to: "/knowledge", icon: "book" },
       { path: "actions", label: "Actions", to: "/actions", icon: "bolt" },
+      { path: "tools", label: "Tool permissions", to: "/tools", icon: "check" },
       { path: "integrations", label: "Integrations", to: "/integrations", icon: "plug" },
       { path: "analytics", label: "Analytics", to: "/analytics", icon: "chart" },
       { path: "settings", label: "Settings", to: "/settings", icon: "sliders" },

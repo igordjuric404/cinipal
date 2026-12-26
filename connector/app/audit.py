@@ -495,9 +495,11 @@ def tool_permission_change(
     return [AuditEvent(
         org_id=org_id, time=time, category="policy", activity_type="tool_permissions_updated",
         actor_type="user" if actor_id else "system", actor_id=actor_id or "system",
-        actor_surface=surface if actor_id else None, origin=surface, tool=tool, task_id=scope_id, outcome="applied",
+        actor_surface=surface if actor_id else None, origin=surface, tool=tool, task_id=scope_id,
+        policy_applied=current, outcome="applied",
         payload={
             "type": "tool_permissions_updated", "scope": scope, "tool": tool, "from": previous, "to": current,
+            "changes": [{"field": "permission", "from": previous, "to": current}],
         },
     ).to_row()]
 

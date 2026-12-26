@@ -47,6 +47,7 @@ services:
       TOOLS_TOKEN_SECRET: ${TOOLS_TOKEN_SECRET:-cinipal-dev-tool-token-secret}
       # The dashboard link in the root cause message (people open it in a browser).
       GRAFANA_PUBLIC_URL: ${GRAFANA_PUBLIC_URL:-http://localhost:3000}
+      WEB_APP_URL: ${WEB_APP_URL:-}
       # Feature D2: the judge button guards. The tests pass short timers.
       JUDGE_COOLDOWN_S: ${JUDGE_COOLDOWN_S:-180}
       JUDGE_HANG_S: ${JUDGE_HANG_S:-600}

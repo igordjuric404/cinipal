@@ -21,6 +21,7 @@ from app.policy import (
     seed_default_policies,
 )
 from app.store import DEFAULT_ORG_ID, MemoryStore, audit as store_audit, investigations, proposals
+from conftest import enable_fix_writes
 from connectors.store import InMemoryConnectionStore
 from tools.registry import (
     DEMO_CONNECTION_IDS,
@@ -102,6 +103,7 @@ def _make_world(
     transport: RecordingTransport | None = None,
 ):
     store = MemoryStore()
+    enable_fix_writes(store, ORG_A, "rebuild_price_cache", "restart_worker_pool", "disable_flag")
     registry = InMemoryToolRegistry()
     seed_builtin_tools(registry, ORG_A)
     pol_store = InMemoryPolicyStore(store)

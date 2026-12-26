@@ -43,6 +43,7 @@ from tools.registry import (
 )
 
 from .actor import ALLOWED_SLACK_ROLES, ActorResult
+from .store import write_access
 from .store.proposals import args_hash
 
 VALID_PERMISSIONS = frozenset(p.value for p in ToolPermission)
@@ -145,6 +146,8 @@ class PolicyRecord:
     set_at: datetime
     reason: str = ""
     worker_id: str | None = None
+    reviewed_by: str | None = None
+    reviewed_at: datetime | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -158,6 +161,8 @@ class PolicyRecord:
             "set_by": self.set_by,
             "set_at": self.set_at,
             "reason": self.reason,
+            "reviewed_by": self.reviewed_by,
+            "reviewed_at": self.reviewed_at,
         }
 
 
@@ -626,6 +631,20 @@ def _check_actor_state(
     return str(actor), "invalid_actor"
 
 
+def write_refusal(store, org_id: str, action: str, *, alert_connection_id: str | None = None,
+                  require_alert_connection: bool = False) -> str | None:
+    settings = write_access.get_settings(store, org_id, action, alert_connection_id or None)
+    if settings.blocked:
+        return "action_guardrail_blocked"
+    if not settings.write_access:
+        return "org_write_disabled"
+    if not settings.alert_write_enabled and (require_alert_connection or alert_connection_id is not None):
+        return "connection_write_disabled"
+    if not settings.allowed:
+        return "action_not_allowlisted"
+    return None
+
+
 def check(
     stage: PolicyStage | str,
     tool: Any,
@@ -647,6 +666,8 @@ def check(
     event_sink: Callable[[dict[str, Any]], None] | None = None,
     override_task_id: str | None = None,
     override_lookup: Callable[[ToolRecord, str], TaskOverride | None] | None = None,
+    write_settings_store: Any = None,
+    alert_connection_id: str | None = None,
 ) -> CheckResult:
     """Single write-decision authority enforced at `request`, `approve`, and `run` (M03-03).
 
@@ -699,6 +720,18 @@ def check(
     perm, source = _gate_permission(record, tool_default, selected, override_task_id, override_lookup)
     explicit_allow = source != "org_default"
     actor_id, actor_deny = _check_actor_state(actor, parsed_stage, cleaned_org)
+
+    if write_settings_store is not None and tool_kind is ToolKind.WRITE:
+        refusal = write_refusal(
+            write_settings_store, cleaned_org, display_tool, alert_connection_id=alert_connection_id,
+        )
+        if refusal is not None:
+            source = "write_settings"
+            return _emit(CheckResult(
+                decision=PolicyDecision.DENY, reason=refusal, stage=parsed_stage,
+                tool_id=display_tool, org_id=cleaned_org, task_id=cleaned_task,
+                permission=perm, tool_kind=tool_kind, actor_id=actor_id,
+            ))
 
     if parsed_stage is PolicyStage.REQUEST and previous_execution is not None:
         previous_outcome = previous_execution.get("outcome")
@@ -995,6 +1028,7 @@ class PolicyStoreBase:
         reason: str = "",
         set_at: datetime | None = None,
         worker_id: str | None = None,
+        audit: bool = True,
     ) -> PolicyRecord:
         raise NotImplementedError
 
@@ -1180,6 +1214,8 @@ class InMemoryPolicyStore(PolicyStoreBase):
             set_by=row.get("set_by"),
             set_at=row["set_at"],
             reason=str(row.get("reason") or ""),
+            reviewed_by=row.get("reviewed_by"),
+            reviewed_at=row.get("reviewed_at"),
         )
 
     def set_policy(
@@ -1194,6 +1230,7 @@ class InMemoryPolicyStore(PolicyStoreBase):
         reason: str = "",
         set_at: datetime | None = None,
         worker_id: str | None = None,
+        audit: bool = True,
     ) -> PolicyRecord:
         cleaned_org = _require_non_empty(org_id, "org_id")
         cleaned_tool = _require_non_empty(tool_id, "tool_id")
@@ -1215,13 +1252,20 @@ class InMemoryPolicyStore(PolicyStoreBase):
                 "set_by": set_by,
                 "set_at": timestamp,
                 "reason": str(reason or ""),
+                "reviewed_by": existing.get("reviewed_by") if existing else None,
+                "reviewed_at": existing.get("reviewed_at") if existing else None,
             }
-            if self._store is not None:
+            if audit and self._store is not None:
                 from .store.audit import insert_in_memory
 
                 insert_in_memory(self._store.db, _policy_change(row, existing))
             self._rows[key] = row
             return self._record(row)
+
+    def mark_reviewed(self, org_id: str, tool_id: str, reviewed_by: str, reviewed_at: datetime) -> None:
+        with self._lock:
+            row = self._rows[(org_id, tool_id, PolicyScope.ORG.value, None)]
+            row.update(reviewed_by=reviewed_by, reviewed_at=reviewed_at)
 
     def ensure_default_policy(
         self,
@@ -1375,6 +1419,8 @@ class PostgresPolicyStore(PolicyStoreBase):
             set_by=row.get("set_by"),
             set_at=row["set_at"],
             reason=str(row.get("reason") or ""),
+            reviewed_by=row.get("reviewed_by"),
+            reviewed_at=row.get("reviewed_at"),
         )
 
     def set_policy(
@@ -1389,6 +1435,7 @@ class PostgresPolicyStore(PolicyStoreBase):
         reason: str = "",
         set_at: datetime | None = None,
         worker_id: str | None = None,
+        audit: bool = True,
     ) -> PolicyRecord:
         cleaned_org = _require_non_empty(org_id, "org_id")
         cleaned_tool = _require_non_empty(tool_id, "tool_id")
@@ -1400,17 +1447,18 @@ class PostgresPolicyStore(PolicyStoreBase):
         with self.store.connection() as conn:
             from .store.audit import insert_in_transaction
 
-            key = (cleaned_org, cleaned_tool, parsed_scope.value, parsed_scope_id)
-            conn.execute(
-                "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
-                (f"tool_policy:{key!r}",),
-            )
-            existing = conn.execute(
-                """SELECT permission FROM tool_policy
-                   WHERE org_id = %s AND tool_id = %s AND scope = %s AND scope_id IS NOT DISTINCT FROM %s
-                   FOR UPDATE""",
-                key,
-            ).fetchone()
+            if audit:
+                key = (cleaned_org, cleaned_tool, parsed_scope.value, parsed_scope_id)
+                conn.execute(
+                    "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                    (f"tool_policy:{key!r}",),
+                )
+                existing = conn.execute(
+                    """SELECT permission FROM tool_policy
+                       WHERE org_id = %s AND tool_id = %s AND scope = %s AND scope_id IS NOT DISTINCT FROM %s
+                       FOR UPDATE""",
+                    key,
+                ).fetchone()
             row = conn.execute(
                 """
                 INSERT INTO tool_policy (
@@ -1425,7 +1473,7 @@ class PostgresPolicyStore(PolicyStoreBase):
                     set_at = EXCLUDED.set_at,
                     reason = EXCLUDED.reason
                 RETURNING id, org_id, tool_id, scope, scope_id, permission,
-                          worker_id, set_by, set_at, reason
+                          worker_id, set_by, set_at, reason, reviewed_by, reviewed_at
                 """,
                 (
                     cleaned_org,
@@ -1439,8 +1487,19 @@ class PostgresPolicyStore(PolicyStoreBase):
                     str(reason or ""),
                 ),
             ).fetchone()
-            insert_in_transaction(conn, _policy_change(row, existing))
+            if audit:
+                insert_in_transaction(conn, _policy_change(row, existing))
         return self._record(row)
+
+    def mark_reviewed(self, org_id: str, tool_id: str, reviewed_by: str, reviewed_at: datetime) -> None:
+        with self.store.connection() as conn:
+            conn.execute(
+                """
+                UPDATE tool_policy SET reviewed_by = %s, reviewed_at = %s
+                WHERE org_id = %s AND tool_id = %s AND scope = 'org' AND scope_id IS NULL
+                """,
+                (reviewed_by, reviewed_at, org_id, tool_id),
+            )
 
     def ensure_default_policy(
         self,
@@ -1468,7 +1527,7 @@ class PostgresPolicyStore(PolicyStoreBase):
             row = conn.execute(
                 """
                 SELECT id, org_id, tool_id, scope, scope_id, permission,
-                       worker_id, set_by, set_at, reason
+                       worker_id, set_by, set_at, reason, reviewed_by, reviewed_at
                 FROM tool_policy
                 WHERE org_id = %s AND tool_id = %s AND scope = 'org' AND scope_id IS NULL
                 """,
@@ -1492,7 +1551,7 @@ class PostgresPolicyStore(PolicyStoreBase):
                 row = conn.execute(
                     """
                     SELECT id, org_id, tool_id, scope, scope_id, permission,
-                           worker_id, set_by, set_at, reason
+                           worker_id, set_by, set_at, reason, reviewed_by, reviewed_at
                     FROM tool_policy
                     WHERE org_id = %s AND tool_id = %s AND scope = %s AND scope_id IS NULL
                     """,
@@ -1502,7 +1561,7 @@ class PostgresPolicyStore(PolicyStoreBase):
                 row = conn.execute(
                     """
                     SELECT id, org_id, tool_id, scope, scope_id, permission,
-                           worker_id, set_by, set_at, reason
+                           worker_id, set_by, set_at, reason, reviewed_by, reviewed_at
                     FROM tool_policy
                     WHERE org_id = %s AND tool_id = %s AND scope = %s AND scope_id = %s
                     """,
@@ -1532,7 +1591,7 @@ class PostgresPolicyStore(PolicyStoreBase):
             params.append(scope_id)
         sql = (
             "SELECT id, org_id, tool_id, scope, scope_id, permission, "
-            "worker_id, set_by, set_at, reason FROM tool_policy WHERE "
+            "worker_id, set_by, set_at, reason, reviewed_by, reviewed_at FROM tool_policy WHERE "
             + " AND ".join(clauses)
             + " ORDER BY tool_id, scope, COALESCE(scope_id, '')"
         )

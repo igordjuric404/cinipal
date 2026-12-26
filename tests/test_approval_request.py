@@ -7,6 +7,7 @@ import pytest
 from app.eventlog import EventLog
 from app.flow import Flow
 from app.store import DEFAULT_ORG_ID, MemoryDatabase, MemoryStore, investigations, ledger, proposals
+from conftest import enable_alert_writes, enable_fix_writes
 from tools.registry import InMemoryToolRegistry, seed_builtin_tools
 
 ORG = DEFAULT_ORG_ID
@@ -15,6 +16,7 @@ CHANNEL = "C123"
 
 def _flow(db, slack, registry=None):
     store = MemoryStore(db)
+    enable_fix_writes(store, ORG, "restart_worker_pool")
     return Flow(slack, "UBOT", "BBOT", EventLog(store=store), store=store, tool_registry=registry)
 
 
@@ -28,6 +30,7 @@ def _propose(flow, inv, fix):
 def test_approval_card_is_rendered_from_row_filed_before_posting():
     slack = MagicMock()
     flow = _flow(MemoryDatabase(), slack)
+    enable_alert_writes(flow.store, ORG, "alert-1")
     inv = investigations.create_investigation(flow.store, ORG, slack_channel_id=CHANNEL, alert_record_id="alert-1")
     start = datetime(2026, 1, 1, 0, 0, tzinfo=timezone.utc)
     end = datetime(2026, 1, 1, 0, 1, tzinfo=timezone.utc)

@@ -17,6 +17,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
+from urllib.parse import urlencode
 
 from slack_sdk import WebClient
 
@@ -46,6 +47,7 @@ from . import (
 )
 from . import agent as agent_mod
 from . import messages as M
+from . import tool_permissions
 from .actions import ActionState
 from .actor import ActorResult, org_approval_actor, org_user_id
 from .agent import run_turn, turn_context
@@ -60,6 +62,7 @@ from .policy import (
     check as policy_check,
     policy_store_for_store,
     seed_default_policies,
+    write_refusal,
 )
 from .roles import Communicator
 from .runbook import Runbooks
@@ -149,6 +152,7 @@ class Flow:
         self.connection_store = connection_store
         if connection_store is None and getattr(self.store, "database_url", None):
             self.connection_store = PostgresConnectionStore(self.store.database_url)
+        agent_mod.set_blocked_reads_provider(self.blocked_reads)
         self.lock = threading.Lock()
         self.seen_channels: set[str] = set()
         self.investigations: dict[tuple[str, str], str] = {}  # (channel id, thread_ts) -> investigation id
@@ -621,11 +625,15 @@ class Flow:
         return user, actor, ""
 
     def on_slash_command(self, command: dict, respond) -> None:
-        """Handle `/cinipal link <code>` to bind a Slack user to their signed-in org account."""
+        """Handle `/cinipal tools` (read-only tool list) and `/cinipal link <code>`, which binds a
+        Slack user to their signed-in org account."""
         text = (command.get("text") or "").strip()
         parts = text.split()
+        if [part.lower() for part in parts] == ["tools"]:
+            self._respond_tool_list(command, respond)
+            return
         if len(parts) != 2 or parts[0].lower() != "link":
-            respond(text="Usage: `/cinipal link <code>`", response_type="ephemeral")
+            respond(text="Usage: `/cinipal tools` or `/cinipal link <code>`", response_type="ephemeral")
             return
         if self.actor_client is None:
             respond(text="Account linking is not configured on this connector.", response_type="ephemeral")
@@ -646,6 +654,40 @@ class Flow:
             parts[1], user_id, slack_team_id=resolved_team, is_bot=False, email=email
         )
         respond(text=msg, response_type="ephemeral")
+
+    def _respond_tool_list(self, command: dict, respond) -> None:
+        """REQ-SLK-017: only the write tools that are switched on for the org."""
+        if self.actor_client is not None:
+            slack_user, actor, why = self.resolve_slack_actor(
+                command.get("user_id") or "", team_id=command.get("team_id") or ""
+            )
+            if slack_user is None:
+                print(f"tool list ignored: {why}", flush=True)
+                return
+            if actor is not None and not actor.has_role():
+                respond(text=self._refusal_message(actor, action="see the tools"), response_type="ephemeral")
+                return
+        enabled = agent_visible_tools(
+            self.org_id,
+            policies=self.policy_store,
+            registry=self.tool_registry,
+            kind=ToolKind.WRITE,
+            connection_store=self.connection_store,
+            has_write_credential=self._has_write_credential,
+        )
+        labels = {"needs_approval": "Needs approval", "always_allow": "Always allow"}
+        lines = sorted(
+            f"• `{tool.name}`: {labels[tool_permissions.org_permission(tool, self.policy_store).value]}"
+            for tool in enabled
+        )
+        text = "\n".join(["*Write tools switched on:*", *lines]) if lines else "No write tools are switched on."
+        respond(text=f"{text}\nAn admin changes these in the web app.", response_type="ephemeral")
+
+    def blocked_reads(self, incident_id: str, investigation_id: str | None) -> list[str]:
+        return tool_permissions.blocked_read_tools(
+            self.tool_registry, self.policy_store, self.org_id, task_id=investigation_id,
+            override_task_id=incident_id, override_lookup=self.tool_overrides.get,
+        )
 
     def on_skill_command(self, command: dict, respond) -> None:
         name = (command.get("command") or "").removeprefix("/")
@@ -773,7 +815,11 @@ class Flow:
     ) -> list[str]:
         """Write one `skill_invoked` event for each published skill activation in a stream line."""
         names = []
-        for skill_name in skill_names_in_stream_line(stream_obj):
+        found = skill_names_in_stream_line(stream_obj)
+        # A blocked read produces no events (REQ-GOV-005), even when the model tries the command.
+        if found and "cinipal-knowledge" in self.blocked_reads(cid, investigation_id):
+            return names
+        for skill_name in found:
             try:
                 if not self.skills.is_published(skill_name):
                     continue
@@ -930,6 +976,10 @@ class Flow:
                             print(f"skill invocation event failed for {skill}: {M.redact(e)}", flush=True)
 
                 def _on_line(obj: dict, n: str = attempt_name, m: metering.TurnMeter | None = meter) -> None:
+                    if obj.get("type") == "cinipal_helper_call":
+                        if resolved_inv_id:
+                            self._record_helper_call(resolved_inv_id, turn, obj)
+                        return
                     try:
                         names = self.record_skill_invocations(cid, turn, obj, input_obj, resolved_inv_id)
                         skill_names.update(dict.fromkeys(names))
@@ -1197,14 +1247,11 @@ class Flow:
             except Exception as e:
                 print(f"could not post cap refusal in {cid}: {M.redact(e)}", flush=True)
             if trigger_class == "auto":
-                limits.escalate(
-                    channel_id=cid,
+                self._escalate_alert(
+                    cid,
                     reason=limits.ESCALATE_REASON_LIMIT_REACHED,
                     limit_result=None,
-                    post_fn=self.post,
-                    events=self.events,
                     trigger_source=trigger_source,
-                    adapter=self.paging_adapter,
                 )
             return
 
@@ -1259,15 +1306,12 @@ class Flow:
             if trigger_class == "human" and judge_user:
                 self.ephemeral(cid, judge_user, refusal_text)
             elif route.is_escalate:
-                limits.escalate(
-                    channel_id=cid,
+                self._escalate_alert(
+                    cid,
                     reason=route.reason or limits.ESCALATE_REASON_LIMIT_REACHED,
                     limit_result=decision,
-                    post_fn=self.post,
-                    events=self.events,
                     investigation_id=inv_id,
                     trigger_source=trigger_source,
-                    adapter=self.paging_adapter,
                 )
             else:
                 try:
@@ -1485,7 +1529,7 @@ class Flow:
                     cid,
                     "test",
                     input_obj,
-                    lambda _obj: None,
+                    lambda obj: self._record_helper_call(inv_id, "test", obj),
                     cname,
                     timeout=agent.TIMEOUT,
                     role="investigator",
@@ -1512,6 +1556,53 @@ class Flow:
             worker_id=self.workflow.worker_id,
         )
 
+    def _record_helper_call(self, inv_id: str, turn: str, obj: dict) -> None:
+        if obj.get("type") != "cinipal_helper_call":
+            return
+        tool = obj.get("tool")
+        if tool not in ("loki_query_range", "prom_query_range") or not isinstance(obj.get("args"), dict):
+            return
+        try:
+            call_id = str(uuid.UUID(obj["call_id"]))
+            started_at = datetime.fromisoformat(obj["started_at"])
+            ended_at = datetime.fromisoformat(obj["ended_at"])
+        except (KeyError, TypeError, ValueError, AttributeError):
+            return
+        if started_at.tzinfo is None or ended_at.tzinfo is None or ended_at < started_at:
+            return
+        result_hash = obj.get("result_hash")
+        if not isinstance(result_hash, str) or not re.fullmatch(r"[0-9a-f]{64}", result_hash):
+            result_hash = store_ledger.EMPTY_RESULT_HASH
+        row_count = obj.get("row_count")
+        if type(row_count) is not int or not (0 <= row_count < 2**31):
+            return
+        print(f"helper trail {inv_id} {turn} {call_id}", flush=True)
+        store_ledger.record_tool_call(
+            self.store, self.org_id, inv_id, call_id=call_id, turn=turn, tool=tool, args=obj["args"],
+            started_at=started_at, ended_at=ended_at, result_hash=result_hash, row_count=row_count, fallback=True,
+        )
+
+    def _citation_sources(self, inv_id: str, items: list[dict]) -> list[dict | None]:
+        rows = store_ledger.list_evidence_by_investigation(self.store, self.org_id, inv_id)
+        _, sources = verify.prepare(items, rows)
+        for item, row in zip(items, sources):
+            if row is None or any(marker in row["query_text"] for marker in ("[redacted]", "[pii]")):
+                continue
+            datasource = "loki" if item["kind"] == "log" else "prometheus"
+            pane = {
+                "datasource": datasource,
+                "queries": [{"refId": "A", "datasource": {"uid": datasource, "type": datasource},
+                             "expr": row["query_text"]}],
+                "range": {"from": str(int(row["range_start"].timestamp() * 1000)),
+                          "to": str(int(row["range_end"].timestamp() * 1000))},
+            }
+            source_url = f"{M.GRAFANA_PUBLIC_URL}/explore?" + urlencode({
+                "schemaVersion": 1, "panes": json.dumps({"citation": pane}, separators=(",", ":")),
+            })
+            if len(source_url) <= M.MAX_SECTION - 1200:
+                row["source_url"] = source_url
+        return sources
+
     def _run_post_root_cause_step(
         self,
         cid: str,
@@ -1529,9 +1620,14 @@ class Flow:
                 org_id=self.org_id,
                 investigation_id=inv_id,
             )
+            evidence = body.get("evidence") or []
+            if os.environ.get("AGENT_MODE") == "replay":
+                verify.seed_replay_evidence(self.store, self.org_id, inv_id)
             recorded = store_hypotheses.record_investigate_result(
-                self.store, self.org_id, inv_id, body
+                self.store, self.org_id, inv_id, body, citation_sources=self._citation_sources(inv_id, evidence)
             )
+            for item, row in zip(evidence, recorded["evidence"]):
+                item.update(row["result"], citation_id=row["id"])
             self._persist_scratchpad(
                 cid,
                 inv_id,
@@ -1555,8 +1651,6 @@ class Flow:
             if status_ts:
                 self.update_summary(cid, status_ts, "verifying", quiet=True)
             if os.environ.get("AGENT_MODE") == "replay":
-                verify.seed_replay_evidence(self.store, self.org_id, inv_id)
-
                 def rerun(input_obj):
                     return verify.replay_turn(self.store, self.org_id, inv_id, input_obj)
             else:
@@ -1591,6 +1685,7 @@ class Flow:
                     "message_ts": rc_ts,
                     "seen_before": seen,
                     "fix_action": (body.get("fix") or {}).get("action"),
+                    "evidence": evidence,
                     "evidence_refs": [ev_row["id"]] if verified and ev_row and ev_row.get("id") else [],
                     "hypothesis_ids": [h["id"] for h in recorded["hypotheses"]],
                     "causal_ok": causal_check.ok,
@@ -1672,11 +1767,22 @@ class Flow:
                     )
                     if req_check.reason.startswith("connection_"):
                         self.events.add(cid, "write_refused", req_check.to_event_data(), investigation_id=inv_id)
-                    self.update_summary(
-                        cid,
-                        status_ts,
-                        "Investigation done. The proposed fix is blocked by the tool permission policy.",
-                    )
+                    refusal = M.write_refusal_text(req_check.reason)
+                    done_line = "Investigation done. The proposed fix is blocked by the tool permission policy."
+                    if refusal:
+                        done_line = f"Investigation done. {refusal}"
+                        if not self.is_proactive_posting(cid):
+                            if reasoning:
+                                done_line += f" Root cause: {reasoning}"
+                            done_line += f" Recommended action: {plan['action']}."
+                        self.post_for_investigation(
+                            cid, inv_id,
+                            M.fix_proposal_message(
+                                fix, proposal_id, target_warning=target_warning, write_refusal=req_check.reason,
+                            ),
+                            proactive=True,
+                        )
+                    self.update_summary(cid, status_ts, done_line)
                     rc_msg = rc_info.get("rc_message")
                     rc_tuple = (rc_msg[0], rc_msg[1]) if isinstance(rc_msg, (list, tuple)) and len(rc_msg) == 2 else None
                     if rc_tuple is not None:
@@ -1962,6 +2068,33 @@ class Flow:
             return None
         return self.connection_store.get_connection(str(connection_id), org_id=self.org_id)
 
+    def _alert_connection_id(self, inv_id: str | None) -> str | None:
+        inv = store_investigations.get_investigation(self.store, self.org_id, inv_id) if inv_id else None
+        alert_id = (inv or {}).get("alert_record_id")
+        if not alert_id:
+            return None
+        alert = store_alerts.find_alert(self.store, self.org_id, alert_id)
+        return alert["connection_id"] if alert else ""
+
+    def _escalate_alert(self, cid: str, *, investigation_id: str | None = None, **kwargs) -> None:
+        if self.paging_adapter is not None:
+            if investigation_id is None:
+                investigation = store_investigations.get_by_slack_thread(self.store, self.org_id, cid, "")
+                investigation_id = (investigation or {}).get("id")
+            refusal = write_refusal(
+                self.store, self.org_id, "page", alert_connection_id=self._alert_connection_id(investigation_id),
+                require_alert_connection=True,
+            )
+            if refusal:
+                self.events.add(cid, "write_refused", {"action": "page", "reason": refusal},
+                                investigation_id=investigation_id)
+                self.post(cid, M.limit_refused_message(M.write_refusal_text(refusal)))
+                return
+        limits.escalate(
+            channel_id=cid, post_fn=self.post, events=self.events, investigation_id=investigation_id,
+            adapter=self.paging_adapter, **kwargs,
+        )
+
     @staticmethod
     def _fix_connection_config(connection: ConnectionRecord | None) -> dict:
         if connection is None:
@@ -2025,6 +2158,8 @@ class Flow:
             approval_record=approval_record,
             override_task_id=cid,
             override_lookup=self.tool_overrides.get,
+            write_settings_store=self.store,
+            alert_connection_id=self._alert_connection_id(inv_id),
         )
         self.events.add(cid, "permission_checked", {**res.to_event_data(), "task_id": cid}, investigation_id=inv_id)
         if log_event:
@@ -2257,6 +2392,7 @@ class Flow:
                         fix,
                         proposal_id,
                         f"*Blocked by policy ({reason}). Nothing was run.*",
+                        write_refusal=reason,
                     ),
                 )
             return {"proceed_verify": False, "blocked": True, "reason": reason}

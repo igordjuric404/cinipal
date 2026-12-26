@@ -27,6 +27,7 @@ from app.store import (
     proposals,
 )
 from app.store import audit as store_audit
+from conftest import enable_alert_writes, enable_fix_writes
 from tools.registry import InMemoryToolRegistry, seed_builtin_tools
 from test_outbound_audit import FakeResponse, FakeTransport, http_error
 
@@ -52,6 +53,7 @@ def world(request):
 def approve(world, response):
     """Approve a pending fix whose parameters and reason hold TOKEN. Returns (flow, proposal id, investigation id)."""
     store, org_id = world
+    enable_fix_writes(store, org_id)
     channel, proposal_id = f"C{uuid.uuid4().hex[:8]}", f"prop-{uuid.uuid4().hex[:12]}"
     inv = investigations.create_investigation(store, org_id, slack_channel_id=channel)
     fix = {"action": "rebuild_price_cache", "target": "orders-sync", "params": {"k": TOKEN}, "reason": f"because {TOKEN}"}
@@ -111,6 +113,8 @@ def test_failed_calls_are_in_history_too(world):
 ])
 def test_action_history_records_one_row_from_request_to_decision(world, decision, event_type):
     store, org_id = world
+    enable_fix_writes(store, org_id)
+    enable_alert_writes(store, org_id, "alert-1")
     channel = "C_ACTION_HISTORY"
     inv = investigations.create_investigation(
         store, org_id, slack_channel_id=channel, trigger_class="human",
