@@ -95,6 +95,11 @@ def fire_judge_timer_step(runtime_id: str, task_id: str) -> bool:
     return _tasks(runtime_id).fire_judge_timer(task_id)
 
 
+@DBOS.step()
+def execute_alert_poll_step(runtime_id: str, task_id: str) -> dict:
+    return _tasks(runtime_id).execute_alert_poll(task_id)
+
+
 @DBOS.workflow()
 def run_task_workflow(runtime_id: str, task_id: str) -> None:
     tasks, wf_id = _tasks(runtime_id), str(DBOS.workflow_id)
@@ -104,6 +109,11 @@ def run_task_workflow(runtime_id: str, task_id: str) -> None:
     if task["kind"] == "judge_timer":
         while not fire_judge_timer_step(runtime_id, task_id):
             DBOS.sleep(JUDGE_RETRY_S)
+        return
+    if task["kind"] == "alert_poll":
+        outcome = execute_alert_poll_step(runtime_id, task_id)
+        if outcome.get("continue"):
+            _outside_workflow(lambda: tasks.park_id(task_id))
         return
     exec_info = tasks.run_fix(task, lambda: execute_fix_step(runtime_id, task_id, wf_id))
     if exec_info is not None:
@@ -299,6 +309,10 @@ class TaskManager:
         task = self.get(task_id)
         if not task or task["state"] in store_tasks.TERMINAL_STATES:
             return
+        if task["kind"] == "alert_poll":
+            if self.begin(task_id, f"alert-poll-{task['id']}") is not None:
+                self.execute_alert_poll(task_id)
+            return
         fix_id, verify_id = fix_workflow_id(task), verify_workflow_id(task)
         if task["workflow_id"] != verify_id and self.begin(task_id, fix_id) is None:
             return
@@ -393,6 +407,42 @@ class TaskManager:
 
         return self._step(task, workflow_id, "draft_runbook", draft, is_safe=True, lease_epoch=lease_epoch)
 
+    def execute_alert_poll(self, task_id: str) -> dict:
+        """Run one pulled-alert poll, then atomically return its recurring task to standby."""
+        task = self.get(task_id)
+        if task is None:
+            return {"status": "missing", "continue": False}
+        service = getattr(self.flow, "alert_polls", None)
+        if service is None:
+            outcome = {"status": "error", "message": "alert poll service is not configured", "poll_every_s": 300}
+        else:
+            try:
+                outcome = service.execute_task(task)
+            except Exception as exc:
+                outcome = {"status": "error", "message": str(exc) or exc.__class__.__name__, "poll_every_s": 300}
+        connection_id = str((task.get("payload") or {}).get("connection_id") or "")
+        connection = None
+        if service is not None and connection_id:
+            connection = service.alert_store.get_connection(self.org_id, connection_id)
+        should_continue = connection is not None and connection.disabled_at is None
+        outcome["continue"] = bool(should_continue)
+        if should_continue:
+            try:
+                every_s = max(1, int(outcome.get("poll_every_s") or connection.poll_every_s or 300))
+            except (TypeError, ValueError):
+                every_s = int(connection.poll_every_s or 300)
+            wake_at = self.clock().timestamp() + every_s
+            store_tasks.reschedule_open_task(
+                self.store,
+                self.org_id,
+                task_id,
+                wake_at=datetime.fromtimestamp(wake_at, timezone.utc),
+                payload={"last_poll": outcome},
+            )
+        else:
+            self.finish(task_id, "done", outcome=outcome.get("status") or "disabled")
+        return outcome
+
     def fire_judge_timer(self, task_id: str) -> bool:
         task = self.get(task_id)
         run = (task or {}).get("payload", {}).get("run")
@@ -444,7 +494,7 @@ class TaskManager:
                 self.park(task)
             elif self._run_is_alive(task):
                 pass  # DBOS runs it again from its last finished step
-            elif task["kind"] == "judge_timer":  # its reset is safe to repeat
+            elif task["kind"] in ("judge_timer", "alert_poll"):  # these reads are safe to repeat
                 store_tasks.transition_task(self.store, self.org_id, task["id"], "standby")
                 self.park_id(task["id"])
             else:
@@ -455,6 +505,8 @@ class TaskManager:
                 threading.Thread(target=self.run_local, args=(task["id"],), daemon=True).start()
             elif state != ActionState.NEEDS_APPROVAL:
                 self._close_undecided(task, state)
+        elif task["kind"] == "alert_poll" and task["state"] == "running":
+            store_tasks.transition_task(self.store, self.org_id, task["id"], "standby")
         # Without DBOS, the judge watchdog reads the timer itself.
 
     def _run_is_alive(self, task: dict) -> bool:

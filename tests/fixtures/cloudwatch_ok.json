@@ -1,0 +1,16 @@
+{
+  "AlarmName": "OrdersSyncErrors",
+  "AlarmDescription": "Order synchronization error rate is high",
+  "StateValue": "OK",
+  "StateUpdatedTimestamp": "2026-12-20T15:20:00Z",
+  "StateReason": "Threshold Crossed: error rate returned below threshold",
+  "Region": "us-east-1",
+  "Dimensions": [
+    {
+      "Name": "Service",
+      "Value": "orders-sync"
+    }
+  ],
+  "NewStateValue": "OK",
+  "StateChangeTime": "2026-12-20T15:20:00Z"
+}

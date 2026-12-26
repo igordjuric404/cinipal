@@ -3,7 +3,7 @@ id: M05-05
 title: Additional alert sources: Sentry, pulled alerts, CloudWatch
 epic: M05
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M05-01, M01-02, M02-03, M09-02, M09-06, M09-12]
 reqs: [REQ-INT-125, REQ-INT-129, REQ-INT-130]

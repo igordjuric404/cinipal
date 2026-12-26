@@ -61,6 +61,43 @@ GRAFANA_TEMPLATE: dict[str, Any] = {
     "annotations": "annotations",
 }
 
+SENTRY_TEMPLATE: dict[str, Any] = {
+    "id": [
+        "data.metric_alert.id",
+        "data.event.event_id",
+        "data.event.issue_id",
+        "data.issue.id",
+        "id",
+    ],
+    "fingerprint": [
+        "data.metric_alert.id",
+        "data.event.issue_id",
+        "data.issue.id",
+        "data.event.event_id",
+        "id",
+    ],
+    "time": [
+        "data.metric_alert.date_detected",
+        "data.metric_alert.date_started",
+        "data.event.timestamp",
+        "data.issue.lastSeen",
+        "time",
+    ],
+    "action": ["action", "data.action"],
+    "action_map": {
+        "created": "fire",
+        "triggered": "fire",
+        "critical": "fire",
+        "fire": "fire",
+        "warning": "warn",
+        "warn": "warn",
+        "resolved": "resolve",
+        "resolve": "resolve",
+    },
+    "labels": ["data.event.tags", "data.issue.labels"],
+    "annotations": "annotations",
+}
+
 DEFAULT_GENERIC_TEMPLATE: dict[str, Any] = {
     "id": "id",
     "time": "time",
@@ -210,6 +247,15 @@ def _resolve_path(obj: Any, path_spec: Any) -> Any:
 
 
 def _parse_iso_time(value: Any) -> datetime | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, float)):
+        # Sentry event timestamps are commonly epoch seconds; accept epoch ms defensively.
+        seconds = float(value) / 1000.0 if float(value) > 10_000_000_000 else float(value)
+        try:
+            return datetime.fromtimestamp(seconds, tz=timezone.utc)
+        except (OverflowError, OSError, ValueError):
+            return None
     if not isinstance(value, str):
         return None
     raw = value.strip()
@@ -293,7 +339,14 @@ def _effective_template(template: dict[str, Any] | None, kind: str) -> dict[str,
         return template
     if kind == "grafana":
         return GRAFANA_TEMPLATE
+    if kind == "sentry":
+        return SENTRY_TEMPLATE
     return DEFAULT_GENERIC_TEMPLATE
+
+
+def resolve_json_path(obj: Any, path_spec: Any) -> Any:
+    """Public JSON-path resolver used by pull connectors for cursor extraction."""
+    return _resolve_path(obj, path_spec)
 
 
 def render_alert_payload(

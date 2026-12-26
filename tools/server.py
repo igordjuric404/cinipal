@@ -582,6 +582,49 @@ class ToolServer:
         assert isinstance(result, (ReadResult, RefusedRead))
         return result
 
+    def read_for_job(
+        self,
+        org_id: str,
+        connection_id: str,
+        tool: str,
+        arguments: Mapping[str, Any] | None = None,
+    ) -> ConnectorReadOutput:
+        """Run one declared read tool for a durable background job without an agent turn token.
+
+        This is the M05-05 pull path: it deliberately has no inbound webhook and uses the
+        same M02 connector declaration, schema validation, secret injection, destination
+        checks, egress policy, guards and redaction as interactive reads. It records no
+        investigation evidence because the caller is not part of an investigation turn.
+        """
+        if self._connection_store is None:
+            raise ToolBlockedError("connection store is not configured")
+        row = self._connection_store.get_connection(connection_id, org_id=org_id)
+        if row is None:
+            raise KeyError(connection_id)
+        if row.status != "healthy":
+            raise PermissionError("Connection must be healthy before a background read.")
+        plugin = self._plugins.get(row.plugin)
+        if plugin is None:
+            raise ToolBlockedError(f"unknown connection plugin {row.plugin!r}")
+        declarations = {item.name: item for item in plugin.tools() if item.kind == "read"}
+        declaration = declarations.get(tool)
+        if declaration is None:
+            raise ToolBlockedError(f"tool {tool!r} is not a declared read tool for plugin {row.plugin!r}")
+        rec = self._registry.find_by_name(org_id, row.id, declaration.name)
+        if rec is None:
+            rec = self._registry.register(ToolSpec(
+                org_id=org_id, connection_id=row.id, name=declaration.name,
+                kind=ToolKind.READ, classified_by=ClassifiedBy.PLUGIN, input_schema=declaration.input_schema,
+            ), if_absent=True)
+        output = self._read(org_id, row.id, rec, dict(arguments or {}), task_id=f"job:{connection_id}")
+        assert isinstance(output, ConnectorReadOutput)
+        insert_audit_events(self._store, [AuditEvent(
+            org_id=org_id, category="integration", activity_type="background_tool_read",
+            actor_type="system", actor_id="alert-poller", integration_key=connection_id, tool=declaration.name,
+            outcome="applied",
+        ).to_row()])
+        return output
+
     def test_query(self, org_id: str, connection_id: str, actor_id: str) -> dict[str, Any]:
         row = self._connection_store.get_connection(connection_id, org_id=org_id) if self._connection_store else None
         if row is None:

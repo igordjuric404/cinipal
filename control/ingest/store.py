@@ -92,6 +92,9 @@ class AlertConnection:
     last_health_status: str | None = None
     last_health_at: datetime | None = None
     last_health_errors: tuple[str, ...] = ()
+    poll_every_s: int | None = None
+    poll_cursor: dict[str, Any] | None = None
+    poll_config: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -145,6 +148,8 @@ class AlertStore(Protocol):
         auto_investigate: bool = True,
         min_severity: str = "warning",
         connection_id: str | None = None,
+        poll_every_s: int | None = None,
+        poll_config: dict[str, Any] | None = None,
     ) -> AlertConnection: ...
 
     def get_connection(self, org_id: str, connection_id: str) -> AlertConnection | None: ...
@@ -172,6 +177,15 @@ class AlertStore(Protocol):
         min_severity: str | None = None,
         template: dict[str, Any] | None = None,
         name: str | None = None,
+        poll_every_s: int | None = None,
+        poll_config: dict[str, Any] | None = None,
+    ) -> AlertConnection | None: ...
+
+    def update_poll_cursor(
+        self,
+        org_id: str,
+        connection_id: str,
+        cursor: dict[str, Any],
     ) -> AlertConnection | None: ...
 
     def record_health(
@@ -301,6 +315,9 @@ def _row_to_connection(row: dict[str, Any]) -> AlertConnection:
         last_health_status=row.get("last_health_status"),
         last_health_at=row.get("last_health_at"),
         last_health_errors=errors,
+        poll_every_s=int(row["poll_every_s"]) if row.get("poll_every_s") is not None else None,
+        poll_cursor=dict(row.get("poll_cursor") or {}),
+        poll_config=dict(row.get("poll_config") or {}),
     )
 
 
@@ -437,11 +454,15 @@ class MemoryAlertStore:
         auto_investigate: bool = True,
         min_severity: str = "warning",
         connection_id: str | None = None,
+        poll_every_s: int | None = None,
+        poll_config: dict[str, Any] | None = None,
     ) -> AlertConnection:
         if kind not in VALID_CONNECTION_KINDS:
             raise ValueError(f"invalid alert connection kind: {kind!r}")
         if min_severity not in VALID_MIN_SEVERITIES:
             raise ValueError(f"invalid min_severity: {min_severity!r}")
+        if poll_every_s is not None and int(poll_every_s) <= 0:
+            raise ValueError("poll_every_s must be positive")
         cid = connection_id or str(uuid.uuid4())
         now = _utc_now()
         conn = AlertConnection(
@@ -459,6 +480,9 @@ class MemoryAlertStore:
             source=source,
             auto_investigate=auto_investigate,
             min_severity=min_severity,
+            poll_every_s=int(poll_every_s) if poll_every_s is not None else None,
+            poll_cursor={},
+            poll_config=dict(poll_config or {}),
         )
         with self._lock:
             for existing in self._connections.values():
@@ -514,9 +538,13 @@ class MemoryAlertStore:
         min_severity: str | None = None,
         template: dict[str, Any] | None = None,
         name: str | None = None,
+        poll_every_s: int | None = None,
+        poll_config: dict[str, Any] | None = None,
     ) -> AlertConnection | None:
         if min_severity is not None and min_severity not in VALID_MIN_SEVERITIES:
             raise ValueError(f"invalid min_severity: {min_severity!r}")
+        if poll_every_s is not None and int(poll_every_s) <= 0:
+            raise ValueError("poll_every_s must be positive")
         with self._lock:
             conn = self._connections.get(connection_id)
             if conn is None or conn.org_id != org_id:
@@ -537,7 +565,23 @@ class MemoryAlertStore:
                 auto_investigate=auto_investigate if auto_investigate is not None else conn.auto_investigate,
                 min_severity=min_severity if min_severity is not None else conn.min_severity,
                 template=dict(template) if template is not None else conn.template,
+                poll_every_s=int(poll_every_s) if poll_every_s is not None else conn.poll_every_s,
+                poll_config=dict(poll_config) if poll_config is not None else dict(conn.poll_config or {}),
             )
+            self._connections[connection_id] = updated
+            return updated
+
+    def update_poll_cursor(
+        self,
+        org_id: str,
+        connection_id: str,
+        cursor: dict[str, Any],
+    ) -> AlertConnection | None:
+        with self._lock:
+            conn = self._connections.get(connection_id)
+            if conn is None or conn.org_id != org_id:
+                return None
+            updated = replace(conn, poll_cursor=dict(cursor))
             self._connections[connection_id] = updated
             return updated
 
@@ -799,7 +843,7 @@ class MemoryAlertStore:
 _CONNECTION_COLUMNS = (
     "id, org_id, name, kind, template, token_hash, token_ref, created_at, disabled_at, "
     "token_prefix, token_created_at, source, auto_investigate, min_severity, "
-    "last_health_status, last_health_at, last_health_errors"
+    "last_health_status, last_health_at, last_health_errors, poll_every_s, poll_cursor, poll_config"
 )
 
 _ALERT_COLUMNS = (
@@ -833,20 +877,24 @@ class PostgresAlertStore:
         auto_investigate: bool = True,
         min_severity: str = "warning",
         connection_id: str | None = None,
+        poll_every_s: int | None = None,
+        poll_config: dict[str, Any] | None = None,
     ) -> AlertConnection:
         if kind not in VALID_CONNECTION_KINDS:
             raise ValueError(f"invalid alert connection kind: {kind!r}")
         if min_severity not in VALID_MIN_SEVERITIES:
             raise ValueError(f"invalid min_severity: {min_severity!r}")
+        if poll_every_s is not None and int(poll_every_s) <= 0:
+            raise ValueError("poll_every_s must be positive")
         cid = connection_id or str(uuid.uuid4())
         with self.db.connection() as conn:
             row = conn.execute(
                 f"""
                 INSERT INTO alert_connections (
                     id, org_id, name, kind, template, token_hash, token_ref,
-                    token_prefix, source, auto_investigate, min_severity
+                    token_prefix, source, auto_investigate, min_severity, poll_every_s, poll_config
                 )
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 RETURNING {_CONNECTION_COLUMNS}
                 """,
                 (
@@ -861,6 +909,8 @@ class PostgresAlertStore:
                     source,
                     auto_investigate,
                     min_severity,
+                    int(poll_every_s) if poll_every_s is not None else None,
+                    Jsonb(dict(poll_config or {})),
                 ),
             ).fetchone()
         return _row_to_connection(row)
@@ -931,9 +981,13 @@ class PostgresAlertStore:
         min_severity: str | None = None,
         template: dict[str, Any] | None = None,
         name: str | None = None,
+        poll_every_s: int | None = None,
+        poll_config: dict[str, Any] | None = None,
     ) -> AlertConnection | None:
         if min_severity is not None and min_severity not in VALID_MIN_SEVERITIES:
             raise ValueError(f"invalid min_severity: {min_severity!r}")
+        if poll_every_s is not None and int(poll_every_s) <= 0:
+            raise ValueError("poll_every_s must be positive")
         cid = _valid_uuid(connection_id)
         if cid is None:
             return None
@@ -955,6 +1009,12 @@ class PostgresAlertStore:
         if name is not None:
             sets.append("name = %s")
             params.append(name)
+        if poll_every_s is not None:
+            sets.append("poll_every_s = %s")
+            params.append(int(poll_every_s))
+        if poll_config is not None:
+            sets.append("poll_config = %s")
+            params.append(Jsonb(dict(poll_config)))
         if not sets:
             return self.get_connection(org_id, cid)
         params.extend([org_id, cid])
@@ -967,6 +1027,27 @@ class PostgresAlertStore:
                 RETURNING {_CONNECTION_COLUMNS}
                 """,
                 tuple(params),
+            ).fetchone()
+        return _row_to_connection(row) if row else None
+
+    def update_poll_cursor(
+        self,
+        org_id: str,
+        connection_id: str,
+        cursor: dict[str, Any],
+    ) -> AlertConnection | None:
+        cid = _valid_uuid(connection_id)
+        if cid is None:
+            return None
+        with self.db.connection() as conn:
+            row = conn.execute(
+                f"""
+                UPDATE alert_connections
+                SET poll_cursor = %s
+                WHERE org_id = %s AND id = %s
+                RETURNING {_CONNECTION_COLUMNS}
+                """,
+                (Jsonb(dict(cursor)), org_id, cid),
             ).fetchone()
         return _row_to_connection(row) if row else None
 

@@ -1,0 +1,44 @@
+{
+  "version": "0",
+  "id": "c4c1c1c9-6542-e61b-6ef0-8c4d36933a92",
+  "detail-type": "CloudWatch Alarm State Change",
+  "source": "aws.cloudwatch",
+  "account": "123456789012",
+  "time": "2026-12-20T15:05:00Z",
+  "region": "us-east-1",
+  "resources": [
+    "arn:aws:cloudwatch:us-east-1:123456789012:alarm:ServerCpuTooHigh"
+  ],
+  "detail": {
+    "alarmName": "ServerCpuTooHigh",
+    "state": {
+      "value": "ALARM",
+      "reason": "Threshold Crossed: CPU utilization above threshold",
+      "timestamp": "2026-12-20T15:05:00.000+0000"
+    },
+    "previousState": {
+      "value": "OK",
+      "reason": "Threshold Crossed: no datapoints were breaching",
+      "timestamp": "2026-12-20T14:55:00.000+0000"
+    },
+    "configuration": {
+      "metrics": [
+        {
+          "id": "m1",
+          "metricStat": {
+            "metric": {
+              "namespace": "AWS/EC2",
+              "name": "CPUUtilization",
+              "dimensions": {
+                "Service": "orders-sync"
+              }
+            },
+            "period": 300,
+            "stat": "Average"
+          },
+          "returnData": true
+        }
+      ]
+    }
+  }
+}

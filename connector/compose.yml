@@ -66,6 +66,7 @@ services:
       # M01-04: DBOS gives a restarted connector the unfinished work of the worker with the same id.
       # The host name would change when the container is made again. Only one connector may run.
       CINIPAL_WORKER_ID: ${CINIPAL_WORKER_ID:-connector}
+      ALERT_POLL_SCAN_S: ${ALERT_POLL_SCAN_S:-15}
     depends_on:
       postgres:
         condition: service_healthy

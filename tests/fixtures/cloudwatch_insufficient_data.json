@@ -1,0 +1,15 @@
+{
+  "AlarmName": "OrdersSyncErrors",
+  "StateValue": "INSUFFICIENT_DATA",
+  "StateUpdatedTimestamp": "2026-12-20T15:30:00Z",
+  "StateReason": "Unchecked: initial alarm creation",
+  "Region": "us-east-1",
+  "Dimensions": [
+    {
+      "Name": "Service",
+      "Value": "orders-sync"
+    }
+  ],
+  "NewStateValue": "INSUFFICIENT_DATA",
+  "StateChangeTime": "2026-12-20T15:30:00Z"
+}

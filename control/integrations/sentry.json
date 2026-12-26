@@ -1,0 +1,77 @@
+{
+  "name": "Cinipal Alert Ingestion",
+  "slug": "cinipal-alert-ingestion",
+  "author": "Cinipal",
+  "description": "Internal Sentry integration whose Alert Rule Action forwards alert-rule transitions to Cinipal.",
+  "webhook_url": "https://cinipal.example.com/hooks/alerts/{connection_id}?token={connection_token}",
+  "verify_install": false,
+  "events": [],
+  "schema": {
+    "elements": [
+      {
+        "type": "alert-rule-action",
+        "title": "Send alert to Cinipal",
+        "settings": {
+          "type": "alert-rule-settings",
+          "uri": "/hooks/alerts/{connection_id}",
+          "required_fields": [
+            {
+              "type": "text",
+              "name": "token",
+              "label": "Cinipal connection token",
+              "placeholder": "Paste the token shown once by Cinipal"
+            }
+          ],
+          "optional_fields": []
+        }
+      }
+    ]
+  },
+  "cinipal": {
+    "kind": "sentry",
+    "endpoint_template": "/hooks/alerts/{connection_id}",
+    "authentication": "?token=<connection token> in the internal integration webhook URL",
+    "alert_rule_action_enabled": true,
+    "template": {
+      "id": [
+        "data.metric_alert.id",
+        "data.event.event_id",
+        "data.event.issue_id",
+        "data.issue.id",
+        "id"
+      ],
+      "fingerprint": [
+        "data.metric_alert.id",
+        "data.event.issue_id",
+        "data.issue.id",
+        "data.event.event_id",
+        "id"
+      ],
+      "time": [
+        "data.metric_alert.date_detected",
+        "data.metric_alert.date_started",
+        "data.event.timestamp",
+        "data.issue.lastSeen",
+        "time"
+      ],
+      "action": [
+        "action",
+        "data.action"
+      ],
+      "action_map": {
+        "created": "fire",
+        "triggered": "fire",
+        "critical": "fire",
+        "warning": "warn",
+        "resolved": "resolve",
+        "fire": "fire",
+        "warn": "warn"
+      },
+      "labels": [
+        "data.event.tags",
+        "data.issue.labels"
+      ],
+      "annotations": "annotations"
+    }
+  }
+}

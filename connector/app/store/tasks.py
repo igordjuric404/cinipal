@@ -11,7 +11,7 @@ from psycopg.types.json import Jsonb
 
 from .db import now_utc, str_uuid
 
-TASK_KINDS: tuple[str, ...] = ("verify", "runbook", "judge_timer")
+TASK_KINDS: tuple[str, ...] = ("verify", "runbook", "judge_timer", "alert_poll")
 TASK_STATES: tuple[str, ...] = ("queued", "running", "standby", "done", "failed")
 TERMINAL_STATES: frozenset[str] = frozenset({"done", "failed"})
 OPEN_STATES: tuple[str, ...] = ("queued", "running", "standby")
@@ -225,6 +225,95 @@ def set_agent_session(store, org_id: str, investigation_id: str, agent_session_i
             "WHERE org_id = %s AND investigation_id = %s AND state = ANY(%s)",
             (agent_session_id, org_id, investigation_id, list(OPEN_STATES)),
         )
+
+
+def alert_poll_task_id(org_id: str, connection_id: str) -> str:
+    """Deterministic task id for one pull alert connection's recurring poll job."""
+    return task_id_for(org_id, "alert_poll", str(connection_id))
+
+
+def upsert_alert_poll_task(
+    store,
+    org_id: str,
+    connection_id: str,
+    *,
+    wake_at: datetime,
+    payload: dict | None = None,
+) -> dict:
+    """Create or refresh the recurring standby task for one pull connection."""
+    task_id = alert_poll_task_id(org_id, connection_id)
+    body = {"connection_id": str(connection_id), **copy.deepcopy(payload or {})}
+    if store.is_memory:
+        with store.db.lock:
+            ts = now_utc()
+            row = store.db.tasks.get(task_id)
+            if row is None:
+                row = store.db.tasks[task_id] = {
+                    "id": task_id, "org_id": org_id, "investigation_id": None,
+                    "workflow_id": None, "kind": "alert_poll", "state": "standby",
+                    "sandbox_volume": None, "agent_session_id": None, "memory_ref": None,
+                    "wake_at": wake_at, "payload": body, "error": None,
+                    "created_at": ts, "updated_at": ts,
+                }
+            else:
+                if row["state"] != "running":
+                    row["state"] = "standby"
+                    row["wake_at"] = wake_at
+                row["payload"].update(body)
+                row["error"] = None
+                row["updated_at"] = ts
+            return _norm_task(row)
+    with store.connection() as conn:
+        row = conn.execute(
+            f"""
+            INSERT INTO tasks (id, org_id, kind, state, wake_at, payload)
+            VALUES (%s, %s, 'alert_poll', 'standby', %s, %s)
+            ON CONFLICT (id) DO UPDATE SET
+                state = CASE WHEN tasks.state = 'running' THEN tasks.state ELSE 'standby' END,
+                wake_at = CASE WHEN tasks.state = 'running' THEN tasks.wake_at ELSE EXCLUDED.wake_at END,
+                payload = tasks.payload || EXCLUDED.payload,
+                error = NULL,
+                updated_at = now()
+            RETURNING {_COLUMNS}
+            """,
+            (task_id, org_id, wake_at, Jsonb(body)),
+        ).fetchone()
+    return _norm_task(row)
+
+
+def reschedule_open_task(
+    store,
+    org_id: str,
+    task_id: str,
+    *,
+    wake_at: datetime,
+    payload: dict | None = None,
+) -> dict | None:
+    """Return a running/queued recurring task to standby at its next wake time."""
+    if store.is_memory:
+        with store.db.lock:
+            row = store.db.tasks.get(task_id)
+            if not row or row["org_id"] != org_id or row["state"] not in OPEN_STATES:
+                return None
+            row["state"] = "standby"
+            row["workflow_id"] = None
+            row["wake_at"] = wake_at
+            row["payload"].update(copy.deepcopy(payload or {}))
+            row["error"] = None
+            row["updated_at"] = now_utc()
+            return _norm_task(row)
+    with store.connection() as conn:
+        row = conn.execute(
+            f"""
+            UPDATE tasks
+            SET state = 'standby', workflow_id = NULL, wake_at = %s, payload = payload || %s,
+                error = NULL, updated_at = now()
+            WHERE org_id = %s AND id = %s AND state = ANY(%s)
+            RETURNING {_COLUMNS}
+            """,
+            (wake_at, Jsonb(payload or {}), org_id, task_id, list(OPEN_STATES)),
+        ).fetchone()
+    return _norm_task(row) if row else None
 
 
 # ---------- the judge button: guards, and the running incident as a judge_timer task ----------

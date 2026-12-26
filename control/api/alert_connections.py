@@ -26,6 +26,7 @@ from secrets_store import redact_text
 
 from ..authz import require
 from ..ingest.alerts import AlertTemplateError, render_alert_payload
+from ..ingest.cloudwatch import CLOUDWATCH_DISABLED_MESSAGE, aws_connector_connected
 from ..ingest.store import (
     VALID_CONNECTION_KINDS,
     VALID_MIN_SEVERITIES,
@@ -44,6 +45,7 @@ _SOURCE_TO_KIND: dict[str, str] = {
     "grafana": "grafana",
     "sentry": "sentry",
     "cloudwatch": "cloudwatch",
+    "poller": "poller",
     "incident_channel": "channel",
     "channel": "channel",
     "pagerduty": "generic",
@@ -62,6 +64,7 @@ VALID_SOURCES = frozenset({
     "sentry",
     "cloudwatch",
     "incident_channel",
+    "poller",
 })
 
 
@@ -72,6 +75,8 @@ class CreateAlertConnectionRequest(BaseModel):
     template: dict[str, Any] = Field(default_factory=dict)
     auto_investigate: bool = True
     min_severity: str = "warning"
+    poll_every_s: int | None = None
+    poll_config: dict[str, Any] = Field(default_factory=dict)
 
 
 class UpdateAlertConnectionRequest(BaseModel):
@@ -80,6 +85,8 @@ class UpdateAlertConnectionRequest(BaseModel):
     auto_investigate: bool | None = None
     min_severity: str | None = None
     template: dict[str, Any] | None = None
+    poll_every_s: int | None = None
+    poll_config: dict[str, Any] | None = None
 
 
 def _alert_store(request: Request) -> AlertStore:
@@ -111,6 +118,11 @@ def _serialize_connection(request: Request, store: AlertStore, conn: AlertConnec
     now = request.app.state.sessions.clock()
     deliveries_24h = store.count_recent_alerts(conn.org_id, conn.id, since=now - timedelta(hours=24))
     token_created = conn.token_created_at or conn.created_at
+    cloudwatch_connected = None
+    cloudwatch_message = None
+    if conn.kind == "cloudwatch":
+        cloudwatch_connected = aws_connector_connected(getattr(request.app.state, "connection_store", None), conn.org_id)
+        cloudwatch_message = None if cloudwatch_connected else CLOUDWATCH_DISABLED_MESSAGE
     return {
         "id": conn.id,
         "name": conn.name,
@@ -130,6 +142,11 @@ def _serialize_connection(request: Request, store: AlertStore, conn: AlertConnec
         "health_status": conn.last_health_status,
         "last_health_at": conn.last_health_at.isoformat() if conn.last_health_at else None,
         "last_health_errors": list(conn.last_health_errors),
+        "poll_every_s": conn.poll_every_s,
+        "poll_cursor": dict(conn.poll_cursor or {}),
+        "poll_config": dict(conn.poll_config or {}),
+        "cloudwatch_connected": cloudwatch_connected,
+        "cloudwatch_message": cloudwatch_message,
     }
 
 
@@ -185,6 +202,11 @@ def create_alert_connection(
     if min_severity not in VALID_MIN_SEVERITIES:
         raise ApiError(ErrorCode.invalid_argument, f"Invalid min_severity: {min_severity!r}.")
     kind, source = _resolve_kind_and_source(body)
+    if body.poll_every_s is not None and int(body.poll_every_s) <= 0:
+        raise ApiError(ErrorCode.invalid_argument, "poll_every_s must be positive.")
+    poll_every_s = body.poll_every_s
+    if poll_every_s is None and kind in {"poller", "cloudwatch"}:
+        poll_every_s = 300
 
     store = _alert_store(request)
     connection_id = str(uuid.uuid4())
@@ -206,6 +228,8 @@ def create_alert_connection(
             auto_investigate=body.auto_investigate,
             min_severity=min_severity,
             connection_id=connection_id,
+            poll_every_s=poll_every_s,
+            poll_config=body.poll_config,
         )
     except ValueError as exc:
         msg = str(exc)
@@ -241,6 +265,8 @@ def update_alert_connection(
     store = _alert_store(request)
     if body.min_severity is not None and body.min_severity.strip().lower() not in VALID_MIN_SEVERITIES:
         raise ApiError(ErrorCode.invalid_argument, f"Invalid min_severity: {body.min_severity!r}.")
+    if body.poll_every_s is not None and int(body.poll_every_s) <= 0:
+        raise ApiError(ErrorCode.invalid_argument, "poll_every_s must be positive.")
     clean_name = body.name.strip() if body.name is not None else None
     if clean_name is not None and not clean_name:
         raise ApiError(ErrorCode.invalid_argument, "Enter a connection name.")
@@ -253,6 +279,8 @@ def update_alert_connection(
             min_severity=body.min_severity.strip().lower() if body.min_severity is not None else None,
             template=body.template,
             name=clean_name,
+            poll_every_s=body.poll_every_s,
+            poll_config=body.poll_config,
         )
     except ValueError as exc:
         msg = str(exc)

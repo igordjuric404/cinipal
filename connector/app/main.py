@@ -23,11 +23,15 @@ from connectors.demo import DEFAULT_ORDERS_SYNC_URL, ensure_builtin_connections_
 from connectors.health import check_connections, health_period_s, request_health_checks, run_health_checks
 from connectors.service import ConnectionService
 from connectors.store import PostgresConnectionStore
+from control.ingest.store import MemoryAlertStore, PostgresAlertStore
+from gateway.http import EgressConfig
 from secrets_store.store import secret_repo_for_store
 from tools.registry import registry_for_store, seed_builtin_tools
+from tools.server import ToolServer
 
 from . import approval_schedule, kb, legacy_events, legacy_import, metering, retention, retention_schedule, setup_checklist, workflow
 from .actor import actor_client_from_env
+from .alert_poller import AlertPollService, AlertPollSupervisor
 from .approvals_api import router as approvals_router
 from .eventlog import EventLog
 from .flow import Flow
@@ -124,12 +128,43 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
     flow.on_investigate_failed = judge.agent_failed
     flow.get_judge_starter = judge.starter_for_channel
     flow.tasks.on_judge_timer = judge.on_timer
+
+    # M05-05: pull alert connections share the same database and M02 read boundary.
+    alert_store = MemoryAlertStore() if store.is_memory else PostgresAlertStore(store)
+    domains = tuple(part.strip() for part in os.environ.get(
+        "TOOLS_EGRESS_ALLOW_LIST", "lgtm,orders-sync,localhost,127.0.0.1",
+    ).split(",") if part.strip())
+    job_tool_server = ToolServer(
+        tool_registry=tool_registry,
+        evidence_store=store,
+        secret_store=write_secrets,
+        connection_store=connection_store,
+        egress_config=EgressConfig(domain_allow_list=domains, allow_all_domains=os.environ.get(
+            "TOOLS_EGRESS_ALLOW_ALL", "",
+        ).lower() in {"1", "true", "yes"}),
+    )
+    flow.alert_polls = AlertPollService(
+        alert_store,
+        org_id,
+        connection_store=connection_store,
+        investigation_store=store,
+        tool_server=job_tool_server,
+    )
+    flow.alert_poll_supervisor = AlertPollSupervisor(
+        store,
+        org_id,
+        alert_store,
+        flow.tasks,
+        scan_interval_s=float(os.environ.get("ALERT_POLL_SCAN_S", "15")),
+    )
+
     # DBOS starts the interrupted workflows as soon as it launches, so everything they use is ready.
     if not store.is_memory and os.environ.get("CINIPAL_DISABLE_DBOS", "") != "1":
         approval_schedule.configure(flow)
         workflow.init_dbos(store.database_url)
         retention_schedule.start(store, flow.org_id)
         approval_schedule.start()
+    flow.alert_poll_supervisor.start()
     flow.tasks.resume()
     flow.retention = retention.RetentionManager(events)
     flow.retention.start_background()
