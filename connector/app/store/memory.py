@@ -48,6 +48,7 @@ class MemoryDatabase:
         self.channel_settings: dict[tuple[str, str], dict] = {}
         self.workers: dict[tuple[str, str, str], dict] = {}
         self.incident_state: dict[tuple[str, str], dict] = {}
+        self.slack_connections: dict[tuple[str, str], dict] = {}
         self.legacy_state_imports: dict[tuple[str, str], dict] = {}
         self.hypotheses: dict[str, dict] = {}
         self.hypothesis_evidence: dict[tuple[str, str, str], dict] = {}
