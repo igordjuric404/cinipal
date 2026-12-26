@@ -15,6 +15,10 @@
         description: Ask Cinipal, start an investigation, or change how it behaves in this channel
         usage_hint: "tools | rca | ask <question> | quiet | proactive | status | help"
         should_escape: false
+      - command: /rca
+        description: Start an on-demand root-cause investigation in an alert thread
+        usage_hint: "[optional context]"
+        should_escape: false
   oauth_config:
     scopes:
       bot:
