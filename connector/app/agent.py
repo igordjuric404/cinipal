@@ -16,8 +16,9 @@ from .messages import redact
 from tools.tokens import mint_turn_token
 
 IMAGE = os.environ.get("AGENT_IMAGE", "cinipal-agent:latest")
-NETWORK = os.environ.get("AGENT_NETWORK", "cinipal_default")
+NETWORK = os.environ.get("AGENT_NETWORK", "cinipal_agents")
 TIMEOUT = int(os.environ.get("CALL_TIMEOUT_MODEL_S") or os.environ.get("AGENT_TURN_TIMEOUT") or "300")
+CODEX_VERIFICATION_TURNS = frozenset({"verify", "verify-findings"})
 KB_VOLUME = "cinipal-kb"  # the exact Docker volume name (connector/compose.yml)
 
 # M02-05: Agents reach connectors only through the MCP tool server boundary.
@@ -97,11 +98,16 @@ def docker_command(
     *,
     role: str | None = None,
     blocked_reads: Collection[str] = (),
+    codex: bool = False,
 ) -> list[str]:
     cmd = [
         "docker", "run", "--rm", "-i", "--log-driver=none",
         "--name", name,
         "--network", NETWORK,
+        "--cpus", "2",
+        "--memory", "2g",
+        "--memory-swap", "2g",
+        "--pids-limit", "256",
         "--cap-drop=ALL",
         "--security-opt=no-new-privileges",
         "--read-only",
@@ -112,6 +118,8 @@ def docker_command(
     ]
     if role:
         cmd.extend(["-e", "AGENT_ROLE"])
+    if codex:
+        cmd.extend(["-e", "CODEX_API_KEY"])
     if blocked_reads:
         cmd.extend(["-e", "CINIPAL_BLOCKED_READS"])
     # Feature B: the knowledge base volume, read-only for every turn (only a click writes to it).
@@ -169,12 +177,18 @@ def run_turn(incident_id: str, turn: str, input_obj: dict, on_line: Callable[[di
     if "kb-read" in blocked_reads:
         env["KNOWLEDGE_SEARCH_TOKEN"] = knowledge_search_token()
 
+    backend = None
     if env.get("AGENT_MODE") != "replay":
+        if turn in CODEX_VERIFICATION_TURNS and env.get("CINIPAL_VERIFY_BACKEND", "").strip():
+            env["AGENT_BACKEND"] = env["CINIPAL_VERIFY_BACKEND"].strip()
         try:
             backend = normalize_backend(env.get("AGENT_BACKEND"))
         except ValueError as e:
             return {"type": "cinipal_result", "ok": False, "error": str(e)}
         if backend == "codex":
+            if turn not in CODEX_VERIFICATION_TURNS or not env.get("CODEX_API_KEY", "").strip():
+                return {"type": "cinipal_result", "ok": False, "backend": backend,
+                        "error": "Codex requires a verification turn and a configured verification API key."}
             counter = turn_counter or DailyTurnCounter()
             allowed, refusal = counter.check_and_increment(backend)
             if not allowed:
@@ -184,7 +198,7 @@ def run_turn(incident_id: str, turn: str, input_obj: dict, on_line: Callable[[di
 
     try:
         proc = subprocess.Popen(
-            docker_command(incident_id, turn, name, volume, role=role, blocked_reads=blocked_reads),
+            docker_command(incident_id, turn, name, volume, role=role, blocked_reads=blocked_reads, codex=backend == "codex"),
             env=env, text=True,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=1,
         )

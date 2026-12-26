@@ -6,7 +6,7 @@ import threading
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from conftest import enable_fix_writes
@@ -34,6 +34,24 @@ from connector.app.workflow import (
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_agent_turn_rebuilds_input_from_workflow_arguments_without_local_registration():
+    store = MemoryStore()
+    flow = MagicMock()
+    flow._execute_turn_once.side_effect = lambda **args: {"ok": True, "input": args["make_input"]()}
+    runtime = WorkflowRuntime(store, flow=flow)
+    invocation = {"incident_id": "C_WORKFLOW", "question": "What changed?"}
+
+    result = runtime._execute_registered_turn(
+        org_id=DEFAULT_ORG_ID, investigation_id="", cid="C_WORKFLOW", turn="ask",
+        call_id="previous-process", workflow_id="persisted-turn", lease_epoch=None,
+        command={"input": invocation, "timeout": 45, "name": "restored-container"},
+    )
+
+    assert result == {"ok": True, "input": invocation}
+    assert flow._execute_turn_once.call_args.kwargs["timeout"] == 45
+    assert flow._execute_turn_once.call_args.kwargs["name"] == "restored-container"
 
 
 class FakeSlack:

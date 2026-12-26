@@ -153,6 +153,9 @@ export function InvestigationRunPage() {
     queryKey: ["investigation", id],
     queryFn: () => getInvestigation(id!) as Promise<EnrichedInvestigationDetail>,
     enabled: Boolean(id),
+    refetchInterval: (query) => !__MOCK_API__ && (
+      query.state.data?.status === "queued" || query.state.data?.status === "running"
+    ) ? 3000 : false,
   });
 
   const milestonesQuery = useQuery({
@@ -267,15 +270,20 @@ export function InvestigationRunPage() {
 
   const followUpMut = useMutation({
     mutationFn: (payload: { question: string; selection_quote?: string | null }) =>
-      postFollowUp(id!, {
-        question: payload.question,
+      postFollowUp(id!, __MOCK_API__ ? {
+        ...payload,
         asked_by: me?.user.email ?? "member@example.test",
-        selection_quote: payload.selection_quote ?? null,
+      } : {
+        question: payload.selection_quote ? `${payload.question}\n\n${payload.selection_quote}` : payload.question,
       }),
     onSuccess: (created) => {
-      setLocalFollowUps((prev) => [...prev, { item: created, status: "queued" }]);
       setFollowUpText("");
       setSelectionQuote(null);
+      if (!__MOCK_API__) {
+        void client.invalidateQueries({ queryKey: ["investigation", id] });
+        return;
+      }
+      setLocalFollowUps((prev) => [...prev, { item: created, status: "queued" }]);
       window.setTimeout(() => {
         setLocalFollowUps((prev) =>
           prev.map((entry) => (entry.item.id === created.id ? { ...entry, status: "answered" } : entry)),
@@ -379,12 +387,13 @@ export function InvestigationRunPage() {
   const parentId = milestonesQuery.data?.parent_id ?? inv.parent_id;
   const reinvestigationOf = milestonesQuery.data?.reinvestigation_of ?? inv.reinvestigation_of;
   const isRunning = inv.status === "running";
+  const canAsk = canRun && (__MOCK_API__ || inv.followups_available === true);
 
   const persistedFollowUps = (inv.followups ?? []).filter(
     (f) => !localFollowUps.some((local) => local.item.id === f.id),
   );
   const allFollowUps: LocalFollowUpEntry[] = [
-    ...persistedFollowUps.map((item) => ({ item, status: "answered" as const })),
+    ...persistedFollowUps.map((item) => ({ item, status: item.answer ? "answered" as const : "queued" as const })),
     ...localFollowUps,
   ];
 
@@ -496,7 +505,7 @@ export function InvestigationRunPage() {
             <button type="button" className="button" onClick={() => setCompareOpen(true)}>
               Compare runs
             </button>
-            {canRun && (
+            {__MOCK_API__ && canRun && (
               <button
                 type="button"
                 className="button"
@@ -506,7 +515,7 @@ export function InvestigationRunPage() {
                 {postmortemMut.isPending ? "Generating…" : "Postmortem draft"}
               </button>
             )}
-            {canRun &&
+            {__MOCK_API__ && canRun &&
               (inv.tracked_issue ? (
                 <>
                   {inv.tracked_issue.url.startsWith("/") ? (
@@ -545,9 +554,9 @@ export function InvestigationRunPage() {
             <button type="button" className="button" onClick={() => void handleShare()}>
               {shareCopied ? "Link copied" : "Share"}
             </button>
-            <button type="button" className="button" onClick={handleSendInNewSession}>
+            {__MOCK_API__ && <button type="button" className="button" onClick={handleSendInNewSession}>
               Send in new session
-            </button>
+            </button>}
           </div>
         </div>
 
@@ -666,7 +675,7 @@ export function InvestigationRunPage() {
                     </button>
                   </div>
 
-                  <div className="inv-menu-wrap" ref={menuRef}>
+                  {__MOCK_API__ && <div className="inv-menu-wrap" ref={menuRef}>
                     <button
                       type="button"
                       className="button inv-icon-btn"
@@ -711,7 +720,7 @@ export function InvestigationRunPage() {
                         </button>
                       </div>
                     )}
-                  </div>
+                  </div>}
                 </div>
               )}
             </div>
@@ -780,7 +789,7 @@ export function InvestigationRunPage() {
               <ReportMarkdown
                 report={inv.report}
                 citationPreviews={inv.citation_previews}
-                onAskAboutSelection={canRun ? handleAskAboutSelection : undefined}
+                onAskAboutSelection={canAsk ? handleAskAboutSelection : undefined}
               />
             ) : (
               <p className="muted">
@@ -797,7 +806,7 @@ export function InvestigationRunPage() {
             <UnifiedTimelinePanel entries={inv.timeline} onSelectEvidence={highlightEvidence} />
           )}
 
-          {canRun && (
+          {__MOCK_API__ && canRun && (
             <section className="inv-panel" aria-labelledby="heading-steer">
               <div className="inv-panel-header">
                 <h2 id="heading-steer">Steer</h2>
@@ -852,11 +861,11 @@ export function InvestigationRunPage() {
             </section>
           )}
 
-          {canRun && (
+          {(canAsk || allFollowUps.length > 0) && (
             <section className="inv-panel" aria-labelledby="heading-followup">
               <div className="inv-panel-header">
-                <h2 id="heading-followup">@-mention</h2>
-                <span className="inv-panel-hint muted">Ask Cinipal or tag teammates</span>
+                <h2 id="heading-followup">{__MOCK_API__ ? "@-mention" : "Follow-ups"}</h2>
+                {__MOCK_API__ && <span className="inv-panel-hint muted">Ask Cinipal or tag teammates</span>}
               </div>
 
               {selectionQuote && (
@@ -873,7 +882,7 @@ export function InvestigationRunPage() {
                 </div>
               )}
 
-              <div className="inv-mention-bar" aria-label="Teammate mentions">
+              {__MOCK_API__ && canAsk && <div className="inv-mention-bar" aria-label="Teammate mentions">
                 {TEAMMATES.map((tm) => (
                   <button
                     key={tm.handle}
@@ -884,9 +893,9 @@ export function InvestigationRunPage() {
                     {tm.label}
                   </button>
                 ))}
-              </div>
+              </div>}
 
-              <form className="inv-inline-form" onSubmit={handleFollowUpSubmit}>
+              {canAsk && <form className="inv-inline-form" onSubmit={handleFollowUpSubmit}>
                 <label htmlFor="followup-input" className="sr-only">
                   Follow-up question
                 </label>
@@ -897,7 +906,7 @@ export function InvestigationRunPage() {
                   className="inv-input"
                   value={followUpText}
                   onChange={(e) => setFollowUpText(e.target.value)}
-                  placeholder="Ask @Cinipal a follow-up question or @mention a teammate…"
+                  placeholder={__MOCK_API__ ? "Ask @Cinipal a follow-up question or @mention a teammate…" : "Ask a follow-up question…"}
                   disabled={followUpMut.isPending}
                 />
                 <button
@@ -907,7 +916,7 @@ export function InvestigationRunPage() {
                 >
                   {followUpMut.isPending ? "Sending…" : "Ask"}
                 </button>
-              </form>
+              </form>}
               {followUpMut.isError && (
                 <div className="inv-form-feedback">
                   <ErrorNotice error={followUpMut.error} />
@@ -925,7 +934,7 @@ export function InvestigationRunPage() {
                           <strong>{item.question}</strong>
                           <div className="inv-followup-meta muted">
                             <span>Asked by {item.asked_by}</span>
-                            {item.mentions.map((m) => (
+                            {item.mentions?.map((m) => (
                               <span key={m} className="inv-mention-tag">
                                 @{m}
                               </span>
@@ -933,7 +942,7 @@ export function InvestigationRunPage() {
                           </div>
                         </div>
                         <span className={`inv-badge ${status === "answered" ? "status-completed" : ""}`}>
-                          {status === "answered" ? "Answered" : "Queued"}
+                          {status === "answered" ? "Answered" : (__MOCK_API__ ? "Queued" : "Awaiting answer")}
                         </span>
                       </div>
                       {status === "answered" && (

@@ -1,5 +1,5 @@
 # Cinipal MCP tool server boundary (M02-05).
-# Internal-only port (no host port binding): agents reach it over cinipal_default via CINIPAL_TOOLS_URL.
+# Internal-only port. Agent containers reach it on the agents network.
 services:
   tools:
     build:
@@ -18,6 +18,9 @@ services:
       - /tmp
     expose:
       - "8075"
+    networks:
+      - default
+      - agents
     environment:
       TOOLS_PORT: "8075"
       MCP_REFRESH_S: ${MCP_REFRESH_S:-600}
@@ -26,9 +29,11 @@ services:
       LOKI_URL: ${LOKI_URL:-http://lgtm:3100}
       PROM_URL: ${PROM_URL:-http://lgtm:9090}
       GRAFANA_URL: ${GRAFANA_URL:-http://lgtm:3000}
-      DATABASE_URL: postgres://cinipal:cinipal@postgres:5432/cinipal
+      DATABASE_URL: ${DATABASE_URL:-postgresql://${POSTGRES_USER:-cinipal}:${POSTGRES_PASSWORD:-cinipal}@postgres:5432/${POSTGRES_DB:-cinipal}}
+      CINIPAL_AUTO_MIGRATE: ${CINIPAL_AUTO_MIGRATE:-1}
       TOOLS_TOKEN_SECRET: ${TOOLS_TOKEN_SECRET:-cinipal-dev-tool-token-secret}
-      TOOLS_EGRESS_ALLOW_LIST: ${TOOLS_EGRESS_ALLOW_LIST:-lgtm,localhost,127.0.0.1}
+      TOOLS_EGRESS_ALLOW_LIST: ${TOOLS_EGRESS_ALLOW_LIST-lgtm,orders-sync,localhost,127.0.0.1}
+      TOOLS_EGRESS_ALLOW_ALL: ${TOOLS_EGRESS_ALLOW_ALL:-}
       CINIPAL_DEFAULT_ORG_ID: ${CINIPAL_DEFAULT_ORG_ID:-00000000-0000-4000-8000-000000000001}
       CINIPAL_KMS_KEY_ID: ${CINIPAL_KMS_KEY_ID:-}
       CINIPAL_KEK_PATH: /run/secrets/cinipal_kek
@@ -47,3 +52,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+
+networks:
+  agents:
+    name: cinipal_agents

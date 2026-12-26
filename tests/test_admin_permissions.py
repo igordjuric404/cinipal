@@ -113,7 +113,11 @@ def allowlist(tmp_path, blocked):
     (app_dir / "prompt-investigate.md").write_text("p")
     (app_dir / "schema-investigate.json").write_text("{}")
     entry = tmp_path / "cinipal-agent"
-    entry.write_text(script.replace("APP=/opt/cinipal", f"APP={app_dir}").replace("cd /kb", f"cd {tmp_path}"))
+    entry.write_text(
+        script.replace("APP=/opt/cinipal", f"APP={app_dir}")
+        .replace("cd /kb", f"cd {tmp_path}")
+        .replace("/state/claude", f"{tmp_path}/state/claude"),
+    )
     fake = fake_bin / "claude"
     fake.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > {tmp_path}/args\n')
     fake.chmod(0o755)

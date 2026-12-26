@@ -5,17 +5,56 @@ REQ-MCP-011: After sign-in, if `orgs.oidc_enabled` is false, return 403 naming t
 REQ-MCP-018: `list_investigations` lists every org investigation only for an Org admin signed in through OAuth.
 """
 
+from urllib.parse import urlsplit
+from uuid import UUID
+
 from fastapi import APIRouter, Request
+from mcp.server.fastmcp import Context, FastMCP
+from mcp.server.transport_security import TransportSecuritySettings
 from pydantic import BaseModel, Field
 
 from api.errors import ApiError, ErrorCode
 
 from ..auth import Principal
 from ..store import InvestigationRecord
+from .investigations import get_investigation
 from .sessions import DEFAULT_PAGE_LIMIT, MAX_PAGE_LIMIT, decode_cursor, encode_cursor
 
 router = APIRouter(prefix="/mcp")
 well_known_router = APIRouter(prefix="/.well-known")
+
+
+def build_streamable_server(settings):
+    public_url = urlsplit(settings.public_url)
+    server = FastMCP(
+        "Cinipal", stateless_http=True, json_response=True, streamable_http_path="/v2",
+        transport_security=TransportSecuritySettings(
+            allowed_hosts=[public_url.netloc],
+            allowed_origins=[f"{public_url.scheme}://{public_url.netloc}"],
+        ),
+    )
+
+    def session(ctx):
+        request = ctx.request_context.request
+        principal = getattr(request.state, "principal", None) if request is not None else None
+        if not isinstance(principal, Principal):
+            raise ApiError(ErrorCode.unauthenticated, "Authentication required.")
+        require_org_oidc_enabled(request, principal)
+        return request, principal
+
+    @server.tool()
+    def list_investigations(ctx: Context, cursor: str | None = None, limit: int = DEFAULT_PAGE_LIMIT) -> dict:
+        """List investigations for an organization administrator signed in through OIDC."""
+        request, principal = session(ctx)
+        return _run_list_investigations(request, principal, cursor=cursor, limit=limit)
+
+    @server.tool()
+    def read_investigation(investigation_id: UUID, ctx: Context) -> dict:
+        """Read an investigation visible to the authenticated user."""
+        request, principal = session(ctx)
+        return get_investigation(investigation_id, request, principal.user)
+
+    return server
 
 
 class McpToolCallParams(BaseModel):

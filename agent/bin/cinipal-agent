@@ -302,14 +302,14 @@ run_claude() {
       --tools "$file_tools"
       --disallowedTools "${deny[@]}"
     )
-    if [ "${#allow[@]}" -gt 0 ]; then
+    if [ -n "${allow[*]-}" ]; then
       args+=("${rules[0]}" "${allow[@]}")
     fi
   fi
   if [ -r "$APP/schema-$turn.json" ]; then
     args+=(--json-schema "$(cat "$APP/schema-$turn.json")")
   fi
-  args+=("${session_args[@]}")
+  args+=(${session_args[@]+"${session_args[@]}"})
 
   # The working folder is /kb, so Read, Grep and Glob there need no approval.
   cd /kb || fail "cannot enter /kb"
@@ -321,6 +321,10 @@ run_claude() {
 
 run_codex() {
   local prompt rc
+  case "$turn" in verify|verify-findings) ;; *) fail "Codex is verification-only" ;; esac
+  [ -n "${CODEX_API_KEY:-}" ] || fail "CODEX_API_KEY is not set"
+  CODEX_HOME="$(mktemp -d /tmp/cinipal-codex.XXXXXX)"
+  export CODEX_HOME
   if [ -n "${AGENT_MODEL:-}" ] && [ "${AGENT_MODEL}" != "$CODEX_MODEL" ]; then
     printf '{"type":"system","subtype":"notice","message":"AGENT_MODEL=%s ignored for codex; using %s"}\n' \
       "${AGENT_MODEL}" "$CODEX_MODEL" >&2
@@ -369,7 +373,7 @@ $schema_text
     --output-format stream-json
     --model "$model"
     --workspace /kb
-    "${session_args[@]}"
+    ${session_args[@]+"${session_args[@]}"}
   )
 
   cd /kb || fail "cannot enter /kb"

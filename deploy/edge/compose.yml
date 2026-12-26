@@ -1,5 +1,10 @@
 # Production edge TLS terminator (M17-02, REQ-DEP-161).
 # Usage: docker compose -f docker-compose.yml -f deploy/edge/compose.yml up -d edge
+x-required-production-settings:
+  - ${POSTGRES_PASSWORD:?Set a unique production POSTGRES_PASSWORD}
+  - ${TOOLS_TOKEN_SECRET:?Set a generated production TOOLS_TOKEN_SECRET}
+  - ${CINIPAL_CONNECTOR_SERVICE_KEY:?Set a generated production CINIPAL_CONNECTOR_SERVICE_KEY}
+
 services:
   edge:
     image: caddy:2.8.4-alpine

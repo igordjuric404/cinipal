@@ -45,6 +45,7 @@ _SECRET_KEYS = (
     "CURSOR_API_KEY",
     "OPENAI_API_KEY",
     "CODEX_AUTH_TOKEN",
+    "CODEX_API_KEY",
     "CINIPAL_CONNECTOR_SERVICE_KEY",
     "E2E_TEST_TOKEN",
 )
@@ -621,7 +622,7 @@ def root_cause_message(
         head.append(f"*Verification*: {esc(verification['reason'])}")
     low = result.get("confidence") == "low"
     if low:
-        head.insert(1, ":warning: Low confidence: needs human confirmation.")
+        head.insert(1, ":warning: Needs human confirmation. Confidence is low.")
     tail = []
     if seen and isinstance(seen.get("count"), int):
         word = "time" if seen["count"] == 1 else "times"

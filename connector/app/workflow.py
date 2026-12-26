@@ -33,7 +33,7 @@ TASK_QUEUE_NAME = "cinipal_tasks"
 # DBOS recovers a workflow only under the version that started it. The default, a hash of the
 # source, would strand every parked task at the next deploy. Change this when the order of the
 # steps in a workflow changes; tasks.resume() then parks the open tasks again.
-WORKFLOW_VERSION = "1"
+WORKFLOW_VERSION = "2"
 
 _DBOS_LOCK = threading.Lock()
 _DBOS_LAUNCHED = False
@@ -420,6 +420,7 @@ def dbos_run_agent_turn_step(
     call_id: str,
     workflow_id: str,
     lease_epoch: int | None,
+    command: dict | None = None,
 ) -> dict:
     runtime = get_runtime(runtime_id)
     return runtime._execute_registered_turn(
@@ -430,6 +431,7 @@ def dbos_run_agent_turn_step(
         call_id=call_id,
         workflow_id=workflow_id,
         lease_epoch=lease_epoch,
+        command=command,
     )
 
 
@@ -441,6 +443,7 @@ def agent_turn_workflow(
     cid: str,
     turn: str,
     call_id: str,
+    command: dict | None = None,
 ) -> dict:
     runtime = get_runtime(runtime_id)
     wf_id = DBOS.workflow_id or f"turn-{call_id}"
@@ -455,11 +458,33 @@ def agent_turn_workflow(
     lease_epoch = lease["lease_epoch"] if lease else None
     try:
         return dbos_run_agent_turn_step(
-            runtime_id, org_id, investigation_id, cid, turn, call_id, wf_id, lease_epoch
+            runtime_id, org_id, investigation_id, cid, turn, call_id, wf_id, lease_epoch, command,
         )
     finally:
         if lease is not None:
             runtime.release_lease(org_id, investigation_id, lease_epoch=lease["lease_epoch"])
+
+
+@DBOS.step()
+def save_web_followup(runtime_id, org_id, followup_id, session_row_id, result):
+    from .store import revisions, sessions
+
+    store = get_runtime(runtime_id).store
+    body = result.get("result") or {}
+    answer = body.get("answer") if isinstance(body, dict) else None
+    if answer:
+        revisions.set_followup_answer(store, org_id, followup_id, str(answer))
+    if session_row_id:
+        current = sessions.get_session(store, org_id, session_row_id)
+        if current and current["status"] == "follow_up_running":
+            sessions.transition_session(store, org_id, session_row_id, "idle")
+
+
+@DBOS.workflow()
+def web_followup_workflow(runtime_id, org_id, investigation_id, cid, followup_id, session_row_id, command):
+    result = agent_turn_workflow(runtime_id, org_id, investigation_id, cid, "ask", followup_id, command)
+    save_web_followup(runtime_id, org_id, followup_id, session_row_id, result)
+    return result
 
 
 @DBOS.step()
@@ -884,6 +909,8 @@ class WorkflowRuntime:
         workflow_id: str | None = None,
         deduplication_id: str | None = None,
         channel_partition: bool = False,
+        durable_input: dict | None = None,
+        input_spec: dict | None = None,
     ) -> LocalWorkflowHandle | DBOSHandleAdapter:
         call_id = uuid.uuid4().hex[:16]
         wf_id = workflow_id or f"turn-{cid}-{turn}-{call_id}"
@@ -923,6 +950,9 @@ class WorkflowRuntime:
             }
 
         if self.use_dbos:
+            command = None
+            if durable_input is not None or input_spec is not None:
+                command = {"input": durable_input, "input_spec": input_spec, "timeout": timeout, "name": name}
             with SetWorkflowID(wf_id), SetEnqueueOptions(
                 queue_partition_key=partition_key,
                 deduplication_id=deduplication_id,
@@ -935,6 +965,7 @@ class WorkflowRuntime:
                     cid,
                     turn,
                     call_id,
+                    command,
                 )
             return DBOSHandleAdapter(handle)
 
@@ -1004,11 +1035,10 @@ class WorkflowRuntime:
         call_id: str,
         workflow_id: str,
         lease_epoch: int | None,
+        command: dict | None = None,
     ) -> dict:
         with _PENDING_CALLS_LOCK:
             spec = _PENDING_CALLS.pop(call_id, None)
-        if spec is None:
-            return {"type": "cinipal_result", "ok": False, "error": f"turn spec missing for {call_id}"}
         if self.flow is None:
             return {"type": "cinipal_result", "ok": False, "error": "WorkflowRuntime has no Flow bound"}
         inv_id = investigation_id or None
@@ -1022,6 +1052,18 @@ class WorkflowRuntime:
             if existing is not None:
                 return existing["result"]
 
+        if spec is None and command is None:
+            return {"type": "cinipal_result", "ok": False, "error": f"turn spec missing for {call_id}"}
+        if spec is None:
+            def restore_input():
+                if command.get("input_spec"):
+                    return self.flow.restore_agent_input(cid, inv_id, command["input_spec"])
+                return command["input"]
+
+            spec = {
+                "make_input": restore_input, "on_line": lambda *_: None,
+                "timeout": command.get("timeout"), "name": command.get("name"),
+            }
         return self.flow._execute_turn_once(
             cid=cid,
             turn=turn,
@@ -1034,6 +1076,15 @@ class WorkflowRuntime:
             worker_id=self.worker_id,
             lease_epoch=lease_epoch,
         )
+
+    def submit_web_followup(self, investigation_id, cid, followup_id, reserved_session_id, input_obj):
+        wf_id = f"followup-{followup_id}"
+        with SetWorkflowID(wf_id), SetEnqueueOptions(queue_partition_key=investigation_id):
+            handle = get_investigation_queue().enqueue(
+                web_followup_workflow, self.runtime_id, self.org_id, investigation_id, cid, followup_id,
+                reserved_session_id, {"input": input_obj},
+            )
+        return DBOSHandleAdapter(handle)
 
     # ---------- High-level workflow submissions ----------
 

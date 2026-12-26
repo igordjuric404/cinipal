@@ -102,7 +102,8 @@ def test_codex_daily_turn_cap_with_fake_clock(tmp_path: Path, monkeypatch: pytes
 
     monkeypatch.setenv("AGENT_BACKEND", "codex")
     monkeypatch.setenv("AGENT_MODE", "real")
-    res = run_turn("C123", "investigate", {"channel": "C123"}, lambda _: None, "n1", turn_counter=counter)
+    monkeypatch.setenv("CODEX_API_KEY", "test-verification-credential")
+    res = run_turn("C123", "verify", {"channel": "C123"}, lambda _: None, "n1", turn_counter=counter)
     assert res["ok"] is False
     assert "30/30" in res["error"]
 

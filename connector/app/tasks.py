@@ -24,6 +24,7 @@ from typing import Any, Callable
 from dbos import DBOS, SetEnqueueOptions, SetWorkflowID
 
 from . import agent
+from .paging.decisions import PAGING_CLOSE
 from .actions import ActionState
 from .messages import redact
 from .store import StaleWorkerError
@@ -476,9 +477,17 @@ class TaskManager:
         """Pick up every open task. Called once at start, after DBOS runs and the judge is set."""
         self.flow.expire_approvals()
         for row in store_proposals.list_proposals(self.store, self.org_id, state=ActionState.RUNNING):
+            if row["action"] == PAGING_CLOSE:
+                try:
+                    self.flow.finish_paging_approval(row, row["decided_by"] or "", recover=True)
+                except Exception as exc:
+                    print(f"could not reconcile paging approval {row['id']}: {redact(exc)}", flush=True)
+                continue
             if self.fix_task(row["id"]) is None:
                 self.flow.reconcile_interrupted_fix(row["id"], f"fix-{row['id']}")
         for row in store_proposals.list_proposals(self.store, self.org_id, state=ActionState.NEEDS_APPROVAL):
+            if row["action"] == PAGING_CLOSE:
+                continue
             if self.fix_task(row["id"]) is None:  # proposed before this version
                 self.park_fix(row["slack_channel_id"], row["investigation_id"], row["id"])
         for task in self.list(states=store_tasks.OPEN_STATES):

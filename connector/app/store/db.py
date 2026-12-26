@@ -3,6 +3,7 @@
 import os
 import uuid
 from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from typing import Iterator
 
@@ -49,11 +50,27 @@ class PostgresStore:
     def __init__(self, database_url: str, *, crypto=None):
         self.database_url = database_url
         self.crypto = crypto
+        self._transaction_connection: ContextVar[psycopg.Connection | None] = ContextVar(
+            "postgres_transaction_connection", default=None,
+        )
 
     @contextmanager
     def connection(self) -> Iterator[psycopg.Connection]:
+        active = self._transaction_connection.get()
+        if active is not None:
+            yield active
+            return
         with psycopg.connect(self.database_url, row_factory=dict_row) as conn:
             yield conn
+
+    @contextmanager
+    def transaction(self) -> Iterator[psycopg.Connection]:
+        with self.connection() as conn, conn.transaction():
+            token = self._transaction_connection.set(conn)
+            try:
+                yield conn
+            finally:
+                self._transaction_connection.reset(token)
 
 
 def create_org(store, name: str, org_id: str | None = None, *, timezone_name: str = "UTC") -> dict:

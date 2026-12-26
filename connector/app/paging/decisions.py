@@ -1,10 +1,12 @@
 """Evaluate a page recommendation without changing the upstream rotation."""
 
+from datetime import timedelta
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 from ..actions import ActionState
 from ..store import decisions, ledger, paging, proposals
 from ..store.db import now_utc
+from ..store.investigation_start import intake_transaction
 from .guard import PagingWriteRefused, guarded_write, paging_write_refusal
 
 PAGING_CLOSE = "pagerduty_resolve"
@@ -51,41 +53,72 @@ def recommend(store, org_id, investigation_id, *, alert_id, page_id, fired_at, r
         "escalate": "would_escalate" if shadow else "escalated",
     }.get(kind, "none")
     criteria = decisions.criteria_at(store, org_id, fired_at)
-    row = decisions.record_page_decision(
-        store, org_id, investigation_id, alert_id=alert_id, page_id=page_id, decision=outcome,
-        reason=reason, evidence_ids=valid, fired_at=fired_at,
-        criteria_revision_id=criteria["id"] if criteria else None, approval_request_id=approval_id, clock=clock,
-    )
-
-    if row and approval_id:
-        proposals.create_proposal(
-            store, org_id, proposal_id=approval_id, investigation_id=investigation_id,
-            slack_channel_id=channel_id, slack_ts="", action=PAGING_CLOSE, target="paging",
-            params={"page_id": page_id}, reason=row["reason"], frozen_permission="needs_approval",
-            requested_at=clock(),
+    with intake_transaction(store):
+        row = decisions.record_page_decision(
+            store, org_id, investigation_id, alert_id=alert_id, page_id=page_id, decision=outcome,
+            reason=reason, evidence_ids=valid, fired_at=fired_at,
+            criteria_revision_id=criteria["id"] if criteria else None, approval_request_id=approval_id, clock=clock,
         )
+        if row and approval_id:
+            proposals.create_proposal(
+                store, org_id, proposal_id=approval_id, investigation_id=investigation_id,
+                slack_channel_id=channel_id, slack_ts="", action=PAGING_CLOSE, target="paging",
+                params={"page_id": page_id}, reason=row["reason"], frozen_permission="needs_approval",
+                requested_at=clock(),
+            )
     return row
 
 
-def dispatch_approved_close(adapter, store, org_id, proposal_id, *, clock=now_utc):
+def _finish(store, org_id, proposal_id, page_id, closed, reason, clock):
+    with intake_transaction(store):
+        outcome = decisions.finish_close(store, org_id, proposal_id, closed, reason, clock())
+        if outcome and outcome["decision"] == "closed":
+            paging.record_hold_decision(store, org_id, page_id, "close", at=clock())
+        return outcome
+
+
+def dispatch_approved_close(adapter, store, org_id, proposal_id, *, clock=now_utc, recover=False,
+                            reconcile_only=False):
     request = proposals.get_proposal(store, org_id, proposal_id)
     if (request is None or request["action"] != PAGING_CLOSE or request["state"] != ActionState.RUNNING
             or not request.get("approved_by_user_id")):
         return None
     page_id = request["params"]["page_id"]
-    row = decisions.claim_close(store, org_id, proposal_id, page_id, clock())
+    row = None if reconcile_only else decisions.claim_close(store, org_id, proposal_id, page_id, clock())
     if row is None:
-        return None
+        if not recover:
+            return None
+        previous = next((item for item in decisions.list_page_decisions(store, org_id, request["investigation_id"])
+                         if str(item["approval_request_id"]) == proposal_id and item["page_id"] == page_id), None)
+        if previous is None or previous["decision"] != "none":
+            return previous
+        claimed_at = previous.get("dispatch_claimed_at")
+        if claimed_at is None or clock() - claimed_at < timedelta(minutes=2):
+            return None
+        return reconcile_close(adapter, store, org_id, proposal_id, page_id, clock)
     refusal = approval_refusal(store, org_id, page_id, clock)
     if refusal is None:
         try:
             result = guarded_write(adapter, page_id, "resolve", row["reason"], store=store, org_id=org_id)
             if result.ok and result.changed:
-                paging.record_hold_decision(store, org_id, page_id, "close", at=clock())
-                return decisions.finish_close(store, org_id, proposal_id, True, row["reason"], clock())
+                return _finish(store, org_id, proposal_id, page_id, True, row["reason"], clock)
             refusal = result.reason or "paging write did not complete"
+            if refusal.startswith("write_failed_5"):
+                return reconcile_close(adapter, store, org_id, proposal_id, page_id, clock)
         except PagingWriteRefused as exc:
             refusal = exc.reason
         except Exception:
-            refusal = "paging write did not return a confirmed result"
-    return decisions.finish_close(store, org_id, proposal_id, False, refusal, clock())
+            return reconcile_close(adapter, store, org_id, proposal_id, page_id, clock)
+    return _finish(store, org_id, proposal_id, page_id, False, refusal, clock)
+
+
+def reconcile_close(adapter, store, org_id, proposal_id, page_id, clock):
+    try:
+        status = adapter.page_state(page_id).status
+    except Exception:
+        return None
+    if status == "unknown":
+        return None
+    closed = status == "resolved"
+    reason = "The provider reports the page resolved." if closed else "The provider still shows an open page."
+    return _finish(store, org_id, proposal_id, page_id, closed, reason, clock)

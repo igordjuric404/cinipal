@@ -193,13 +193,19 @@ def finish_close(store, org_id, proposal_id, closed, reason, at):
         with store.db.lock:
             for row in store.db.page_decisions.values():
                 if (row["org_id"], row["approval_request_id"]) == (org_id, proposal_id):
-                    row.update(values, time_to_decision_s=max(0, int((at - row["fired_at"]).total_seconds())))
+                    if row["decision"] == "none":
+                        row.update(values, time_to_decision_s=max(0, int((at - row["fired_at"]).total_seconds())))
                     return dict(row)
         return None
     with store.connection() as conn:
-        return conn.execute(
+        updated = conn.execute(
             """UPDATE decisions SET decision = %(decision)s, reason = %(reason)s, decided_at = %(decided_at)s,
                time_to_decision_s = GREATEST(0, floor(extract(epoch FROM (%(decided_at)s::timestamptz - fired_at))))
-               WHERE org_id = %(org_id)s AND approval_request_id = %(proposal_id)s RETURNING *""",
+               WHERE org_id = %(org_id)s AND approval_request_id = %(proposal_id)s
+                 AND decision = 'none' RETURNING *""",
             {**values, "org_id": org_id, "proposal_id": proposal_id},
+        ).fetchone()
+        return updated or conn.execute(
+            "SELECT * FROM decisions WHERE org_id = %s AND approval_request_id = %s",
+            (org_id, proposal_id),
         ).fetchone()

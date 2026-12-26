@@ -60,8 +60,8 @@ def test_migrations_every_table_except_schema_migrations_has_org_id_not_null():
     for table_name, body in tables.items():
         if table_name == "schema_migrations":
             continue
-        assert re.search(r"\borg_id\s+uuid\s+NOT\s+NULL\b", body, re.IGNORECASE), (
-            f"table {table_name!r} is missing `org_id uuid NOT NULL`"
+        assert re.search(r"\borg_id\s+uuid\s+(?:NOT\s+NULL|PRIMARY\s+KEY)\b", body, re.IGNORECASE), (
+            f"table {table_name!r} must require a UUID org_id"
         )
 
 

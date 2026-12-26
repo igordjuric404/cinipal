@@ -6,6 +6,8 @@ from pathlib import Path
 
 import psycopg
 
+from .db import database_url_from_env
+
 # The connector and the web service both migrate at start; this lock makes them take turns.
 MIGRATION_LOCK_ID = 40110
 
@@ -56,6 +58,19 @@ def apply_migrations(conn_or_url: str | psycopg.Connection, migrations_dir: Path
     return _apply_with_conn(conn_or_url, files)
 
 
+def check_startup_schema(database_url: str) -> list[str]:
+    """Apply migrations in development, or verify them under a restricted runtime role."""
+    if os.environ.get("CINIPAL_AUTO_MIGRATE", "1") != "0":
+        return apply_migrations(database_url)
+    with psycopg.connect(database_url) as conn:
+        rows = conn.execute("SELECT version FROM schema_migrations").fetchall()
+    installed = {row[0] for row in rows}
+    missing = [version for version, _, _ in list_migration_files() if version not in installed]
+    if missing:
+        raise RuntimeError(f"Apply the pending Cinipal migrations before starting this service: {', '.join(missing)}")
+    return []
+
+
 def _apply_with_conn(conn: psycopg.Connection, files: list[tuple[str, str, Path]]) -> list[str]:
     with conn.transaction():
         conn.execute("SELECT pg_advisory_xact_lock(%s)", (MIGRATION_LOCK_ID,))
@@ -84,3 +99,7 @@ def _apply_with_conn(conn: psycopg.Connection, files: list[tuple[str, str, Path]
             )
             newly_applied.append(version)
     return newly_applied
+
+
+if __name__ == "__main__":
+    print(f"Applied {len(apply_migrations(database_url_from_env()))} Cinipal migrations.")

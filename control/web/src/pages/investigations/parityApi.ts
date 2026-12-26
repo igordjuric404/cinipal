@@ -17,7 +17,7 @@ export const startInvestigationWithOptions = (body: ParityStartInvestigation) =>
 
 export const postFollowUp = (
   id: string,
-  body: { question: string; asked_by: string; selection_quote?: string | null; mentions?: string[] },
+  body: { question: string; asked_by?: string; selection_quote?: string | null; mentions?: string[] },
 ) => api.post<FollowUpItem>(`${BASE}/${id}/followups`, body);
 
 export const decideActionProposal = (

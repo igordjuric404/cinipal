@@ -14,6 +14,7 @@ Covers:
 from __future__ import annotations
 
 import logging
+import os
 import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -23,13 +24,13 @@ from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse
 
 from app.audit_redact import is_sensitive_header, redact_secrets
+from app.store import investigation_start
 from app.store import investigations as inv_repo
 from app.store import alerts as investigation_alerts
 
 from .filters import evaluate_alert_filters
 from .store import (
     VALID_ALERT_ACTIONS,
-    AlertRecord,
     AlertStore,
     verify_ingest_token,
 )
@@ -435,50 +436,49 @@ def _log_access(request: Request, status_code: int) -> None:
     access_log.info("%s %s -> %d", request.method, redact_query_token(target), status_code)
 
 
-def _associate_investigation(
-    request: Request,
-    alert_store: AlertStore,
-    org_id: str,
-    record: AlertRecord,
-    *,
-    auto_investigate: bool = True,
-) -> AlertRecord:
-    """Associate an auto-investigated alert with its M01 investigation ID before job submission."""
-    inv_store = getattr(request.app.state, "investigation_store", None)
-    if inv_store is None:
-        auth_store = getattr(request.app.state, "store", None)
-        inv_store = getattr(auth_store, "db", None)
-    if inv_store is None:
-        return record
-
-    if record.action == "fire" and auto_investigate:
-        # Keep the original callback behavior for isolated test/embedded stores.
-        if not inv_store.is_memory or hasattr(inv_store.db, "alert_links"):
-            reused = investigation_alerts.duplicate_answer(inv_store, org_id, record)
-            if reused:
-                investigation_alerts.link_answer(inv_store, org_id, record.id, reused, "duplicate")
-                return record
-        alert_name = str(record.labels.get("alertname") or record.source_id)
-        inv = inv_repo.create_investigation(
-            inv_store,
+def record_and_schedule(alert_store, inv_store, org_id, conn, item, decision, *, schedule=True):
+    """Commit the alert, investigation association and start intent together."""
+    reused = None
+    with investigation_start.intake_transaction(inv_store):
+        record, created = alert_store.record_alert(
             org_id,
-            alert_record_id=record.id,
-            trigger_class="auto",
-            trigger_source="alert",
-            origin="api",
-            name=alert_name,
-            started_at=record.alert_time,
+            connection_id=conn.id,
+            source_id=item.source_id,
+            fingerprint=item.fingerprint,
+            action=item.action,
+            alert_time=item.alert_time,
+            labels=item.labels,
+            annotations=item.annotations,
+            raw=item.raw,
+            investigable=decision.investigable,
+            matched_filter_ids=decision.matched_ids,
+            dropped=decision.level == "off" and item.action != "resolve",
         )
-        updated = alert_store.set_investigation_id(org_id, record.id, inv["id"])
-        return updated or record
-
-    if record.action == "resolve":
-        prev_inv_id = alert_store.find_latest_investigation_id(org_id, record.connection_id, record.fingerprint)
-        if prev_inv_id:
-            updated = alert_store.set_investigation_id(org_id, record.id, prev_inv_id)
-            return updated or record
-
-    return record
+        if record is None or inv_store is None:
+            return record, created, reused
+        if record.action == "fire" and decision.auto_investigate and not record.investigation_id:
+            if not inv_store.is_memory or hasattr(inv_store.db, "alert_links"):
+                reused = investigation_alerts.duplicate_answer(inv_store, org_id, record)
+                if reused:
+                    investigation_alerts.link_answer(inv_store, org_id, record.id, reused, "duplicate")
+                    return record, created, reused
+            inv = inv_repo.get_or_create_by_alert(
+                inv_store, org_id, record.id, origin="api", started_at=record.alert_time,
+                name=str(record.labels.get("alertname") or record.source_id),
+            )
+            record = alert_store.set_investigation_id(org_id, record.id, inv["id"]) or record
+            if schedule and not inv["slack_channel_id"]:
+                investigation_start.enqueue(inv_store, org_id, inv["id"], alert_route={
+                    "alert_record_id": record.id,
+                    "alert_rule": inv["name"],
+                    "filter_level": decision.level,
+                    "filter_mode": decision.mode,
+                })
+        elif created and record.action == "resolve":
+            previous = alert_store.find_latest_investigation_id(org_id, record.connection_id, record.fingerprint)
+            if previous:
+                record = alert_store.set_investigation_id(org_id, record.id, previous) or record
+        return record, created, reused
 
 
 router = APIRouter()
@@ -536,6 +536,9 @@ async def ingest_alert_webhook(connection_id: str, request: Request) -> Response
         results: list[dict[str, Any]] = []
 
         filters = alert_store.list_filters(org_id, conn.id)
+        inv_store = getattr(request.app.state, "investigation_store", None)
+        if inv_store is None:
+            inv_store = getattr(request.app.state.store, "db", None)
         for item in alerts:
             decision = evaluate_alert_filters(
                 filters,
@@ -543,34 +546,12 @@ async def ingest_alert_webhook(connection_id: str, request: Request) -> Response
                 labels=item.labels,
                 source_id=item.source_id,
             )
-            record, created = alert_store.record_alert(
-                org_id,
-                connection_id=conn.id,
-                source_id=item.source_id,
-                fingerprint=item.fingerprint,
-                action=item.action,
-                alert_time=item.alert_time,
-                labels=item.labels,
-                annotations=item.annotations,
-                raw=item.raw,
-                investigable=decision.investigable,
-                matched_filter_ids=decision.matched_ids,
-                dropped=decision.level == "off" and item.action != "resolve",
+            record, created, reused_answer = record_and_schedule(
+                alert_store, inv_store, org_id, conn, item, decision,
+                schedule=conn.id != os.environ.get("STANDIN_ALERT_CONNECTION_ID", "").strip(),
             )
-            reused_answer = None
             if created and record is not None:
                 stored_count += 1
-                record = _associate_investigation(
-                    request,
-                    alert_store,
-                    org_id,
-                    record,
-                    auto_investigate=decision.auto_investigate,
-                )
-                if decision.auto_investigate and record.action == "fire" and record.investigation_id is None:
-                    inv_store = getattr(getattr(request.app.state, "store", None), "db", None)
-                    if inv_store is not None:
-                        reused_answer = investigation_alerts.duplicate_answer(inv_store, org_id, record)
                 if callable(on_alert) and not reused_answer:
                     on_alert(record)
             else:

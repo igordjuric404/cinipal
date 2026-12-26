@@ -38,7 +38,7 @@ def main() -> None:
     if settings.sign_in_problem:
         logging.getLogger("cinipal.control").warning("sign-in is off: %s", settings.sign_in_problem)
     database_url = database_url_from_env()
-    migrate.apply_migrations(database_url)
+    migrate.check_startup_schema(database_url)
     pg_store = PostgresStore(database_url)
     try:
         crypto = EnvelopeCrypto(kek_provider_from_env(), pg_store)

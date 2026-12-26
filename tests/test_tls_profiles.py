@@ -44,6 +44,8 @@ def test_edge_caddyfile_enforces_tls12_minimum_and_modern_ciphers(filename: str)
     assert "GCM" in text or "POLY1305" in text
     assert "reverse_proxy web:3100" in text
     assert "reverse_proxy connector:8070" in text
+    assert "method POST\n\t\tpath /gateway/hooks/channel-join" in text
+    assert "handle_path /gateway/*" not in text
 
 
 def test_edge_compose_reads_certs_from_mounted_secret_and_is_hardened():

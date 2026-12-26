@@ -311,8 +311,10 @@ def test_paging_connections_migration_has_required_columns():
     assert "org_id uuid not null" in lowered
 
 
-@pytest.mark.parametrize("approved,late", [(True, False), (False, False), (True, True)])
-def test_live_paging_close_requires_m03_approval_before_timeout(approved, late, approvers):
+@pytest.mark.parametrize("approved,late,lose_reply", [
+    (True, False, False), (False, False, False), (True, True, False), (True, False, True),
+])
+def test_live_paging_close_requires_m03_approval_before_timeout(approved, late, lose_reply, approvers, monkeypatch):
     from unittest.mock import MagicMock
 
     from app import approvals
@@ -327,6 +329,16 @@ def test_live_paging_close_requires_m03_approval_before_timeout(approved, late, 
     store = MemoryStore()
     inv = investigations.create_investigation(store, ORG, slack_channel_id="C1")
     http = FakePagerDutyHttp()
+    if lose_reply:
+        original_request = http.request
+
+        def request(method, path, **kwargs):
+            response = original_request(method, path, **kwargs)
+            if method == "PUT":
+                raise OSError("Lost provider response")
+            return response
+
+        monkeypatch.setattr(http, "request", request)
     adapter = _adapter(http, write_enabled=True)
     store_paging.upsert_connection(store, ORG, provider="pagerduty")
     store_paging.set_live_enabled(store, ORG, True)

@@ -8,7 +8,7 @@ from collections.abc import Callable, Collection
 from typing import Any
 
 from fastapi import FastAPI, Request
-from fastapi.routing import APIRoute
+from fastapi.routing import APIRoute, iter_route_contexts
 
 from api.errors import ApiError, ErrorCode
 
@@ -203,8 +203,8 @@ _SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 def check_route_permissions(app: FastAPI) -> list[str]:
     """Verify every route's declared permissions exist in ROLE_PERMISSIONS and guarded prefixes declare one."""
     errors: list[str] = []
-    for route in app.routes:
-        if not isinstance(route, APIRoute):
+    for route in iter_route_contexts(app.routes):
+        if not isinstance(route.original_route, APIRoute):
             continue
         perms = _collect_permissions(route.dependant)
         for perm in perms:

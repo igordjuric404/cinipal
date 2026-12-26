@@ -10,8 +10,9 @@ from functools import partial
 from threading import Event, Thread
 
 import uvicorn
-from fastapi import Body, FastAPI, HTTPException, Request
+from fastapi import Body, Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
+from pydantic import BaseModel
 from slack_bolt import App
 from slack_bolt.adapter.socket_mode import SocketModeHandler
 from slack_bolt.request import BoltRequest
@@ -29,9 +30,12 @@ from secrets_store.store import secret_repo_for_store
 from tools.registry import registry_for_store, seed_builtin_tools
 from tools.server import ToolServer
 
-from . import approval_schedule, kb, legacy_events, legacy_import, metering, retention, retention_schedule, setup_checklist, workflow
+from . import (
+    approval_schedule, investigation_dispatch, kb, legacy_events, legacy_import, metering, retention,
+    retention_schedule, setup_checklist, workflow,
+)
 from .paging import schedule as paging_schedule
-from .actor import actor_client_from_env
+from .actor import actor_client_from_env, org_approval_actor
 from .alert_poller import AlertPollService, AlertPollSupervisor
 from .approvals_api import router as approvals_router
 from .eventlog import EventLog
@@ -43,7 +47,7 @@ from .postmortems_api import router as postmortems_router
 from .policy import policy_store_for_store, seed_default_policies
 from .skills import SkillInvalid, SkillStore, validate_name
 from .skills_api import skills_router
-from .store import DEFAULT_ORG_ID, PostgresStore, database_url_from_env, migrate
+from .store import DEFAULT_ORG_ID, PostgresStore, database_url_from_env, migrate, paging as paging_store
 from .store import feedback as store_feedback
 from .store import intake as store_intake
 from .store import investigations as store_investigations
@@ -74,6 +78,22 @@ def require_knowledge_token(request: Request) -> None:
         raise HTTPException(status_code=401, detail="unauthenticated")
 
 
+def require_service_key(request: Request) -> None:
+    key = os.environ.get("CINIPAL_CONNECTOR_SERVICE_KEY", "").strip()
+    scheme, _, token = request.headers.get("authorization", "").partition(" ")
+    if (scheme.lower() != "bearer" or not key or not token.strip()
+            or not hmac.compare_digest(token.strip().encode(), key.encode())):
+        raise HTTPException(status_code=401, detail="Valid connector service key is required.")
+
+
+class WebInvestigationActor(BaseModel):
+    actor_id: uuid.UUID
+
+
+class WebInvestigationFollowUp(WebInvestigationActor):
+    question: str
+
+
 def _paging_token_loader(secret_store, org_id: str):
     def load(connection: dict) -> str:
         ref = (connection or {}).get("token_ref")
@@ -88,12 +108,13 @@ def _paging_token_loader(secret_store, org_id: str):
     return load
 
 
-def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=None, connection_store=None):
+def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=None, connection_store=None,
+          shutdown_event: Event | None = None):
     bot_token = os.environ["SLACK_BOT_TOKEN"]
     app = App(token=bot_token)
     if store is None:
         database_url = database_url_from_env()
-        migrate.apply_migrations(database_url)
+        migrate.check_startup_schema(database_url)
         store = PostgresStore(database_url)
     if actor_client is None:
         actor_client = actor_client_from_env()
@@ -126,11 +147,20 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
     else:
         setup_checklist.ensure_state(store, org_id, checklist_default)
     setup_checklist.refresh_checklist(store, org_id, connection_store=connection_store)
+
+    def load_paging_adapter():
+        connection = paging_store.get_connection(store, org_id)
+        if connection is None or connection.get("status") != "healthy":
+            return None
+        token = _paging_token_loader(write_secrets, org_id)(connection)
+        return paging_schedule.adapter_for_connection(connection, token) if token else None
+
     flow = Flow(
         app.client, auth["user_id"], auth.get("bot_id", ""), events,
         store=store, org_id=org_id, actor_client=actor_client,
         tool_registry=tool_registry, policy_store=policy_store,
         secret_store=write_secrets, connection_store=connection_store,
+        paging_adapter_loader=load_paging_adapter,
     )
     # Feature D2: the judge button in #incidents (connector/app/judge.py).
     # At every end of a judge incident, the fix buttons of its channel stop working; a failed
@@ -181,6 +211,8 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
         retention_schedule.start(store, flow.org_id)
         approval_schedule.start()
         paging_schedule.start(store, flow.org_id, flow.post, token_loader=_paging_token_loader(write_secrets, org_id))
+        if shutdown_event is not None:
+            flow.start(investigation_dispatch.run, flow, shutdown_event)
     flow.alert_poll_supervisor.start()
     flow.tasks.resume()
     flow.retention = retention.RetentionManager(events)
@@ -405,13 +437,8 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
     api.include_router(postmortems_router(flow))
     api.include_router(skills_router(SkillStore(store, org_id)))
 
-    @api.post("/internal/knowledge/memories/{proposal_id}/{action}")
+    @api.post("/internal/knowledge/memories/{proposal_id}/{action}", dependencies=[Depends(require_service_key)])
     async def decide_memory_web(proposal_id: str, action: str, request: Request):
-        key = os.environ.get("CINIPAL_CONNECTOR_SERVICE_KEY", "").strip()
-        auth = request.headers.get("authorization", "")
-        token = auth.removeprefix("Bearer ").strip() if auth.startswith("Bearer ") else ""
-        if not key or not token or not hmac.compare_digest(token.encode(), key.encode()):
-            raise HTTPException(status_code=401, detail="Valid connector service key is required.")
         if action not in ("approve", "reject"):
             raise HTTPException(status_code=404, detail="unknown memory decision")
         try:
@@ -523,20 +550,28 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
         legacy_events.require_legacy_events_access(request, store, org_id)
         return events.get(channel)
 
-    @api.get("/tasks")
+    service_only = [Depends(require_service_key)]
+
+    @api.get("/tasks", dependencies=service_only)
     def get_tasks(channel: str | None = None):
         """Background tasks, oldest first."""
         return [t for t in flow.tasks.list() if channel is None or t["payload"].get("channel") == channel]
 
-    @api.post("/investigations/{investigation_id}/stop")
-    def stop_investigation(investigation_id: str, request: Request, payload: dict = Body(default={})):
-        actor_id = (payload or {}).get("actor_id") or request.headers.get("X-Actor-Id", "")
-        actor_role = (payload or {}).get("actor_role") or request.headers.get("X-Actor-Role")
+    def web_investigation_actor(actor_id: uuid.UUID):
+        actor = org_approval_actor(store, org_id, str(actor_id))
+        if not actor.has_role():
+            raise HTTPException(status_code=403, detail="An active organization member is required.")
+        return actor
+
+    @api.post("/investigations/{investigation_id}/stop", dependencies=service_only)
+    @api.post("/api/v1/investigations/{investigation_id}/stop", dependencies=service_only)
+    def stop_investigation(investigation_id: str, payload: WebInvestigationActor):
+        actor = web_investigation_actor(payload.actor_id)
         try:
             result = flow.stop_investigation(
                 investigation_id,
-                actor_id=actor_id,
-                actor_role=actor_role,
+                actor_id=str(payload.actor_id),
+                actor_role=actor.role,
             )
         except PermissionError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
@@ -546,20 +581,14 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
             return JSONResponse(result, status_code=200)
         return result
 
-    @api.post("/api/v1/investigations/{investigation_id}/stop")
-    def api_stop_investigation(investigation_id: str, request: Request, payload: dict = Body(default={})):
-        return stop_investigation(investigation_id, request, payload)
-
-    @api.post("/api/v1/investigations/{investigation_id}/followups")
-    def api_followup(investigation_id: str, payload: dict = Body(default={})):
+    @api.post("/api/v1/investigations/{investigation_id}/followups", dependencies=service_only)
+    def api_followup(investigation_id: str, payload: WebInvestigationFollowUp):
         from .store.sessions import SessionCapacityError
 
-        question = str((payload or {}).get("question") or "")
-        asked_by = str((payload or {}).get("asked_by") or "")
+        actor = web_investigation_actor(payload.actor_id)
         try:
-            actor_role = str((payload or {}).get("actor_role") or "") or None
             return flow.follow_up(
-                investigation_id, question=question, asked_by=asked_by, actor_role=actor_role
+                investigation_id, question=payload.question, asked_by=str(payload.actor_id), actor_role=actor.role
             )
         except SessionCapacityError as exc:
             raise HTTPException(
@@ -572,13 +601,13 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
         except PermissionError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
 
-    @api.get("/assessments")
+    @api.get("/assessments", dependencies=service_only)
     def get_assessments(since: str | None = None):
         from .assessments import list_assessments
 
         return list_assessments(since=since)
 
-    @api.get("/incidents/{incident_id}/scratchpad")
+    @api.get("/incidents/{incident_id}/scratchpad", dependencies=service_only)
     def get_incident_scratchpad(incident_id: str, investigation_id: str | None = None):
         from .scratchpad import read_scratchpad_with_citations
 
@@ -592,7 +621,7 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
             raise HTTPException(status_code=404, detail="scratchpad not found")
         return row
 
-    @api.get("/runs/{run_id}/usage")
+    @api.get("/runs/{run_id}/usage", dependencies=service_only)
     def get_run_usage(run_id: str):
         try:
             uuid.UUID(run_id)
@@ -610,7 +639,7 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
             raise HTTPException(status_code=404, detail="run not found")
         return summary
 
-    @api.get("/feedback")
+    @api.get("/feedback", dependencies=service_only)
     def get_feedback_signals(
         direction: str | None = None,
         since: datetime | None = None,
@@ -622,7 +651,7 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"feedback": rows}
 
-    @api.get("/investigations/{investigation_id}/feedback")
+    @api.get("/investigations/{investigation_id}/feedback", dependencies=service_only)
     def get_investigation_feedback(
         investigation_id: str,
         include_history: bool = False,
@@ -675,7 +704,7 @@ def main() -> None:
     auth = domain_guard(os.environ.get("SLACK_BOT_TOKEN", ""))
     print(f"connector: Slack guard passed for {auth.get('url')} as {auth.get('user_id')}", flush=True)
     database_url = database_url_from_env()
-    applied = migrate.apply_migrations(database_url)
+    applied = migrate.check_startup_schema(database_url)
     print(f"connector: applied {len(applied)} migrations: {applied}", flush=True)
     store = PostgresStore(database_url)
     try:
@@ -683,7 +712,8 @@ def main() -> None:
         print(kb.seed(store=store, org_id=DEFAULT_ORG_ID), flush=True)
     except Exception as e:
         print(f"KB seed failed: {type(e).__name__}: {e}", flush=True)
-    handler, api, judge = build(auth, store=store)
+    stop = Event()
+    handler, api, judge = build(auth, store=store, shutdown_event=stop)
     handler.connect()  # does not block; the HTTP server keeps the process alive
     judge.start()      # the start message in #incidents, then the watchdog (a thread)
     port = int(os.environ.get("CONNECTOR_PORT") or os.environ.get("HTTP_PORT") or "8070")
@@ -693,7 +723,6 @@ def main() -> None:
     else:
         service = ConnectionService(PostgresConnectionStore(database_url), None, secret_repo=secret_repo_for_store(store))
         check = partial(check_connections, service)
-    stop = Event()
     health_worker = Thread(target=run_health_checks, args=(check, stop, health_period_s()), daemon=True)
     health_worker.start()
     try:

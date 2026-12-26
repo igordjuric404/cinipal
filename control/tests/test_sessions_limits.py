@@ -272,6 +272,30 @@ def test_mcp_org_oidc_disabled_returns_403_naming_setting(world):
     assert "oidc_enabled" in resp_tool.json()["error"]["message"]
 
 
+def test_streamable_mcp_initializes_and_lists_tools(world):
+    with TestClient(world.app, base_url=world.settings.public_url) as client:
+        headers = {
+            "Authorization": f"Bearer {world.make_key(world.admin, 'mcp')}",
+            "Accept": "application/json, text/event-stream",
+        }
+        response = client.post("/mcp/v2", headers=headers, json={
+            "jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-11-25", "capabilities": {},
+                "clientInfo": {"name": "integration-test", "version": "1"},
+            },
+        })
+        assert response.status_code == 200
+        headers["MCP-Protocol-Version"] = response.json()["result"]["protocolVersion"]
+        response = client.post("/mcp/v2", headers=headers, json={
+            "jsonrpc": "2.0", "id": 2, "method": "tools/list",
+        })
+        assert response.status_code == 200
+        assert {tool["name"] for tool in response.json()["result"]["tools"]} == {
+            "list_investigations", "read_investigation",
+        }
+
+
 def test_mcp_list_investigations_requires_oauth_admin_and_scopes_to_org(world):
     t0 = world.clock()
     inv1 = world.store.add_investigation(InvestigationRecord(

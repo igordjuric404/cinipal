@@ -298,11 +298,14 @@ def test_connector_run_usage_endpoint(tmp_path, monkeypatch):
     monkeypatch.setenv("SLACK_BOT_TOKEN", "xoxb-test-token")
     monkeypatch.setenv("SLACK_APP_TOKEN", "xapp-test-token")
     monkeypatch.setenv("EVENT_LOG_PATH", str(tmp_path / "events.jsonl"))
+    monkeypatch.setenv("CINIPAL_CONNECTOR_SERVICE_KEY", "test-service-key")
     with patch.object(main_mod, "App") as mock_app, patch.object(main_mod, "SocketModeHandler"):
         mock_app.return_value.client = MagicMock()
         _handler, api, _judge = main_mod.build({"user_id": "U_BOT", "bot_id": "B_BOT"}, store=store)
 
     client = TestClient(api)
+    assert client.get(f"/runs/{inv['id']}/usage").status_code == 401
+    client.headers["Authorization"] = "Bearer test-service-key"
     resp = client.get(f"/runs/{inv['id']}/usage")
     assert resp.status_code == 200
     body = resp.json()

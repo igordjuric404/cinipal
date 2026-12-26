@@ -101,13 +101,20 @@ def create_app(settings: Settings, store: AuthStore, org_id: str, *, oidc: OidcC
         window_seconds=events_api.EVENTS_RATE_WINDOW_SECONDS,
     )
 
+    mcp_server = mcp.build_streamable_server(settings)
+    mcp_http = mcp_server.streamable_http_app()
+
     @contextlib.asynccontextmanager
     async def lifespan(_app: FastAPI):
-        task = asyncio.create_task(_refresh_loop(sessions))
-        yield
-        task.cancel()
+        async with mcp_server.session_manager.run():
+            task = asyncio.create_task(_refresh_loop(sessions))
+            try:
+                yield
+            finally:
+                task.cancel()
 
     app = FastAPI(title="cinipal-control", openapi_url=None, docs_url=None, redoc_url=None, lifespan=lifespan)
+    mcp_http.state = app.state
     app.state.settings = settings
     app.state.store = store
     app.state.service_account_auth = ServiceAccountAuth(store.service_accounts, org_id, settings.service_account_key_pepper)
@@ -212,6 +219,7 @@ def create_app(settings: Settings, store: AuthStore, org_id: str, *, oidc: OidcC
     app.include_router(events_api.router)
     app.include_router(evidence_api.router)
     app.include_router(investigations_api.router)
+    app.include_router(investigations_api.alerts_router)
     app.include_router(milestones_api.router)
     app.include_router(feedback_api.router)
     app.include_router(usage_api.router)
@@ -227,6 +235,7 @@ def create_app(settings: Settings, store: AuthStore, org_id: str, *, oidc: OidcC
     for router in routers:
         app.include_router(router)
     app.include_router(actions.record_router)
+    app.mount("/mcp", mcp_http)
     _serve_web(app, settings.web_dist)
     return app
 
@@ -245,13 +254,10 @@ class _SpaRoute(APIRoute):
 def _serve_web(app: FastAPI, dist: Path) -> None:
     app.mount("/assets", StaticFiles(directory=dist / "assets", check_dir=False), name="assets")
 
-    spa_router = APIRouter(route_class=_SpaRoute)
-
-    @spa_router.get("/{path:path}")
     def web(path: str):
         index = dist / "index.html"
         if not index.is_file():
             raise ApiError(ErrorCode.unavailable, "the web app is not built")
         return FileResponse(index, headers={"Cache-Control": "no-cache"})
 
-    app.include_router(spa_router)
+    app.router.add_api_route("/{path:path}", web, methods=["GET"], route_class_override=_SpaRoute)

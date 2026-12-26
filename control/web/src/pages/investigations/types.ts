@@ -96,7 +96,7 @@ export interface FollowUpItem {
   question: string;
   answer: string;
   asked_by: string;
-  mentions: string[];
+  mentions?: string[];
   selection_quote?: string | null;
   created_at: string;
 }
@@ -151,6 +151,7 @@ export interface EnrichedInvestigationDetail extends InvestigationDetail, Enrich
   timeline?: TimelineEntry[];
   action_proposals?: ActionProposal[];
   followups?: FollowUpItem[];
+  followups_available?: boolean;
   steers?: SteerItem[];
   my_feedback_note?: string | null;
   citation_previews?: Record<string, CitationPreview>;

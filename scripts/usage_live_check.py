@@ -1,7 +1,7 @@
 """Live check for M12-03 usage ledger and per-turn token capture. Not a locked test.
 
 Run via the scripts mount described in CLAUDE.md, with the stack up:
-  docker compose run --rm -v "$PWD/scripts:/checks:ro" e2e /checks/usage_live_check.py
+  docker compose run --rm -e CINIPAL_CONNECTOR_SERVICE_KEY -v "$PWD/scripts:/checks:ro" e2e /checks/usage_live_check.py
 
 Triggers one incident on orders-sync, waits for the investigation channel to finish
 its investigate turn, and checks GET /runs/<channel_id>/usage on the connector for a
@@ -23,8 +23,9 @@ CHANNEL_TIMEOUT_S = int(os.environ.get("USAGE_CHECK_CHANNEL_TIMEOUT", "150"))
 TURN_TIMEOUT_S = int(os.environ.get("USAGE_CHECK_TURN_TIMEOUT", "360"))
 
 
-def _get_json(url: str) -> tuple[int, dict | list | None]:
-    req = urllib.request.Request(url, method="GET")
+def _get_json(url: str, *, service_key: str = "") -> tuple[int, dict | list | None]:
+    headers = {"Authorization": f"Bearer {service_key}"} if service_key else {}
+    req = urllib.request.Request(url, method="GET", headers=headers)
     try:
         with urllib.request.urlopen(req, timeout=15) as resp:
             return resp.status, json.loads(resp.read().decode("utf-8"))
@@ -49,6 +50,10 @@ def _incident_channels() -> set[str]:
 
 
 def main() -> int:
+    service_key = os.environ.get("CINIPAL_CONNECTOR_SERVICE_KEY", "").strip()
+    if not service_key:
+        print("CINIPAL_CONNECTOR_SERVICE_KEY is required", file=sys.stderr)
+        return 2
     before = _incident_channels()
     print(f"Triggering fault scenario={SCENARIO} on {ORDERS_SYNC_URL}", flush=True)
     status = _post_json(f"{ORDERS_SYNC_URL}/admin/fault/{SCENARIO}", {})
@@ -73,7 +78,7 @@ def main() -> int:
     usage_deadline = time.time() + TURN_TIMEOUT_S
     last_summary = None
     while time.time() < usage_deadline:
-        code, body = _get_json(f"{CONNECTOR_URL}/runs/{channel_id}/usage")
+        code, body = _get_json(f"{CONNECTOR_URL}/runs/{channel_id}/usage", service_key=service_key)
         if code == 200 and isinstance(body, dict) and body.get("events"):
             last_summary = body
             if body.get("status") != "running":

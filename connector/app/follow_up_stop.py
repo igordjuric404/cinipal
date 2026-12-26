@@ -168,6 +168,8 @@ def stop_investigation(
     inv = store_investigations.find_investigation(flow.store, flow.org_id, investigation_or_channel)
     found = inv is not None
     if inv is None:
+        if actor_role is not None:
+            return {"ok": False, "message": NOTHING_TO_STOP, "changed": False}
         # Fall back to the M17-10 sandbox path keyed by the given id (channel or canvas).
         sandbox = getattr(flow, "sandbox", None)
         if sandbox is None:
@@ -366,9 +368,12 @@ def accept_followup(
                     in_investigation_thread=True, requester_id=asked_by, trigger_source="web",
                 )
 
-            result = flow.run_agent(
-                cid, "ask", make_input, lambda *_: None, investigation_id=inv["id"]
-            )
+            if flow.workflow.use_dbos:
+                result = flow.workflow.submit_web_followup(
+                    inv["id"], cid, row["id"], (reserved_session or {}).get("id"), make_input(),
+                ).result()
+            else:
+                result = flow.run_agent(cid, "ask", make_input, lambda *_: None, investigation_id=inv["id"])
             body = result.get("result") or {}
             answer = body.get("answer") if isinstance(body, dict) else None
     finally:

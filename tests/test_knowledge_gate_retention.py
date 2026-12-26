@@ -42,7 +42,9 @@ def client_as(app, store, role):
 
 
 def knowledge_routes(app):
-    return [r for r in app.routes if getattr(r, "path", "").startswith(KNOWLEDGE_PREFIXES)]
+    from fastapi.routing import iter_route_contexts
+
+    return [r for r in iter_route_contexts(app.routes) if (r.path or "").startswith(KNOWLEDGE_PREFIXES)]
 
 
 def add_route(app, path, methods, *dependencies):

@@ -125,7 +125,8 @@ function HomePage() {
     event.preventDefault();
     const trimmed = prompt.trim();
     if (!trimmed || !canRun) return;
-    navigate("/chat", { state: { initialPrompt: trimmed, depth } });
+    if (__MOCK_API__) navigate("/chat", { state: { initialPrompt: trimmed, depth } });
+    else if (!startInvMutation.isPending) startInvMutation.mutate({ question: trimmed });
   };
 
   const handleDeepInvestigate = () => {
@@ -175,10 +176,7 @@ function HomePage() {
             onChange={(event) => setPrompt(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === "Enter" && !event.shiftKey) {
-                event.preventDefault();
-                if (prompt.trim() && canRun) {
-                  navigate("/chat", { state: { initialPrompt: prompt.trim(), depth } });
-                }
+                handleComposerSubmit(event);
               }
             }}
           />
@@ -218,7 +216,7 @@ function HomePage() {
                 {startInvMutation.isPending ? "Starting…" : "Deep Investigation"}
               </button>
               <button type="submit" className="button primary" disabled={!canRun || !prompt.trim()}>
-                Ask Cinipal
+                {__MOCK_API__ ? "Ask Cinipal" : "Start investigation"}
               </button>
             </div>
           </div>

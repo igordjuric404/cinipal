@@ -1,7 +1,7 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useRef, useState } from "react";
 import { useNavigate } from "react-router";
-import { type Extraction, extractInvestigation } from "../../api/investigations";
+import { type Extraction, extractInvestigation, startInvestigation } from "../../api/investigations";
 import { ErrorNotice } from "../../ui/states";
 import { startInvestigationWithOptions } from "./parityApi";
 import type { DepthMode, ParityStartInvestigation } from "./types";
@@ -102,6 +102,14 @@ export function Composer({ canRun }: { canRun: boolean }) {
     },
   });
 
+  const startProduction = useMutation({
+    mutationFn: (question: string) => startInvestigation({ question }),
+    onSuccess: (started) => {
+      void client.invalidateQueries({ queryKey: ["investigations"] });
+      navigate(`/investigations/${started.id}`);
+    },
+  });
+
   const handleExtract = (event: FormEvent) => {
     event.preventDefault();
     if (!canRun || extract.isPending || !text.trim()) return;
@@ -149,6 +157,27 @@ export function Composer({ canRun }: { canRun: boolean }) {
       error_strings: draft.error_strings.filter((_, i) => i !== index),
     });
   };
+
+  if (!__MOCK_API__) {
+    return (
+      <section className="inv-panel inv-composer" aria-labelledby="composer-heading">
+        <h2 id="composer-heading">Start an investigation</h2>
+        <form className="inv-composer-form" onSubmit={(event) => {
+          event.preventDefault();
+          if (canRun && text.trim() && !startProduction.isPending) startProduction.mutate(text.trim());
+        }}>
+          <label htmlFor="composer-input" className="sr-only">Question or pasted alert</label>
+          <textarea id="composer-input" className="inv-textarea" rows={3} value={text}
+            placeholder="Describe a symptom or paste an alert" maxLength={10000}
+            disabled={!canRun || startProduction.isPending} onChange={(event) => setText(event.target.value)} />
+          {startProduction.isError && <ErrorNotice error={startProduction.error} />}
+          <button type="submit" className="button primary" disabled={!canRun || !text.trim() || startProduction.isPending}>
+            {startProduction.isPending ? "Starting…" : "Start investigation"}
+          </button>
+        </form>
+      </section>
+    );
+  }
 
   if (draft) {
     return (

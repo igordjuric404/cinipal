@@ -90,7 +90,19 @@ Documented exceptions:
 
 ## Edge TLS termination (Caddy, TLS 1.2+)
 
-Production deployments terminate TLS at the edge with **Caddy** (`deploy/edge/compose.yml`, `deploy/edge/Caddyfile`), sitting in front of the web app (`web:3100`) and the gateway/connector public port (`connector:8070`).
+Production deployments terminate TLS at the edge with **Caddy** (`deploy/edge/compose.yml`, `deploy/edge/Caddyfile`). Caddy routes browser and public API requests to `web:3100`. The only public connector route is `POST /gateway/hooks/channel-join`, which requires its own webhook token.
+
+Set `CINIPAL_CONNECTOR_SERVICE_KEY` to the same locally generated secret for web and connector. It authenticates internal investigation calls and connector usage, feedback, scratchpad, task, and assessment reads.
+
+The edge Compose overlay requires explicit values for `POSTGRES_PASSWORD`, `TOOLS_TOKEN_SECRET`, and `CINIPAL_CONNECTOR_SERVICE_KEY`. Generate a different secret for each. The tools, web, and connector services use the same database configuration. For an existing Postgres volume, rotate the database role’s password before changing the Compose settings.
+
+When using a separate migration role, set `CINIPAL_AUTO_MIGRATE=0` for the runtime services. Export the migration role's DSN as `DATABASE_URL` only for the one-shot migration process and run `docker compose run --rm -e DATABASE_URL --entrypoint python web -m app.store.migrate`. The services verify the installed schema using their runtime credentials and need read access to `schema_migrations`.
+
+The Streamable HTTP MCP endpoint is `/mcp/v2`. Configure the client with an existing Cinipal MCP bearer credential. The endpoint uses the organization’s existing OIDC sign-in setting and enforces the OAuth-admin rule for listing all investigations. The existing browser OAuth callback remains a web sign-in endpoint.
+
+Agent turns run on the `cinipal_agents` network with CPU, memory, and process limits. The connector and tools services join that network to provide the knowledge and tool endpoints. On a dedicated runner host or daemon, set `CINIPAL_DOCKER_SOCKET` to the socket of the Docker engine running the stack. The connector still requires that daemon socket for spawning and cleaning up agents.
+
+Before moving from DBOS application version 1 to version 2, let active investigations finish on their original connector version. Resolve or cancel paused investigations before stopping that connector. Version 2 uses a different step sequence and DBOS will only recover checkpoints created by its matching version.
 
 - **Protocol & ciphers:** `protocols tls1.2 tls1.3` with modern AEAD cipher suites only; TLS 1.0 and TLS 1.1 are refused.
 - **Certificates:**

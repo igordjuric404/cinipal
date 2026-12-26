@@ -19,6 +19,7 @@ from starlette.routing import Match
 from common.requester import api_key_requester
 
 from api.errors import ApiError, ErrorCode, error_response
+from fastapi.routing import iter_route_contexts
 
 from .security import CSRF_COOKIE, CSRF_HEADER, SESSION_COOKIE, csrf_ok, hash_token
 from .service_account_store import ServiceAccountKey, ServiceAccountStore
@@ -237,7 +238,7 @@ def mcp_oauth_challenge_response(settings: Settings) -> Response:
 
 
 def _has_full_route_match(app: FastAPI, scope: dict) -> bool:
-    for route in app.routes:
+    for route in iter_route_contexts(app.routes):
         match, _ = route.matches(scope)
         if match == Match.FULL:
             return True
@@ -247,7 +248,7 @@ def _has_full_route_match(app: FastAPI, scope: dict) -> bool:
 def allowed_methods_for_request(app: FastAPI, scope: dict) -> list[str]:
     """Return every HTTP method allowed for ``scope`` across all matching routes."""
     methods: set[str] = set()
-    for route in app.routes:
+    for route in iter_route_contexts(app.routes):
         match, _ = route.matches(scope)
         if match in (Match.FULL, Match.PARTIAL):
             route_methods = getattr(route, "methods", None) or ()
@@ -313,6 +314,11 @@ def enforce_request_auth(
                 )
                 return None
         if _has_full_route_match(request.app, request.scope):
+            if path.rstrip("/") == "/mcp/v2":
+                return error_response(
+                    401, ErrorCode.unauthenticated, "An MCP bearer credential is required.",
+                    headers={"WWW-Authenticate": "Bearer"},
+                )
             if is_mcp_path(path):
                 return mcp_oauth_challenge_response(settings)
             return error_response(401, ErrorCode.unauthenticated, "Authentication required.")

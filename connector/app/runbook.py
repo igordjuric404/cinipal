@@ -409,7 +409,17 @@ class Runbooks:
             state["ts"] = flow.post(cid, status_message("Writing a runbook draft from this incident..."))
         except Exception as e:
             print(f"runbook status post failed: {redact(e)}", flush=True)
-        res = flow.submit_agent(cid, "runbook", make_input, on_line, timeout=RUNBOOK_TIMEOUT).result()
+        recovery_input = {
+            "turn": "runbook",
+            "input": {
+                "incident_id": cid, "channel_name": name, "runbook_file": kb.runbook_rel(rid) if exists else "",
+                "fix": {"action": fix.get("action"), "target": fix.get("target"), "approved_by": approver},
+            },
+        }
+        res = flow.submit_agent(
+            cid, "runbook", make_input, on_line, timeout=RUNBOOK_TIMEOUT,
+            **({"input_spec": recovery_input} if flow.workflow.use_dbos else {}),
+        ).result()
 
         problem = None
         out = res.get("result") or {}

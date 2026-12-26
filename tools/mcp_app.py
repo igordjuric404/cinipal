@@ -31,7 +31,7 @@ from starlette.routing import Mount, Route
 
 from common.crypto import EnvelopeCrypto, kek_provider_from_env
 from connector.app.store import DEFAULT_ORG_ID, MemoryStore, PostgresStore
-from connector.app.store.migrate import apply_migrations
+from connector.app.store.migrate import check_startup_schema
 from connectors.store import ConnectionConflictError, PostgresConnectionStore, parse_destination_url
 from gateway.http import EgressConfig
 from secrets_store import SecretStore, redact_text
@@ -189,11 +189,9 @@ def create_asgi_app(
     return app
 
 
-def _egress_config_from_env() -> EgressConfig | None:
+def _egress_config_from_env() -> EgressConfig:
     allow_all = os.environ.get("TOOLS_EGRESS_ALLOW_ALL", "").strip().lower() in ("1", "true", "yes")
     raw_list = os.environ.get("TOOLS_EGRESS_ALLOW_LIST", "").strip()
-    if not allow_all and not raw_list:
-        return None
     domains = tuple(d.strip() for d in raw_list.split(",") if d.strip())
     return EgressConfig(domain_allow_list=domains, allow_all_domains=allow_all)
 
@@ -211,7 +209,7 @@ def create_default_app() -> Starlette:
     dsn = (os.environ.get("DATABASE_URL") or "").strip()
     default_org = (os.environ.get("CINIPAL_DEFAULT_ORG_ID") or DEFAULT_ORG_ID).strip()
     if dsn:
-        apply_migrations(dsn)
+        check_startup_schema(dsn)
         store = PostgresStore(dsn)
         connections = PostgresConnectionStore(dsn)
         for connection_id, name, base_url in (
@@ -238,19 +236,25 @@ def create_default_app() -> Starlette:
                 connections.add_destination(default_org, row.id, host=host, port=port, scheme=scheme, approved_by=default_org)
     else:
         store = MemoryStore()
+        connections = None
     registry: ToolRegistryBase = registry_for_store(store)
 
     register_builtin_read_tools(registry, default_org)
 
+    secrets = _secret_store(store) if dsn else None
+    if secrets is not None:
+        store.crypto = secrets.crypto
     server = ToolServer(
         tool_registry=registry,
         evidence_store=store,
+        secret_store=secrets,
+        connection_store=connections,
         egress_config=_egress_config_from_env(),
     )
     if dsn:
         from tools.mcp_servers import PostgresMcpServerStore
         sync = McpSync(connections, registry, check_outbound=server.check_outbound_policy,
-                       secret_store=_secret_store(store), mcp_servers=PostgresMcpServerStore(dsn))
+                       secret_store=secrets, mcp_servers=PostgresMcpServerStore(dsn))
         Thread(target=sync.run, args=(Event(),), daemon=True).start()
     return create_asgi_app(server, override_actor=(lambda header: _personal_key_actor(store, header)) if dsn else None)
 

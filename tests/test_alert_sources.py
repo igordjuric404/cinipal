@@ -364,10 +364,12 @@ def test_cloudwatch_poll_writes_alarm_transition_when_aws_is_connected() -> None
 
 
 def test_no_unauthenticated_cloudwatch_or_poller_ingest_routes(tmp_path: Path) -> None:
+    from fastapi.routing import iter_route_contexts
+
     _client, _store, app = make_client(tmp_path)
     post_routes = [
         route.path
-        for route in app.routes
+        for route in iter_route_contexts(app.routes)
         if "POST" in set(getattr(route, "methods", ()) or ())
     ]
     source_specific = [

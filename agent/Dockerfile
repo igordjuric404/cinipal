@@ -1,6 +1,12 @@
 # Agent image: headless Claude Code for one incident turn.
 # Build context: the repo root. The knowledge base is not baked in (it is the volume cinipal-kb).
+FROM node:24-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202 AS codex
+RUN npm install --prefix /opt/codex --no-audit --no-fund @openai/codex@0.180.0
+
 FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
+COPY --from=codex /usr/local/bin/node /usr/local/bin/node
+COPY --from=codex /opt/codex /opt/codex
+RUN ln -s /opt/codex/node_modules/.bin/codex /usr/local/bin/codex && codex --version
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends bash ca-certificates curl jq coreutils \

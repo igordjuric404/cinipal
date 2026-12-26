@@ -19,7 +19,12 @@
 		-Server
 	}
 
-	handle_path /gateway/* {
+	@channelJoin {
+		method POST
+		path /gateway/hooks/channel-join
+	}
+	handle @channelJoin {
+		uri strip_prefix /gateway
 		reverse_proxy connector:8070
 	}
 

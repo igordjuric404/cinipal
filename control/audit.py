@@ -6,6 +6,7 @@ from datetime import datetime
 from typing import Any
 
 from fastapi import Request
+from fastapi.routing import iter_route_contexts
 from starlette.responses import Response
 from starlette.routing import Match
 
@@ -25,7 +26,7 @@ def resolve_path_template(request: Request) -> str:
     path_tmpl = getattr(route, "path", None)
     if isinstance(path_tmpl, str) and path_tmpl:
         return path_tmpl
-    for candidate in request.app.routes:
+    for candidate in iter_route_contexts(request.app.routes):
         match, _ = candidate.matches(request.scope)
         if match in (Match.FULL, Match.PARTIAL):
             tmpl = getattr(candidate, "path", None)

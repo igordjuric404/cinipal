@@ -216,6 +216,7 @@ function Shell({ me }: { me: Me }) {
 
   const chatsQuery = useQuery({
     queryKey: ["chats", "list"],
+    enabled: __MOCK_API__,
     queryFn: async () => {
       try {
         const res = await api.get<{ items: SidebarChatItem[] }>("/api/v1/chats");
@@ -314,7 +315,7 @@ function Shell({ me }: { me: Me }) {
             {NAV_GROUPS.map((group) => {
               const visibleItems = group.items.filter((item) => {
                 const mod = pageByPath.get(item.path);
-                return !mod || can(me, mod.permission);
+                return mod && can(me, mod.permission);
               });
               if (visibleItems.length === 0) return null;
               return (

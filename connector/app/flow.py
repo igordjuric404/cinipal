@@ -165,6 +165,7 @@ class Flow:
         setup_required_integrations=None,
         require_confirmed_slack_approval: bool | None = None,
         public_url: str | None = None,
+        paging_adapter_loader=None,
     ):
         self.client = client
         self.bot_user_id = bot_user_id
@@ -174,6 +175,7 @@ class Flow:
         self.store = store if store is not None else events.store
         self.limit_store = limit_store if limit_store is not None else self.store
         self.paging_adapter = paging_adapter
+        self.paging_adapter_loader = paging_adapter_loader
         self.clock = clock
         self.sleep = sleep
         self.org_id = org_id
@@ -616,6 +618,8 @@ class Flow:
         return ts
 
     def update_summary(self, cid: str, ts: str, line: str, *, quiet: bool = False) -> None:
+        if not ts:
+            return
         with self.lock:
             self.summary_lines[cid] = line
         payload = self._summary_payload(cid, line)
@@ -671,6 +675,8 @@ class Flow:
 
     # Every message goes through redact_all: agent text never carries a token to Slack.
     def post(self, channel: str, msg: tuple[str, list], proactive: bool = True) -> str | None:
+        if org_user_id(channel):
+            return None
         if proactive and not self.is_proactive_posting(channel):
             self.events.add(
                 channel,
@@ -1042,6 +1048,8 @@ class Flow:
         investigation_id: str | None = None,
         *,
         channel_partition: bool = False,
+        durable_input: dict | None = None,
+        input_spec: dict | None = None,
     ) -> dict:
         """Run one turn after the earlier turns of this investigation, and wait for its result.
 
@@ -1051,6 +1059,8 @@ class Flow:
         return self.submit_agent(
             cid, turn, make_input, on_line, timeout, name, investigation_id=investigation_id,
             **({"channel_partition": True} if channel_partition else {}),
+            **({"durable_input": durable_input} if durable_input is not None else {}),
+            **({"input_spec": input_spec} if input_spec is not None else {}),
         ).result()
 
     def submit_agent(
@@ -1064,6 +1074,8 @@ class Flow:
         investigation_id: str | None = None,
         *,
         channel_partition: bool = False,
+        durable_input: dict | None = None,
+        input_spec: dict | None = None,
     ) -> Any:
         """Enqueue one turn on the durable investigation workflow queue; handle gives `.result()`."""
         resolved_inv_id = investigation_id
@@ -1079,7 +1091,33 @@ class Flow:
             name=name,
             investigation_id=resolved_inv_id,
             **({"channel_partition": True} if channel_partition else {}),
+            **({"durable_input": durable_input} if durable_input is not None else {}),
+            **({"input_spec": input_spec} if input_spec is not None else {}),
         )
+
+    def restore_agent_input(self, cid, investigation_id, spec):
+        turn = spec["turn"]
+        session = store_sessions.get_latest_session(self.store, self.org_id, investigation_id) if investigation_id else None
+        agent_session = (session or {}).get("agent_session_id") or self.sessions.get(cid)
+        if turn == "ask":
+            options = spec["options"]
+            if spec.get("check_retention") and self._ask_retention_swept(cid):
+                return None
+            if spec.get("session_id"):
+                agent_session = spec["session_id"]
+            elif options.get("skill") and not (session or {}).get("agent_session_id"):
+                agent_session = None
+            if agent_session or options.get("skill"):
+                return self._ask_input(cid, agent_session, spec["question"], spec["user"], investigation_id, **options)
+            return None
+        if turn == "runbook":
+            if not agent_session:
+                return None
+            return {
+                **spec["input"], "session_id": agent_session, "recovered_at": now_iso(),
+                "instruction_layers": self.instruction_layers(cid, investigation_id),
+            }
+        raise ValueError(f"Unsupported queued turn input type: {turn}")
 
     def _execute_turn_once(
         self,
@@ -1720,11 +1758,13 @@ class Flow:
             criteria = store_decisions.criteria_at(self.store, self.org_id, alert["alert_time"])
             input_obj["escalation_criteria"] = criteria["text"] if criteria else ""
             connection = store_paging.get_connection(self.store, self.org_id) or {}
-            if (self.paging_adapter and connection.get("live_enabled") and input_obj.get("filter_level") == "handle_pages"
+            if (connection.get("live_enabled") and input_obj.get("filter_level") == "handle_pages"
                     and not store_paging.get_hold(self.store, self.org_id, page_id)):
                 try:
-                    route_incoming_page(self.paging_adapter, page_id, store=self.store, org_id=self.org_id,
-                                        filter_level="handle_pages", now=self._action_clock())
+                    adapter = self.get_paging_adapter()
+                    if adapter:
+                        route_incoming_page(adapter, page_id, store=self.store, org_id=self.org_id,
+                                            filter_level="handle_pages", now=self._action_clock())
                 except Exception as exc:
                     print(f"paging state lookup failed: {M.redact(exc)}", flush=True)
 
@@ -2498,7 +2538,8 @@ class Flow:
             else:
                 def rerun(input_obj):
                     return self.run_agent(
-                        cid, verify.TURN, lambda: input_obj, lambda *_: None, investigation_id=inv_id
+                        cid, verify.TURN, lambda: input_obj, lambda *_: None, investigation_id=inv_id,
+                        **({"durable_input": input_obj} if self.workflow.use_dbos else {}),
                     )
 
             reasoning = body
@@ -2844,7 +2885,8 @@ class Flow:
                     self.update(cid, status_ts, M.status_message(text))
 
         res = self.run_agent(
-            cid, turn, lambda: input_obj, on_line, name=name, investigation_id=investigation_id
+            cid, turn, lambda: input_obj, on_line, name=name, investigation_id=investigation_id,
+            **({"durable_input": input_obj} if self.workflow.use_dbos else {}),
         )
         if not res.get("ok"):
             if status_ts:
@@ -3095,6 +3137,9 @@ class Flow:
         self._observe_shadow_decisions()
         actions.expire_pending(self.store, self.org_id, clock=self._action_clock)
         store_oauth_tokens.delete_expired(self.store, self.org_id, clock=self._action_clock)
+        for row in store_proposals.list_proposals(self.store, self.org_id, state=ActionState.RUNNING):
+            if row["action"] == PAGING_CLOSE:
+                self.finish_paging_approval(row, row["decided_by"] or "", recover=True, reconcile_only=True)
         for row in store_proposals.list_proposals(self.store, self.org_id, unsynced_closed=True):
             self.tasks.closed(row["id"], row["state"])
             self._sync_closed_card(row, self.ended_channels.get(row["channel_id"]))
@@ -3385,19 +3430,31 @@ class Flow:
                                role=actor.role, reason="slack_unconfirmed")
         return actor
 
+    def get_paging_adapter(self):
+        if self.paging_adapter is not None:
+            return self.paging_adapter
+        return self.paging_adapter_loader() if self.paging_adapter_loader else None
+
+    def finish_paging_approval(self, request, user_id, *, recover=False, reconcile_only=False):
+        adapter = self.get_paging_adapter()
+        if adapter is None:
+            return
+        outcome = dispatch_approved_close(
+            adapter, self.store, self.org_id, request["id"], clock=self._action_clock, recover=recover,
+            reconcile_only=reconcile_only,
+        )
+        if outcome:
+            state = ActionState.EXECUTED if outcome["decision"] == "closed" else ActionState.FAILED
+            self._action_transition(request, state, user_id, outcome["reason"])
+            inv_id = request["investigation_id"]
+            self.post_for_investigation(request["slack_channel_id"], inv_id, M.paging_decision_message(outcome, inv_id))
+
     def execute(self, cid: str, p: dict, proposal_id: str, user_id: str) -> None:
         """Run the approved fix of a proposal that has no task (it cannot survive a restart)."""
-        if p["fix"].get("action") == PAGING_CLOSE:
-            if self.paging_adapter is None:
-                return
-            outcome = dispatch_approved_close(
-                self.paging_adapter, self.store, self.org_id, proposal_id, clock=self._action_clock,
-            )
-            if outcome:
-                request = store_proposals.get_proposal(self.store, self.org_id, proposal_id)
-                state = ActionState.EXECUTED if outcome["decision"] == "closed" else ActionState.FAILED
-                self._action_transition(request, state, user_id, outcome["reason"])
-                self.post_for_investigation(cid, p["investigation_id"], M.paging_decision_message(outcome, p["investigation_id"]))
+        if (p.get("fix") or {}).get("action") == PAGING_CLOSE:
+            request = store_proposals.get_proposal(self.store, self.org_id, proposal_id)
+            if request is not None:
+                self.finish_paging_approval(request, user_id)
             return
         info = self._send_fix(cid, p, proposal_id, user_id)
         if not info["proceed_verify"]:
@@ -3411,6 +3468,9 @@ class Flow:
 
     def run_execute_fix_step(self, row: dict, workflow_id: str, _step_run: dict) -> dict:
         """The fix of a task (tasks.py): `row` is its approved proposal."""
+        if row["action"] == PAGING_CLOSE:
+            self.finish_paging_approval(row, row["decided_by"] or "", recover=True)
+            return {"proceed_verify": False}
         return self._send_fix(
             row["slack_channel_id"], self._proposal_entry(row), row["id"], row["decided_by"] or "", workflow_id,
         )
@@ -3792,7 +3852,10 @@ class Flow:
                          source: str = "investigation") -> dict:
         """M10-10: a postmortem draft for the caller to show. Posts nothing."""
         def run(input_obj, inv_id):
-            return self.run_agent(cid, postmortem.TURN, lambda: input_obj, lambda *_: None, investigation_id=inv_id)
+            return self.run_agent(
+                cid, postmortem.TURN, lambda: input_obj, lambda *_: None, investigation_id=inv_id,
+                **({"durable_input": input_obj} if self.workflow.use_dbos else {}),
+            )
 
         name = ""
         try:
@@ -3891,8 +3954,10 @@ class Flow:
     def edit_postmortem(self, proposal_id: str, instruction: str, cid: str = "", post: bool = True) -> dict:
         def run(input_obj, inv_id):
             channel = cid or "postmortem"
-            return self.run_agent(channel, postmortem.EDIT_TURN, lambda: input_obj, lambda *_: None,
-                                  investigation_id=inv_id)
+            return self.run_agent(
+                channel, postmortem.EDIT_TURN, lambda: input_obj, lambda *_: None, investigation_id=inv_id,
+                **({"durable_input": input_obj} if self.workflow.use_dbos else {}),
+            )
 
         out = postmortem.edit_draft(
             self.store, self.org_id, proposal_id, instruction=instruction, run_turn=run, incident_id=cid,
@@ -4831,16 +4896,18 @@ class Flow:
     def answer_correction(self, cid: str, thread_ts: str, question: str, user: str,
                           investigation_id: str, session_id: str, requester_id: str,
                           trigger_source: str, requester: dict | None = None) -> None:
-        def make_input() -> dict | None:
-            if self._ask_retention_swept(cid):
-                return None
-            return self._ask_input(
-                cid, session_id, question, user, investigation_id, correction_only=True, in_investigation_thread=True,
-                requester_id=requester_id, trigger_source=trigger_source, requester=requester,
-            )
-
-        res = self.run_agent(cid, "ask", make_input, lambda *_: None, timeout=ASK_TIMEOUT,
-                             investigation_id=investigation_id)
+        spec = {
+            "turn": "ask", "question": question, "user": user, "session_id": session_id, "check_retention": True,
+            "options": {
+                "correction_only": True, "in_investigation_thread": True,
+                "requester_id": requester_id, "trigger_source": trigger_source, "requester": requester,
+            },
+        }
+        res = self.run_agent(
+            cid, "ask", lambda: self.restore_agent_input(cid, investigation_id, spec), lambda *_: None,
+            timeout=ASK_TIMEOUT, investigation_id=investigation_id,
+            **({"input_spec": spec} if self.workflow.use_dbos else {}),
+        )
         proposal = (res.get("result") or {}).get("proposal") if res.get("ok") else None
         if isinstance(proposal, dict) and proposal.get("correction") is True:
             self._maybe_rerun_corrected_alert(cid, thread_ts, investigation_id, question)
@@ -4999,34 +5066,19 @@ class Flow:
                     investigation_id=investigation_id,
                 )
                 return
-            def make_input() -> dict | None:
-                session_id = self.sessions.get(cid) if skill is None else None
-                if investigation_id:
-                    session_row = store_sessions.get_latest_session(self.store, self.org_id, investigation_id)
-                    if session_row is not None and session_row.get("agent_session_id"):
-                        session_id = session_row["agent_session_id"]
-                if not session_id and investigation_id:
-                    inv = store_investigations.get_investigation(self.store, self.org_id, investigation_id) or {}
-                    # Stopped or failed investigations still accept follow-ups on the kept session volume.
-                    if inv.get("status") in ("stopped", "failed", "closed"):
-                        session_id = self.sessions.get(cid) or (session_row or {}).get("agent_session_id")
-                if not session_id and skill is None:
-                    return None
-                return self._ask_input(
-                    cid, session_id, question, user, investigation_id, skill=skill, skill_body=skill_body,
-                    in_investigation_thread=in_investigation_thread,
-                    correction_only=in_investigation_thread,
-                    requester_id=requester_id, trigger_source=trigger_source, requester=requester,
-                )
-
+            spec = {
+                "turn": "ask", "question": question, "user": user,
+                "options": {
+                    "skill": skill, "skill_body": skill_body, "in_investigation_thread": in_investigation_thread,
+                    "correction_only": in_investigation_thread, "requester_id": requester_id,
+                    "trigger_source": trigger_source, "requester": requester,
+                },
+            }
             res = self.run_agent(
-                cid,
-                "ask",
-                make_input,
-                lambda obj, name: None,
-                timeout=ASK_TIMEOUT,
-                investigation_id=investigation_id,
+                cid, "ask", lambda: self.restore_agent_input(cid, investigation_id, spec), lambda *_: None,
+                timeout=ASK_TIMEOUT, investigation_id=investigation_id,
                 **({"channel_partition": True} if standalone_skill else {}),
+                **({"input_spec": spec} if self.workflow.use_dbos else {}),
             )
             if res.get("skipped"):
                 problem = ("I have no investigation in this channel to build on, so I cannot answer yet. "

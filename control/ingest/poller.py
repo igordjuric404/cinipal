@@ -13,16 +13,14 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping
 
-from app.store import investigations as inv_repo
-
-from .alerts import AlertTemplateError, NormalizedAlert, render_alert_payload, resolve_json_path
+from .alerts import AlertTemplateError, NormalizedAlert, record_and_schedule, render_alert_payload, resolve_json_path
 from .cloudwatch import (
     CLOUDWATCH_DISABLED_MESSAGE,
     aws_connector_connected,
     cloudwatch_transitions_from_payload,
 )
 from .filters import evaluate_alert_filters
-from .normalize import alert_store_kwargs, parse_time_value
+from .normalize import parse_time_value
 from .store import AlertConnection, AlertRecord, AlertStore
 
 POLL_CONNECTION_KINDS = frozenset({"poller", "cloudwatch"})
@@ -166,35 +164,6 @@ def _render_poll_response(connection: AlertConnection, response: Mapping[str, An
     return render_alert_payload(response, template, kind="generic" if connection.kind == "poller" else connection.kind)
 
 
-def _associate_investigation(
-    alert_store: AlertStore,
-    investigation_store: Any,
-    org_id: str,
-    record: AlertRecord,
-    *,
-    auto_investigate: bool,
-) -> AlertRecord:
-    if investigation_store is None:
-        return record
-    if record.action == "fire" and auto_investigate:
-        inv = inv_repo.create_investigation(
-            investigation_store,
-            org_id,
-            alert_record_id=record.id,
-            trigger_class="auto",
-            trigger_source="alert",
-            origin="api",
-            name=str(record.labels.get("alertname") or record.source_id),
-            started_at=record.alert_time,
-        )
-        return alert_store.set_investigation_id(org_id, record.id, inv["id"]) or record
-    if record.action == "resolve":
-        previous = alert_store.find_latest_investigation_id(org_id, record.connection_id, record.fingerprint)
-        if previous:
-            return alert_store.set_investigation_id(org_id, record.id, previous) or record
-    return record
-
-
 def poll_connection(
     alert_store: AlertStore,
     org_id: str,
@@ -251,24 +220,12 @@ def poll_connection(
             labels=item.labels,
             source_id=item.source_id,
         )
-        record, created = alert_store.record_alert(
-            org_id,
-            connection_id=connection.id,
-            investigable=decision.investigable,
-            matched_filter_ids=decision.matched_ids,
-            dropped=decision.level == "off" and item.action != "resolve",
-            **alert_store_kwargs(item),
+        record, created, reused = record_and_schedule(
+            alert_store, investigation_store, org_id, connection, item, decision,
         )
         if created and record is not None:
             stored += 1
-            record = _associate_investigation(
-                alert_store,
-                investigation_store,
-                org_id,
-                record,
-                auto_investigate=decision.auto_investigate,
-            )
-            if callable(on_alert):
+            if callable(on_alert) and not reused:
                 on_alert(record)
         else:
             duplicates += 1
