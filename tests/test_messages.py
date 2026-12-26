@@ -2,6 +2,19 @@
 from app import messages as M
 
 
+def test_root_cause_keeps_seen_before_and_skill_attribution_with_long_summary():
+    _, blocks = M.root_cause_message(
+        {"root_cause": {"summary": "x" * M.MAX_SECTION}},
+        {"count": 2, "source": "runbooks/queue.md"},
+        skill_names=["queue-triage", "check-workers", "queue-triage"],
+    )
+    text = blocks[0]["text"]["text"]
+    assert "*Seen before*: 2 times (`runbooks/queue.md`)" in text
+    assert text.count("*Skill*: `queue-triage`") == 1
+    assert "*Skill*: `check-workers`" in text
+    assert len(text) <= M.MAX_SECTION
+
+
 def test_fix_approval_card_shows_risk_duration_and_revert_details():
     _, blocks = M.fix_proposal_message({
         "action": "rebuild_price_cache", "target": "orders-sync", "reason": "Stale prices",

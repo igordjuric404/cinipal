@@ -69,6 +69,8 @@ def test_approver_approves_and_is_recorded(clicked):
     assert len(executed) == 1
     approved = [e for e in events.get("C1") if e["type"] == "fix_approved"]
     assert approved[0]["data"]["user_id"] == APPROVER
+    assert approved[0]["data"]["approver"] == APPROVER
+    assert approved[0]["data"]["proposing_agent"] == "Cinipal"
     assert slack.ephemerals == []
 
 

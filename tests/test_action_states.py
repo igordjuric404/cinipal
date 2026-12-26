@@ -5,7 +5,7 @@ import pytest
 from app.actions import APPROVAL_TTL, TRANSITIONS, ActionState, expire_pending, transition
 from app.eventlog import EventLog
 from app.flow import Flow
-from app.store import DEFAULT_ORG_ID, MemoryStore, audit, investigations, proposals
+from app.store import DEFAULT_ORG_ID, MemoryStore, action_history, audit, investigations, proposals
 
 ORG = DEFAULT_ORG_ID
 CHANNEL = "C1"
@@ -85,6 +85,24 @@ def test_restart_expires_before_any_click_and_removes_card_controls(incident):
     assert not any("elements" in block or "accessory" in block for block in blocks)
     [event] = audit.list_audit_events(store, ORG, activity_type="action_expired")
     assert event["action_id"] == row["id"]
+
+
+def test_incident_ending_while_posting_preserves_expired_history(incident):
+    store, inv_id, slack = incident
+    flow = Flow(slack, "UBOT", "BBOT", EventLog(store=store), store=store, clock=lambda: START)
+
+    def post_and_end(*args, **kwargs):
+        flow.on_judge_end(CHANNEL, reset=False)
+        return "1.1"
+
+    flow.post_for_investigation = post_and_end
+    proposal_id = flow._run_propose_fix_step(
+        CHANNEL, inv_id, {"fix": FIX}, "1.0", {"ok": True}, {},
+    )["proposal_id"]
+    entry = action_history.get_action_history_entry(store, ORG, proposal_id)
+    assert entry["status"] == "expired"
+    [history] = entry["history_entries"]
+    assert (history["decision"], history["outcome"]) == ("expired", "not_applied")
 
 
 @pytest.mark.parametrize(("decision", "event_type"), [("dismissed", "action_dismissed"), ("rejected", "action_rejected")])
