@@ -25,6 +25,7 @@ export interface MockDb {
   proposals: MemoryProposal[];
   sources: KnowledgeSource[];
   preferences: Record<string, Preferences>;
+  personalInstructions: Record<string, string>;
   usage: UsageRow[];
 }
 
@@ -235,6 +236,7 @@ export function createDb(now = Date.now()): MockDb {
       { id: "src-2", name: "Notion", enabled: false },
     ],
     preferences: {},
+    personalInstructions: {},
     usage: [admin, member, other].map((account) => ({ user: person(account), investigations: 0, chats: 0, tokens: 0 })),
   };
 }

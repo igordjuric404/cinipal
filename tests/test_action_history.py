@@ -73,7 +73,7 @@ def approve(world, response):
 
 def test_approved_fix_content_is_in_history_only_and_joins_on_the_proposal_id(world):
     store, org_id = world
-    _, proposal_id, inv_id = approve(world, FakeResponse(200, f'{{"out": "{TOKEN}"}}'.encode()))
+    _, proposal_id, inv_id = approve(world, FakeResponse(200, f'{{"result":"no_op","out":"{TOKEN}"}}'.encode()))
 
     rows = [r for r in store_audit.list_audit_events(store, org_id) if r["proposal_id"] == proposal_id]
     assert {r["activity_type"] for r in rows} >= {"action_approved", "integration_call", "action_executed"}
@@ -85,7 +85,7 @@ def test_approved_fix_content_is_in_history_only_and_joins_on_the_proposal_id(wo
     assert entry["investigation_id"] == inv_id
     assert entry["content"] == {"action": "rebuild_price_cache", "target": "orders-sync", "params": {"k": TOKEN}}
     assert entry["reason"] == f"because {TOKEN}"
-    assert entry["result"] == {"http_status": 200, "body": f'{{"out": "{TOKEN}"}}'}
+    assert entry["result"] == {"http_status": 200, "body": f'{{"result":"no_op","out":"{TOKEN}"}}'}
     assert entry["requested_by_person"] is None
     assert entry["requested_by_agent"]["agent_name"] == "Cinipal"
     assert entry["outcome"] == "executed"
@@ -97,10 +97,10 @@ def test_failed_calls_are_in_history_too(world):
     _, rejected, _ = approve(world, http_error(500))
     [entry] = action_history.list_action_history(store, org_id, proposal_id=refused)
     assert entry["result"]["http_status"] is None and "refused" in entry["result"]["error"]
-    assert entry["outcome"] == "failed"
+    assert entry["outcome"] == "unknown"
     [entry] = action_history.list_action_history(store, org_id, proposal_id=rejected)
     assert entry["result"]["http_status"] == 500
-    assert entry["outcome"] == "failed"
+    assert entry["outcome"] == "unknown"
 
 
 @pytest.mark.parametrize(("decision", "event_type"), [
@@ -127,7 +127,7 @@ def test_action_history_records_one_row_from_request_to_decision(world, decision
     seed_builtin_tools(registry, org_id)
     flow = flow_mod.Flow(slack, "UBOT", "BBOT", log, store=store, org_id=org_id, tool_registry=registry)
     flow.connection_store = None
-    flow.outbound = outbound.OutboundClient(store, org_id, transport=FakeTransport(FakeResponse(200, b"{}")))
+    flow.outbound = outbound.OutboundClient(store, org_id, transport=FakeTransport(FakeResponse(200, b'{"result":"no_op"}')))
     flow.agent_turn = MagicMock(return_value=None)
     root_cause = f"Prices are stale ({TOKEN})"
     requested = flow._run_propose_fix_step(channel, inv["id"], {
@@ -189,12 +189,12 @@ def test_action_history_records_one_row_from_request_to_decision(world, decision
         assert joined_row["action_id"] == proposal_id
 
 
-def test_unreadable_response_body_does_not_fail_a_fix_that_ran(world):
+def test_unreadable_response_body_leaves_the_fix_outcome_unknown(world):
     store, org_id = world
     response = FakeResponse(200)
     response.read = MagicMock(side_effect=TimeoutError("slow"))
     flow, proposal_id, _ = approve(world, response)
-    assert proposals.get_proposal(store, org_id, proposal_id)["state"] == "executed"
+    assert proposals.get_proposal(store, org_id, proposal_id)["outcome"] == "unknown"
     [entry] = action_history.list_action_history(store, org_id, proposal_id=proposal_id)
     assert entry["result"] == {"http_status": 200, "body": ""}
 

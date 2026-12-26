@@ -61,6 +61,7 @@ describe("shell", () => {
       "Tasks",
       "Knowledge",
       "Actions",
+      "Tool permissions",
       "Integrations",
       "Analytics",
       "Settings",

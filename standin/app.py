@@ -399,6 +399,7 @@ async def alert(request: Request):
                 open_incident(a, items)
             elif a.get("status") == "resolved" and open_inc is not None:
                 resolve_incident(open_inc)
+                open_inc["alert_stopped"] = True
         save(items)
     return {"ok": True}
 
@@ -406,7 +407,8 @@ async def alert(request: Request):
 @api.get("/incidents")
 def incidents():
     return [
-        {k: i[k] for k in ("alert", "channel_id", "channel_name", "opened_at", "resolved_at")}
+        {**{k: i[k] for k in ("alert", "channel_id", "channel_name", "opened_at", "resolved_at")},
+         "alert_stopped": i.get("alert_stopped", False)}
         for i in load()
     ]
 

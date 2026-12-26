@@ -1,10 +1,62 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useMemo, useState } from "react";
-import { type Preferences, savePreferences } from "../../api/settings";
+import { getPersonalInstructions, type Preferences, savePersonalInstructions, savePreferences } from "../../api/settings";
 import { ErrorNotice, Loading } from "../../ui/states";
 import { formatDateTime, listTimezones, PREFERENCES_KEY, usePreferences } from "./time";
 
 const SAMPLE_ISO = "2026-12-25T15:30:00Z";
+const INSTRUCTIONS_KEY = ["me", "instructions"] as const;
+
+function PersonalInstructionsForm() {
+  const client = useQueryClient();
+  const query = useQuery({ queryKey: INSTRUCTIONS_KEY, queryFn: getPersonalInstructions });
+  const [draft, setDraft] = useState<string | null>(null);
+  const save = useMutation({
+    mutationFn: savePersonalInstructions,
+    onSuccess: (updated) => {
+      client.setQueryData(INSTRUCTIONS_KEY, updated);
+      setDraft(null);
+    },
+  });
+
+  if (query.isPending) return <Loading label="Loading personal instructions" />;
+  if (query.isError) return <ErrorNotice error={query.error} onRetry={() => void query.refetch()} />;
+  const value = draft ?? query.data.body;
+
+  return (
+    <form className="settings-card settings-form" onSubmit={(event) => {
+      event.preventDefault();
+      save.mutate(value);
+    }}>
+      <div className="settings-field">
+        <label htmlFor="personal-instructions">Instructions for Cinipal</label>
+        <p className="muted" id="personal-instructions-help">
+          Apply your preferences to investigations you run in Slack and on the web.
+          In Slack channels, channel instructions take precedence.
+        </p>
+        <textarea
+          id="personal-instructions"
+          aria-describedby="personal-instructions-help"
+          className="settings-select"
+          rows={5}
+          value={value}
+          disabled={save.isPending}
+          onChange={(event) => {
+            save.reset();
+            setDraft(event.target.value);
+          }}
+        />
+      </div>
+      {save.isError && <ErrorNotice error={save.error} />}
+      <div className="settings-actions">
+        <button type="submit" className="button primary" disabled={value === query.data.body || save.isPending}>
+          {save.isPending ? "Saving…" : "Save instructions"}
+        </button>
+        {save.isSuccess && <span className="settings-saved" role="status">Instructions saved</span>}
+      </div>
+    </form>
+  );
+}
 
 export function PersonalizationSection() {
   const client = useQueryClient();
@@ -43,7 +95,7 @@ export function PersonalizationSection() {
       <div className="settings-section-head">
         <div>
           <h2 id="settings-personalization-heading">Personalization</h2>
-          <p className="settings-lead">Choose how dates and times are formatted for your account across Cinipal.</p>
+          <p className="settings-lead">Choose your investigation and date formatting preferences across Cinipal.</p>
         </div>
       </div>
 
@@ -102,6 +154,7 @@ export function PersonalizationSection() {
           )}
         </div>
       </form>
+      <PersonalInstructionsForm />
     </section>
   );
 }

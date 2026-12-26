@@ -40,7 +40,7 @@ class WorkerDied(BaseException):
 
 
 class Response:
-    status, body = 200, b"{}"
+    status, body = 200, b'{"result":"applied"}'
 
 
 class Connector:
@@ -53,6 +53,7 @@ class Connector:
         self.slack.users_info.return_value = {"user": {"is_bot": False, "real_name": "Alice"}}
         self.log = EventLog(str(tmp_path / "none.jsonl"), store=self.store)
         self.flow = Flow(self.slack, "UBOT", "BBOT", self.log, store=self.store)
+        self.flow._wait_for_alert_stopped = MagicMock(return_value=True)
         self.flow.workflow.worker_id = worker_id
         self.flow.workflow.lease_ttl_seconds = lease_ttl
         self.flow.outbound = MagicMock()
@@ -264,7 +265,7 @@ def test_a_live_workers_lease_is_renewed_and_a_dead_ones_expires(parked, db):
     assert other.acquire_lease(ORG, inv_id, workflow_id="wf") is not None  # "other" now dies
     started = time.monotonic()
     with alive.hold_lease(ORG, inv_id, workflow_id="wf") as epoch:
-        assert epoch == 2
+        assert epoch == 3
     assert time.monotonic() - started >= 0.2
 
 

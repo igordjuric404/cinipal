@@ -10,7 +10,7 @@ connector process) waits on decision D7.
 from datetime import datetime
 from typing import Callable
 
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
@@ -22,6 +22,7 @@ from .auth import (
     revoke_api_key,
 )
 from .errors import register_error_handlers
+from .investigations import InMemoryInvestigationRepository
 
 # The event log under /api/v0 is the legacy surface and is marked beta with this header.
 BETA_HEADER = "X-Cinipal-Beta"
@@ -33,10 +34,17 @@ class CreateApiKeyRequest(BaseModel):
     scopes: list[str] | None = None
 
 
+class StartInvestigationRequest(BaseModel):
+    source: str | None = None
+    alertId: str | None = None
+    labels: dict[str, str] | None = None
+
+
 def create_app(
     events=None,
     *,
     auth_store=None,
+    investigation_repo: InMemoryInvestigationRepository | None = None,
     org_id: str = "00000000-0000-0000-0000-000000000001",
     clock: Callable[[], datetime] | None = None,
 ) -> FastAPI:
@@ -97,6 +105,47 @@ def create_app(
         @app.get("/api/v1/knowledge/files")
         def list_knowledge_files(principal=Depends(kb_dep)):
             return {"files": [], "actor_user_id": principal.user.id}
+
+        inv_repo = investigation_repo or InMemoryInvestigationRepository()
+
+        @app.post("/api/v1/investigations", status_code=202)
+        def start_investigation(body: StartInvestigationRequest, principal=Depends(rest_dep)):
+            return inv_repo.start_investigation(
+                org_id,
+                source=body.source,
+                alert_id=body.alertId,
+                labels=body.labels,
+                created_by_key_id=principal.key_id,
+                now=clock() if clock else None,
+            )
+
+        @app.get("/api/v1/investigations")
+        def list_investigations(
+            request: Request,
+            startTime: str | None = None,
+            endTime: str | None = None,
+            cursor: str | None = None,
+            limit: int = 20,
+            principal=Depends(rest_dep),
+        ):
+            label_filters = {
+                k[len("label.") :]: v
+                for k, v in request.query_params.items()
+                if k.startswith("label.") and len(k) > len("label.")
+            }
+            return inv_repo.list_investigations(
+                org_id,
+                start_time=startTime,
+                end_time=endTime,
+                label_filters=label_filters,
+                cursor=cursor,
+                limit=limit,
+                now=clock() if clock else None,
+            )
+
+        @app.get("/api/v1/investigations/{canvas_id}")
+        def get_investigation(canvas_id: str, principal=Depends(rest_dep)):
+            return inv_repo.get_investigation(org_id, canvas_id)
 
         @app.get("/mcp/v2/ping")
         def mcp_ping(principal=Depends(mcp_dep)):

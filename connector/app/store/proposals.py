@@ -38,6 +38,7 @@ def _norm_proposal(row: dict) -> dict:
         "evidence": copy.deepcopy(row["evidence"]),
         "requested_by": copy.deepcopy(row["requested_by"]),
         "frozen_permission": row["permission_at_request"],
+        "outcome": row.get("outcome"),
     }
 
 
@@ -201,6 +202,44 @@ def list_proposals(
     return [_norm_proposal(r) for r in rows]
 
 
+def previous_execution(store, org_id: str, investigation_id: str | None, action_args: dict) -> dict | None:
+    """Find an unresolved identical write, or the last identical write in this incident."""
+    arg_key = args_hash(**action_args)
+    if store.is_memory:
+        with store.db.lock:
+            candidates = [
+                (r, store.db.action_dispatches.get(r["id"]))
+                for r in store.db.proposals.values()
+                if r["org_id"] == org_id and r["args_hash"] == arg_key
+            ]
+            rows = [
+                r for r, dispatch in candidates
+                if (r.get("outcome") in ("unknown", "partially_applied")
+                    or (dispatch is not None and r.get("outcome") is None
+                        and (r["state"] == ActionState.RUNNING or dispatch["status"] in ("dispatched", "unknown")))
+                    or (r["incident_id"] == investigation_id and (r.get("outcome") is not None or dispatch is not None)))
+            ]
+            prior = max(rows, key=lambda r: (
+                r.get("outcome") in (None, "unknown", "partially_applied"), r["created_at"],
+            ), default=None)
+            return _norm_proposal(prior) if prior else None
+    with store.connection() as conn:
+        row = conn.execute(
+            """
+            SELECT r.* FROM approval_requests r
+            LEFT JOIN action_dispatches d ON d.org_id = r.org_id AND d.action_id = r.id
+            WHERE r.org_id = %s AND r.args_hash = %s
+              AND (r.outcome IN ('unknown', 'partially_applied')
+                   OR (r.outcome IS NULL AND (d.status IN ('dispatched', 'unknown')
+                       OR (d.action_id IS NOT NULL AND r.state = 'running')))
+                   OR (r.incident_id = %s AND (r.outcome IS NOT NULL OR d.action_id IS NOT NULL)))
+            ORDER BY (r.outcome IS NULL OR r.outcome IN ('unknown', 'partially_applied')) DESC, r.created_at DESC LIMIT 1
+            """,
+            (org_id, arg_key, investigation_id),
+        ).fetchone()
+    return _norm_proposal(row) if row else None
+
+
 @contextmanager
 def locked_request(store, org_id: str, proposal_id: str):
     if store.is_memory:
@@ -216,9 +255,12 @@ def locked_request(store, org_id: str, proposal_id: str):
         yield row, conn
 
 
-def save_transition(row: dict, conn, state: ActionState, decided_by: str | None, decided_at) -> dict:
+def save_transition(row: dict, conn, state: ActionState, decided_by: str | None, decided_at, *,
+                    outcome: str | None = None) -> dict:
     if conn is None:
         row["state"] = state
+        if outcome is not None:
+            row["outcome"] = outcome
         if decided_at is not None:
             row.update(decided_by=decided_by, decided_at=decided_at)
     else:
@@ -226,10 +268,10 @@ def save_transition(row: dict, conn, state: ActionState, decided_by: str | None,
             """
             UPDATE approval_requests
             SET state = %s, decided_by = COALESCE(%s, decided_by),
-                decided_at = COALESCE(%s, decided_at)
+                decided_at = COALESCE(%s, decided_at), outcome = COALESCE(%s, outcome)
             WHERE org_id = %s AND id = %s RETURNING *
             """,
-            (state, decided_by if decided_at is not None else None, decided_at, row["org_id"], row["id"]),
+            (state, decided_by if decided_at is not None else None, decided_at, outcome, row["org_id"], row["id"]),
         ).fetchone()
     return _norm_proposal(row)
 

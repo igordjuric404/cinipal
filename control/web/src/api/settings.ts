@@ -101,6 +101,9 @@ export interface SlackLinkCodeResponse {
 
 export const getPreferences = () => api.get<Preferences>("/api/v1/me/preferences");
 export const savePreferences = (body: Preferences) => api.put<Preferences>("/api/v1/me/preferences", body);
+export const getPersonalInstructions = () => api.get<{ body: string }>("/api/v1/me/instructions");
+export const savePersonalInstructions = (body: string) =>
+  api.put<{ body: string }>("/api/v1/me/instructions", { body });
 export const getMyUsage = (window?: string) => api.get<Usage>("/api/v1/usage/me", { window });
 export const getOrgUsage = (window?: string) => api.get<Usage>("/api/v1/usage", { window });
 export const getAdminLimits = () => api.get<LimitsResponse>("/admin/limits");

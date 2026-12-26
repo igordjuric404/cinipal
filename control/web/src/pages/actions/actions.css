@@ -191,7 +191,8 @@
   white-space: nowrap;
 }
 
-.actions-seg-btn + .actions-seg-btn {
+.actions-seg-btn + .actions-seg-btn,
+.actions-segmented > span + span {
   border-left: 1px solid var(--line);
 }
 

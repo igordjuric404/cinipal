@@ -46,7 +46,8 @@ def deadline(requested_at):
 
 
 def transition(store, request: dict, to: ActionState, actor: str | None, reason: str, *,
-               clock=None, data: dict | None = None, result: dict | None = None) -> dict | None:
+               clock=None, data: dict | None = None, result: dict | None = None,
+               execution_outcome: str | None = None, step_run_id: str | None = None) -> dict | None:
     from . import audit
     from .store import action_history, events, investigations, proposals, retention, workflows
     from .store.db import now_utc
@@ -71,7 +72,10 @@ def transition(store, request: dict, to: ActionState, actor: str | None, reason:
         if actor:
             payload["user_id"] = actor
         type_ = EVENT_TYPES[to]
-        if to == ActionState.FAILED and payload.get("outcome") == "unknown":
+        if execution_outcome is not None:
+            payload["outcome"] = execution_outcome
+            type_ = "fix_executed"
+        elif to == ActionState.FAILED and payload.get("outcome") == "unknown":
             type_ = "fix_unknown"
         elif to == ActionState.FAILED and reason == "http_response":
             type_ = "fix_executed"
@@ -89,22 +93,24 @@ def transition(store, request: dict, to: ActionState, actor: str | None, reason:
         decision, outcome = (
             ("approved", "pending") if to == ActionState.RUNNING else
             (to.value, "not_applied") if current == ActionState.NEEDS_APPROVAL else
-            ("approved", "unknown" if type_ == "fix_unknown" else to.value)
+            ("approved", "unknown" if type_ == "fix_unknown" or execution_outcome in ("unknown", "partially_applied")
+             else to.value)
         )
         audit_row = audit_event.to_row()
         history_row = action_history.lifecycle_row(
             row, audit_row, identity=identity, approver=payload.get("approver"), decision=decision,
-            outcome=outcome, result=result, executed=type_ == "fix_executed",
+            outcome=outcome, result=result,
+            executed=type_ == "fix_executed" and (execution_outcome is None or payload.get("http_status") is not None),
         )
         events.append_event(
             store, org_id, incident_id=channel, type_=type_, data=payload,
-            investigation_id=inv_id, step_run_id=workflows.current_step_run_id(),
+            investigation_id=inv_id, step_run_id=step_run_id or workflows.current_step_run_id(),
             ts=now, event_id=audit_event.event_id, audit_row=audit_row,
             history_row=history_row, conn=conn, memory_locked=store.is_memory,
             legacy_type="fix_denied" if to == ActionState.REJECTED else None,
         )
         updated = proposals.save_transition(
-            row, conn, to, actor, now if current == ActionState.NEEDS_APPROVAL else None,
+            row, conn, to, actor, now if current == ActionState.NEEDS_APPROVAL else None, outcome=execution_outcome,
         )
     retention.add_investigation_events(store, org_id, inv_id, type_, payload)
     return updated

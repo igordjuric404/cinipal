@@ -3,6 +3,8 @@
 # Usage: cinipal-metrics <promql> [--since 30m] [--step 60s]
 set -euo pipefail
 
+[[ ",${CINIPAL_BLOCKED_READS:-}," != *",cinipal-metrics,"* ]] || { echo "refused: cinipal-metrics is blocked by an admin" >&2; exit 2; }
+
 usage() { echo "usage: cinipal-metrics <promql> [--since 30m] [--step 60s]" >&2; exit 2; }
 [[ $# -ge 1 ]] || usage
 

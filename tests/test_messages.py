@@ -2,6 +2,12 @@
 from app import messages as M
 
 
+def test_error_message_confirms_no_fix_only_for_a_definitely_unsent_action():
+    for outcome, not_sent in ((None, False), ("unknown", False), ("not_applied", False)):
+        assert "No fix was run" not in M.error_message("Failed", "detail", outcome=outcome, not_sent=not_sent)[0]
+    assert "No fix was run" in M.error_message("Failed", "detail", outcome="not_applied", not_sent=True)[0]
+
+
 def test_root_cause_keeps_seen_before_and_skill_attribution_with_long_summary():
     _, blocks = M.root_cause_message(
         {"root_cause": {"summary": "x" * M.MAX_SECTION}},

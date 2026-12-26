@@ -37,7 +37,8 @@ from control.store import DEFAULT_ORG_ID, MemoryAuthStore
 from secrets_store import MemorySecretRepo, SecretStore
 from tools.registry import DEMO_CONNECTION_IDS, InMemoryToolRegistry, PostgresToolRegistry, seed_builtin_tools
 
-from test_policy_enforcement import _make_world, _member_actor
+from test_outbound_audit import FakeResponse
+from test_policy_enforcement import RecordingTransport, _make_world, _member_actor
 
 ORG = DEFAULT_ORG_ID
 GOOD_SECRET = "good-token-MARKER-7d31"
@@ -165,7 +166,9 @@ def test_run_checks_current_connection_before_decrypting_or_sending(read_only, m
         connection_id=connection_id, access_level="read_write",
     )
     connections.add_destination(ORG, row.id, host="new.example.test", port=443, scheme="https", approved_by=ORG)
-    flow, _slack, state, registry, policies, transport = _make_world(connection_store=connections)
+    flow, _slack, state, registry, policies, transport = _make_world(
+        connection_store=connections, transport=RecordingTransport(FakeResponse(200, b'{"result":"no_op"}')),
+    )
     flow.secret_store = secrets = _write_store()
     secrets.put(ORG, row.id, "write", GOOD_SECRET)
     policies.set_policy(ORG, "rebuild_price_cache", "always_allow", set_by="admin")

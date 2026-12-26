@@ -6,7 +6,10 @@ The request is built from the connection plugin's write tool. The caller runs th
 
 from __future__ import annotations
 
+import errno
 import json
+import socket
+import urllib.error
 from collections.abc import Callable, Mapping
 from typing import Any
 
@@ -19,6 +22,46 @@ from .inject import InjectionError, describe_placeholders, placeholder_names, re
 
 class ActionNotSentError(Exception):
     """The action was refused before any request left. The text never holds a secret value."""
+
+
+def request_not_sent(exc: BaseException) -> bool:
+    while isinstance(exc, urllib.error.URLError) and isinstance(exc.reason, BaseException):
+        exc = exc.reason
+    return isinstance(exc, (ActionNotSentError, ConnectionRefusedError, socket.gaierror)) or (
+        isinstance(exc, OSError) and exc.errno == errno.ECONNREFUSED
+    )
+
+
+def execution_outcome(
+    status: int | None = None,
+    body: bytes = b"",
+    *,
+    error: BaseException | None = None,
+    change_verified: bool | None = None,
+) -> str | None:
+    """Classify the target receipt. None means an acknowledged change still needs verification."""
+    if error is not None:
+        return "not_applied" if request_not_sent(error) else "unknown"
+    try:
+        receipt = json.loads(body)
+    except (ValueError, UnicodeError, RecursionError):
+        return "unknown"
+    if not isinstance(receipt, dict) or status is None:
+        return "unknown"
+    result = receipt.get("outcome", receipt.get("result"))
+    if result in ("partial", "partially_applied"):
+        return "partially_applied"
+    if 200 <= status < 300:
+        if result in ("no_op", "already in place"):
+            return "no_op"
+        if result == "applied":
+            return "applied" if change_verified else "unknown" if change_verified is False else None
+    if 400 <= status < 600 and (
+        result in ("not_applied", "not found", "not changed")
+        or (isinstance(result, str) and result.startswith("refused: "))
+    ):
+        return "not_applied"
+    return "unknown"
 
 
 class ActionExecutor:

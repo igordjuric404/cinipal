@@ -16,7 +16,7 @@ import uuid
 
 from psycopg.types.json import Jsonb
 
-from . import investigations, knowledge
+from . import instructions, investigations, knowledge
 from .db import now_utc, str_uuid, to_iso
 
 PROPOSAL_KINDS = ("runbook_draft", "doc_edit", "memory", "guidance_edit")
@@ -741,6 +741,28 @@ def publish_proposal(
             f"cannot publish proposal in state {prop['state']!r}"
         )
     _require_decider(prop.get("decided_by"))
+
+    layer = prop["metadata"].get("instruction_layer")
+    if layer:
+        subject = prop["metadata"].get("owner_id")
+        old_body = instructions.get(store, org_id, layer, subject)
+        old_sha = knowledge.sha256_text(old_body) if old_body is not None else None
+        if prop["base_sha256"] != old_sha:
+            mark_stale(store, org_id, prop["id"], decided_by=prop["decided_by"])
+            raise ProposalStaleError(prop["target_path"])
+        begin_publish(store, org_id, prop["id"])
+        try:
+            saved = instructions.save(
+                store, org_id, layer, prop["body"], subject=subject,
+                created_by=prop["decided_by"], expected_body=old_body,
+            )
+        except Exception:
+            rollback_publish(store, org_id, prop["id"])
+            raise
+        if not saved:
+            mark_stale(store, org_id, prop["id"], decided_by=prop["decided_by"])
+            raise ProposalStaleError(prop["target_path"])
+        return complete_publish(store, org_id, prop["id"])
 
     if not check_base_sha(store, org_id, prop):
         mark_stale(store, org_id, prop["id"], decided_by=prop["decided_by"])
