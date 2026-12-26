@@ -657,19 +657,16 @@ def test_write_secret_cannot_be_loaded_on_read_path(tmp_path):
     assert list_evidence_by_investigation(store, ORG_ID, INV_A) == []
 
 
-def test_evidence_write_failure_prevents_returning_result():
-    class _FailingStore:
-        is_memory = True
+def test_evidence_write_failure_prevents_returning_result(monkeypatch):
+    def fail_write(*args, **kwargs):
+        raise RuntimeError("db write failed")
 
-        @property
-        def db(self):
-            raise RuntimeError("db write failed")
-
+    monkeypatch.setattr("tools.server.add_evidence", fail_write)
     registry = InMemoryToolRegistry()
     register_builtin_read_tools(registry, ORG_ID)
     server = ToolServer(
         tool_registry=registry,
-        evidence_store=_FailingStore(),
+        evidence_store=MemoryStore(),
         token_secret=TOKEN_SECRET,
         connectors={"loki_query_range": lambda _ctx: ConnectorReadOutput(text="data", row_count=1)},
     )

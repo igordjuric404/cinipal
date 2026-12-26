@@ -25,6 +25,7 @@ from connectors.store import PostgresConnectionStore
 from secrets_store.store import secret_repo_for_store
 from tools.executor import ActionExecutor, ActionNotSentError
 from tools.inject import write_credential_state
+from tools.overrides import overrides_for_store
 from tools.registry import (
     ToolBlockedError,
     ToolKind,
@@ -155,6 +156,7 @@ class Flow:
         self.outbound = OutboundClient(self.store, org_id)
         self.actor_client = actor_client
         self.tool_registry = tool_registry or registry_for_store(self.store)
+        self.tool_overrides = overrides_for_store(self.store)
         if tool_registry is None:
             ensure_builtin_connections_for_store(self.store, org_id)
             seed_builtin_tools(self.tool_registry, org_id)
@@ -1216,6 +1218,8 @@ class Flow:
                 policies=self.policy_store,
                 registry=self.tool_registry,
                 kind=ToolKind.WRITE,
+                override_task_id=cid,
+                override_lookup=self.tool_overrides.get,
             )
         ]
         input_obj = {
@@ -1395,7 +1399,7 @@ class Flow:
                 )
                 if req_check.denied:
                     # GOV-005 / DEP-182: blocked tool -> no proposal, no buttons, no action events,
-                    # only one policy_blocked event.
+                    # record the policy refusal.
                     self.events.add(
                         cid,
                         "policy_blocked",
@@ -1653,7 +1657,10 @@ class Flow:
             approved=approved,
             action_args={"action": plan.get("action"), "target": plan.get("service"), "params": plan.get("params")},
             approval_record=approval_record,
+            override_task_id=cid,
+            override_lookup=self.tool_overrides.get,
         )
+        self.events.add(cid, "permission_checked", {**res.to_event_data(), "task_id": cid}, investigation_id=inv_id)
         if log_event:
             self.events.add(cid, "policy_check", res.to_event_data(), investigation_id=inv_id)
         return res
@@ -1669,6 +1676,8 @@ class Flow:
             policies=self.policy_store,
             registry=self.tool_registry,
             connection_store=self.connection_store,
+            override_task_id=task_id,
+            override_lookup=self.tool_overrides.get,
         )
         if res.denied:
             raise ToolBlockedError(res.tool_id or plan.get("action"), self.org_id)

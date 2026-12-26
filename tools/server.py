@@ -27,6 +27,8 @@ import httpx
 import jsonschema
 
 from connector.app.audit_redact import load_redaction_patterns, redact_text
+from connector.app.policy import org_policy_for_tool, policy_store_for_store
+from connector.app.store.investigations import get_investigation
 from connector.app.store.ledger import add_evidence
 from connectors.store import ConnectionStoreBase
 from gateway.http import EgressConfig, EgressHTTPClient
@@ -42,6 +44,8 @@ from tools.guards import (
     require_read_endpoint,
 )
 from tools.inject import resolve_read_headers
+from tools.overrides import overrides_for_store
+from tools.policy_resolve import TaskOverride, can_set_override, effective_permission
 from tools.registry import (
     ClassifiedBy,
     ToolKind,
@@ -315,6 +319,8 @@ class ToolServer:
     ) -> None:
         self._registry = tool_registry
         self._store = evidence_store
+        self._overrides = overrides_for_store(evidence_store)
+        self._policy_store = policy_store_for_store(evidence_store)
         self._secret_store = secret_store
         self._connection_store = connection_store
         self._egress_config = egress_config
@@ -372,21 +378,42 @@ class ToolServer:
         expected_investigation_id: str | None = None,
     ) -> list[dict[str, Any]]:
         claims = self.authenticate(token, expected_investigation_id=expected_investigation_id)
+        task_id = self._task_id(claims)
         records = self._registry.list_tools(claims.org_id)
         out: list[dict[str, Any]] = []
         for rec in records:
-            if rec.kind != ToolKind.READ or rec.permission == ToolPermission.BLOCKED:
+            if rec.kind != ToolKind.READ:
+                continue
+            permission, _ = effective_permission(rec, task_id, lookup=self._overrides.get)
+            if permission != ToolPermission.ALWAYS_ALLOW:
                 continue
             schema = _schema_for_record(rec)
             out.append({
                 "name": rec.name,
                 "kind": rec.kind.value,
-                "permission": rec.permission.value,
+                "permission": permission.value,
                 "connection_id": rec.connection_id,
                 "input_schema": dict(schema or {}),
                 "input_schema_sha256": rec.input_schema_sha256,
             })
         return out
+
+    def _task_id(self, claims: TurnTokenClaims) -> str:
+        row = get_investigation(self._store, claims.org_id, claims.investigation_id)
+        return (row or {}).get("slack_channel_id") or claims.investigation_id
+
+    def set_task_override(
+        self, org_id: str, tool_id: str, task_id: str, override: TaskOverride,
+    ) -> None:
+        tool = self._registry.get(tool_id, org_id=org_id)
+        if tool is None:
+            raise KeyError(tool_id)
+        inherited, _ = effective_permission(tool, None)
+        org_policy = org_policy_for_tool(tool, self._policy_store) if tool.kind is ToolKind.WRITE else None
+        for permission in (inherited, org_policy):
+            if permission is not None and not can_set_override(permission, override.permission, override.set_by_role):
+                raise PermissionError(f"Only an admin can loosen the inherited permission ({permission.value}).")
+        self._overrides.put(tool, task_id, override)
 
     def _resolve_connection(
         self,
@@ -466,8 +493,11 @@ class ToolServer:
             raise ToolBlockedError(f"unknown tool {tool!r}")
         if tool_record.kind != ToolKind.READ:
             raise ToolBlockedError(f"tool {tool!r} is not a read tool")
-        if tool_record.permission == ToolPermission.BLOCKED:
+        permission, _ = effective_permission(tool_record, self._task_id(claims), lookup=self._overrides.get)
+        if permission == ToolPermission.BLOCKED:
             raise ToolBlockedError(f"tool {tool!r} is blocked")
+        if permission == ToolPermission.NEEDS_APPROVAL:
+            raise ToolBlockedError(f"tool {tool!r} requires approval")
 
         # 3. Validate arguments against JSON schema; refuse with no connector call and no evidence row.
         args_dict = dict(arguments or {})

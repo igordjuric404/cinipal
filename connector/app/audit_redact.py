@@ -97,6 +97,7 @@ ACTIVITY_ALLOWLIST: dict[str, frozenset[str]] = {
     "actions_ended": frozenset({"type", "reset", "pending_proposals"}),
     # Tool permission policy changes (M12-01, REQ-ADM-018)
     "tool_permissions_updated": frozenset({"type", "changes", "tool", "integration_key"}),
+    "permission_checked": frozenset({"type", "stage", "decision", "permission", "tool", "source"}),
     # Investigation events
     "agent_started": frozenset({
         "type", "session_id", "container", "auth", "api_key_source",

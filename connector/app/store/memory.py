@@ -2,6 +2,8 @@
 
 import threading
 
+from tools.overrides import InMemoryToolOverrides
+
 from .db import DEFAULT_ORG_ID, DEFAULT_ORG_NAME, now_utc
 
 
@@ -23,6 +25,7 @@ class MemoryDatabase:
             }
         }
         self.investigations: dict[str, dict] = {}
+        self.tool_overrides = InMemoryToolOverrides()
         self.sessions: dict[str, dict] = {}
         self.proposals: dict[str, dict] = {}
         self.events: list[dict] = []

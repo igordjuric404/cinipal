@@ -19,13 +19,14 @@ and take effect as soon as callers supply `task_id`.
 """
 
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from enum import Enum
 import threading
 from typing import Any
 import uuid
 
+from tools.policy_resolve import TaskOverride, can_set_override, effective_permission as resolve_tool_permission
 from tools.registry import (
     DEFAULT_ORG_ID,
     ToolKind,
@@ -79,6 +80,7 @@ class CheckResult:
     permission: ToolPermission = ToolPermission.BLOCKED
     tool_kind: ToolKind | None = None
     actor_id: str | None = None
+    source: str = "org_default"
 
     @property
     def allowed(self) -> bool:
@@ -102,6 +104,7 @@ class CheckResult:
             "reason": self.reason,
             "task_id": self.task_id,
             "actor": self.actor_id,
+            "source": self.source,
         }
 
 
@@ -320,13 +323,20 @@ def effective_permission(
     if tool_default is None or not candidate_ids:
         return ToolPermission.BLOCKED
 
+    selected = _matching_policy(candidate_ids, cleaned_org, task_id, policies)
+    return selected[0] if selected else tool_default
+
+
+def _matching_policy(
+    candidate_ids: tuple[str, ...], org_id: str, task_id: str | None, policies: Any,
+) -> tuple[ToolPermission, str] | None:
     cleaned_task = str(task_id).strip() if task_id is not None else ""
     task_matches: dict[str, ToolPermission] = {}
     org_matches: dict[str, ToolPermission] = {}
 
-    for raw_row in _extract_policy_rows(policies, cleaned_org):
+    for raw_row in _extract_policy_rows(policies, org_id):
         row_org, row_tool, row_scope, row_scope_id, row_perm = _normalize_row(raw_row)
-        if row_org != cleaned_org or row_tool not in candidate_ids:
+        if row_org != org_id or row_tool not in candidate_ids:
             continue
         if cleaned_task and row_scope is PolicyScope.TASK and row_scope_id == cleaned_task:
             task_matches[row_tool] = row_perm
@@ -335,11 +345,36 @@ def effective_permission(
 
     for cid in candidate_ids:
         if cid in task_matches:
-            return task_matches[cid]
+            return task_matches[cid], "task_policy"
     for cid in candidate_ids:
         if cid in org_matches:
-            return org_matches[cid]
-    return tool_default
+            return org_matches[cid], "org_policy"
+    return None
+
+
+def _gate_permission(
+    record: ToolRecord | None,
+    default: ToolPermission,
+    selected: tuple[ToolPermission, str] | None,
+    override_task_id: str | None,
+    override_lookup: Callable[[ToolRecord, str], TaskOverride | None] | None,
+) -> tuple[ToolPermission, str]:
+    if record is None:
+        return selected or (default, "org_default")
+    override = override_lookup(record, override_task_id) if override_lookup and override_task_id else None
+    resolved, source = resolve_tool_permission(record, override_task_id, lookup=lambda _record, _task: override)
+    if override and source == "task_override" and (
+        selected is None or can_set_override(selected[0], resolved, override.set_by_role)
+    ):
+        return resolved, source
+    if selected is None or record.permission is ToolPermission.BLOCKED:
+        return record.permission, "org_default"
+    return selected
+
+
+def org_policy_for_tool(tool: ToolRecord, policies: Any) -> ToolPermission | None:
+    selected = _matching_policy((tool.id, tool.name), tool.org_id, None, policies)
+    return selected[0] if selected else None
 
 
 def allows(
@@ -461,33 +496,6 @@ def _resolve_tool_metadata(
     return None, None, str(tool)
 
 
-def _has_explicit_always_allow_row(
-    candidate_ids: tuple[str, ...],
-    org_id: str,
-    task_id: str | None,
-    policies: Any,
-) -> bool:
-    """True when an org or task policy row explicitly sets `always_allow` for `candidate_ids`."""
-    cleaned_task = str(task_id).strip() if task_id is not None else ""
-    task_matches: dict[str, ToolPermission] = {}
-    org_matches: dict[str, ToolPermission] = {}
-    for raw_row in _extract_policy_rows(policies, org_id):
-        row_org, row_tool, row_scope, row_scope_id, row_perm = _normalize_row(raw_row)
-        if row_org != org_id or row_tool not in candidate_ids:
-            continue
-        if cleaned_task and row_scope is PolicyScope.TASK and row_scope_id == cleaned_task:
-            task_matches[row_tool] = row_perm
-        elif row_scope is PolicyScope.ORG and row_scope_id is None:
-            org_matches[row_tool] = row_perm
-    for cid in candidate_ids:
-        if cid in task_matches:
-            return task_matches[cid] is ToolPermission.ALWAYS_ALLOW
-    for cid in candidate_ids:
-        if cid in org_matches:
-            return org_matches[cid] is ToolPermission.ALWAYS_ALLOW
-    return False
-
-
 def _check_connection_state(
     connection: Any,
     connection_store: Any,
@@ -602,6 +610,8 @@ def check(
     action_args: Mapping[str, Any] | None = None,
     approval_record: Mapping[str, Any] | None = None,
     event_sink: Callable[[dict[str, Any]], None] | None = None,
+    override_task_id: str | None = None,
+    override_lookup: Callable[[ToolRecord, str], TaskOverride | None] | None = None,
 ) -> CheckResult:
     """Single write-decision authority enforced at `request`, `approve`, and `run` (M03-03).
 
@@ -613,8 +623,10 @@ def check(
     parsed_stage = validate_stage(stage)
     cleaned_org = str(org_id or "").strip()
     cleaned_task = str(task_id).strip() if task_id is not None and str(task_id).strip() else None
+    source = "unknown_tool"
 
     def _emit(res: CheckResult) -> CheckResult:
+        res = replace(res, source=source)
         if event_sink is not None:
             event_sink(res.to_event_data())
         return res
@@ -648,18 +660,9 @@ def check(
             )
         )
 
-    # Check M03-01 registry permission and M03-02 effective permission (fail closed).
-    if record is not None and record.permission is ToolPermission.BLOCKED:
-        perm = ToolPermission.BLOCKED
-    else:
-        perm = effective_permission(
-            tool,
-            cleaned_task,
-            cleaned_org,
-            policies=policies,
-            registry=registry,
-        )
-
+    selected = _matching_policy(candidate_ids, cleaned_org, cleaned_task, policies)
+    perm, source = _gate_permission(record, tool_default, selected, override_task_id, override_lookup)
+    explicit_allow = source != "org_default"
     actor_id, actor_deny = _check_actor_state(actor, parsed_stage, cleaned_org)
 
     if perm is ToolPermission.BLOCKED:
@@ -765,9 +768,7 @@ def check(
                     actor_id=actor_id,
                 )
             )
-        if tool_kind is ToolKind.WRITE and not _has_explicit_always_allow_row(
-            candidate_ids, cleaned_org, cleaned_task, policies
-        ):
+        if tool_kind is ToolKind.WRITE and not explicit_allow:
             return _emit(
                 CheckResult(
                     decision=PolicyDecision.NEEDS_APPROVAL,
@@ -812,9 +813,7 @@ def check(
 
     # PolicyStage.RUN
     if perm is ToolPermission.ALWAYS_ALLOW:
-        if tool_kind is ToolKind.WRITE and not _has_explicit_always_allow_row(
-            candidate_ids, cleaned_org, cleaned_task, policies
-        ):
+        if tool_kind is ToolKind.WRITE and not explicit_allow:
             perm = ToolPermission.NEEDS_APPROVAL
         else:
             return _emit(
@@ -868,6 +867,8 @@ def agent_visible_tools(
     policies: Any = None,
     registry: Any = None,
     kind: ToolKind | str | None = None,
+    override_task_id: str | None = None,
+    override_lookup: Callable[[ToolRecord, str], TaskOverride | None] | None = None,
 ) -> list[ToolRecord]:
     """Return tools visible to the agent for `(org_id, task_id)`, excluding all blocked tools (GOV-005)."""
     if registry is None:
@@ -877,15 +878,8 @@ def agent_visible_tools(
         return []
     visible: list[ToolRecord] = []
     for row in registry.list_tools(cleaned_org, kind=kind):
-        if row.permission is ToolPermission.BLOCKED:
-            continue
-        perm = effective_permission(
-            row,
-            task_id,
-            cleaned_org,
-            policies=policies,
-            registry=registry,
-        )
+        selected = _matching_policy((row.id, row.name), cleaned_org, task_id, policies)
+        perm, _ = _gate_permission(row, row.default_permission, selected, override_task_id, override_lookup)
         if perm is ToolPermission.BLOCKED:
             continue
         visible.append(row)
