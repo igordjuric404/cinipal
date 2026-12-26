@@ -625,8 +625,11 @@ def root_cause_message(
             else:
                 lines.append(f"• `{comp}`: {why}")
         ruled_blocks = [DIVIDER, _section("cinipal_root_cause_ruled_out", "\n".join(lines))]
-    # Reserve space for the issue link, feedback, and the legacy ruled-out block.
-    room = MAX_MESSAGE_BLOCKS - len(blocks) - len(ruled_blocks) - 2
+    # Reserve space for the issue link, feedback, reinvestigate, and ruled-out blocks.
+    extra = 2  # feedback actions + possible issue accessory
+    if investigation_id:
+        extra += 1  # reinvestigate
+    room = MAX_MESSAGE_BLOCKS - len(blocks) - len(ruled_blocks) - extra
     blocks.extend((evidence_blocks + head_blocks[1:])[:room])
     blocks.extend(ruled_blocks)
     blocks.append(feedback_actions_block(investigation_id, session_id))
