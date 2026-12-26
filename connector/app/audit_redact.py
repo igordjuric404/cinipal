@@ -84,12 +84,12 @@ ACTIVITY_ALLOWLIST: dict[str, frozenset[str]] = {
     "action_proposed": frozenset({"type", "message_ts", "allowed", "action", "target", "param_names", "policy_reason"}),
     "action_approved": frozenset({"type", "click_source", "policy_reason"}),
     "action_rejected": frozenset({"type", "policy_reason"}),
-    "action_executed": frozenset({"type", "action", "target", "http_status", "param_names", "policy_reason"}),
+    "action_executed": frozenset({"type", "action", "target", "http_status", "param_names", "policy_reason", "identity"}),
     "action_failed": frozenset({
-        "type", "action", "target", "http_status", "param_names", "error_kind", "policy_reason",
+        "type", "action", "target", "http_status", "param_names", "error_kind", "policy_reason", "identity",
     }),
     "action_unknown": frozenset({
-        "type", "action", "target", "http_status", "param_names", "error_kind", "policy_reason",
+        "type", "action", "target", "http_status", "param_names", "error_kind", "policy_reason", "identity",
     }),
     "action_click_after_end": frozenset({"type", "approve", "click_source"}),
     "action_click_refused": frozenset({"type", "approve", "source", "click_source"}),
@@ -103,6 +103,7 @@ ACTIVITY_ALLOWLIST: dict[str, frozenset[str]] = {
     # Tool permission policy changes (M12-01, REQ-ADM-018)
     "tool_permissions_updated": frozenset({"type", "changes", "tool", "integration_key"}),
     "permission_checked": frozenset({"type", "stage", "decision", "permission", "tool", "source"}),
+    "write_refused": frozenset({"type", "reason", "stage", "identity"}),
     # Investigation events
     "agent_started": frozenset({
         "type", "session_id", "container", "auth", "api_key_source",

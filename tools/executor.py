@@ -82,6 +82,9 @@ class ActionExecutor:
         """Send the action once. Raises ActionNotSentError when it was refused; a transport error passes."""
         if not action_id or not self._is_approved(action_id):
             raise ActionNotSentError("the action has no approval")
+        base_url = config.get("base_url")
+        if not isinstance(base_url, str) or not base_url:
+            raise ActionNotSentError("the connection has no base URL")
         tool = self._write_tool(plugin_id, tool_name)
         templates = self._header_templates(tool, config)
         try:
@@ -90,7 +93,7 @@ class ActionExecutor:
             raise ActionNotSentError(str(exc)) from None
         return self._send(
             "POST",
-            f"{str(config['base_url']).rstrip('/')}/admin/fix/{tool.metadata['path']}",
+            f"{base_url.rstrip('/')}/admin/fix/{tool.metadata['path']}",
             body=json.dumps(dict(params)).encode(),
             headers={"Content-Type": "application/json", "X-Approved-By": approved_by, "X-Proposal-Id": action_id},
             injection=injection,

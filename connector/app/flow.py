@@ -21,8 +21,9 @@ from typing import Any, Callable
 from slack_sdk import WebClient
 
 from common.alert_filters import channel_pattern_matches, default_channel_pattern
-from connectors.demo import ensure_builtin_connections_for_store
-from connectors.store import PostgresConnectionStore
+from connectors.demo import DEFAULT_ORDERS_SYNC_URL, ensure_builtin_connections_for_store
+from connectors.store import ConnectionRecord, DestinationNotApprovedError, PostgresConnectionStore
+from secrets_store import SecretStore
 from secrets_store.store import secret_repo_for_store
 from tools.executor import ActionExecutor, ActionNotSentError
 from tools.inject import write_credential_state
@@ -76,7 +77,7 @@ from .tasks import TaskManager
 from .workflow import WorkflowRuntime, dispatch_external_write, turn_container_name
 
 PREFIX = os.environ.get("INCIDENT_CHANNEL_PREFIX", "inc-")
-ORDERS_SYNC_URL = os.environ.get("ORDERS_SYNC_URL", "http://orders-sync:8080")
+ORDERS_SYNC_URL = DEFAULT_ORDERS_SYNC_URL
 ALERT_WAIT_SECONDS = 20
 MAX_RESULT_BYTES = 64 * 1024  # of a fix response, kept in action_history
 STATUS_MIN_GAP = 2.0  # seconds between two status updates
@@ -155,6 +156,7 @@ class Flow:
         policy_store=None,
         connection_store=None,
         sleep: Callable[[float], None] = time.sleep,
+        secret_store: SecretStore | None = None,
     ):
         self.client = client
         self.bot_user_id = bot_user_id
@@ -168,10 +170,11 @@ class Flow:
         self.org_id = org_id
         self.outbound = OutboundClient(self.store, org_id)
         self.actor_client = actor_client
+        self.secret_store = secret_store
         self.tool_registry = tool_registry or registry_for_store(self.store)
         self.tool_overrides = overrides_for_store(self.store)
         if tool_registry is None:
-            ensure_builtin_connections_for_store(self.store, org_id)
+            ensure_builtin_connections_for_store(self.store, org_id, secret_store=self.secret_store)
             seed_builtin_tools(self.tool_registry, org_id)
         self.policy_store = policy_store or policy_store_for_store(self.store)
         if policy_store is None:
@@ -1332,6 +1335,8 @@ class Flow:
                 kind=ToolKind.WRITE,
                 override_task_id=cid,
                 override_lookup=self.tool_overrides.get,
+                connection_store=self.connection_store,
+                has_write_credential=self._has_write_credential,
             )
         ]
         input_obj = {
@@ -1523,6 +1528,8 @@ class Flow:
                         req_check.to_event_data(),
                         investigation_id=inv_id,
                     )
+                    if req_check.reason.startswith("connection_"):
+                        self.events.add(cid, "write_refused", req_check.to_event_data(), investigation_id=inv_id)
                     self.update_summary(
                         cid,
                         status_ts,
@@ -1757,23 +1764,28 @@ class Flow:
                 return row
         return action_name
 
-    def _connection_state(self, tool) -> dict | None:
-        """The tool's M02 connection as it is now, with its write credential state, for M03."""
+    def _connection_for_tool(self, tool) -> ConnectionRecord | None:
         connection_id = getattr(tool, "connection_id", None)
         if self.connection_store is None or not connection_id:
             return None
-        conn = self.connection_store.get_connection(str(connection_id), org_id=self.org_id)
-        if conn is None:
-            return None  # policy.check looks it up and reports connection_not_found
-        names = self._action_executor().secret_names(conn.plugin, tool.name, {"base_url": ORDERS_SYNC_URL})
-        return {
-            "org_id": conn.org_id,
-            "status": conn.status,
-            "write_enabled": conn.write_enabled,
-            "credential_state": write_credential_state(
-                secret_repo_for_store(self.store), self.org_id, str(connection_id), names
-            ),
-        }
+        return self.connection_store.get_connection(str(connection_id), org_id=self.org_id)
+
+    @staticmethod
+    def _fix_connection_config(connection: ConnectionRecord | None) -> dict:
+        if connection is None:
+            return {"base_url": ORDERS_SYNC_URL}
+        config = dict(connection.config)
+        if connection.plugin == "orders-sync":
+            config.setdefault("headers", {"Authorization": "Bearer $.load.TOKEN"})
+        return config
+
+    def _write_credential_state(self, tool, conn: ConnectionRecord) -> str | None:
+        names = self._action_executor().secret_names(conn.plugin, tool.name, self._fix_connection_config(conn))
+        repo = self.secret_store.repo if self.secret_store is not None else secret_repo_for_store(self.store)
+        return write_credential_state(repo, self.org_id, conn.id, names)
+
+    def _has_write_credential(self, tool, conn: ConnectionRecord) -> bool:
+        return self.secret_store is not None and self._write_credential_state(tool, conn) == "active"
 
     def _check_policy(
         self,
@@ -1788,9 +1800,17 @@ class Flow:
         approved: bool | None = None,
         approval_record: dict | None = None,
         log_event: bool = True,
+        connection: ConnectionRecord | None = None,
     ) -> CheckResult:
         """Run the single M03-03 policy.check authority for `stage`."""
         tool = self._resolve_tool_for_plan(plan)
+        conn = connection if connection is not None else self._connection_for_tool(tool)
+        has_write_credential = None
+        connection_state = conn
+        if conn is not None and getattr(tool, "kind", None) is ToolKind.WRITE:
+            state = self._write_credential_state(tool, conn)
+            has_write_credential = self.secret_store is not None and state == "active"
+            connection_state = {**conn.public_dict(), "credential_state": "revoked" if state == "revoked" else None}
         res = policy_check(
             stage,
             tool,
@@ -1799,8 +1819,9 @@ class Flow:
             actor=actor,
             policies=self.policy_store,
             registry=self.tool_registry,
-            connection=self._connection_state(tool),
+            connection=connection_state,
             connection_store=self.connection_store,
+            has_write_credential=has_write_credential,
             stored_permission=stored_permission,
             approved=approved,
             action_args={"action": plan.get("action"), "target": plan.get("service"), "params": plan.get("params")},
@@ -1815,18 +1836,7 @@ class Flow:
 
     def _request_action_for_plan(self, plan: dict, *, task_id: str | None = None) -> ToolPermission:
         """Check registry and policy effective permission for the demo write tool behind this fix plan."""
-        tool = self._resolve_tool_for_plan(plan)
-        res = policy_check(
-            "request",
-            tool,
-            self.org_id,
-            task_id=task_id,
-            policies=self.policy_store,
-            registry=self.tool_registry,
-            connection_store=self.connection_store,
-            override_task_id=task_id,
-            override_lookup=self.tool_overrides.get,
-        )
+        res = self._check_policy("request", plan, cid=task_id or "", task_id=task_id, log_event=False)
         if res.denied:
             raise ToolBlockedError(res.tool_id or plan.get("action"), self.org_id)
         return res.permission
@@ -1877,6 +1887,12 @@ class Flow:
                 log_event=False,
             )
             if approve_check.denied:
+                if approve_check.reason.startswith("connection_"):
+                    self.events.add(
+                        p["channel"], "write_refused",
+                        {**approve_check.to_event_data(), "proposal_id": proposal_id},
+                        investigation_id=p.get("investigation_id"),
+                    )
                 if not actor.has_role() or not actor.can_approve:
                     self.ephemeral(
                         p["channel"], user_id, self._refusal_message(actor, action="approve actions")
@@ -1996,6 +2012,7 @@ class Flow:
     def _action_executor(self) -> ActionExecutor:
         return ActionExecutor(
             org_id=self.org_id, send=self.outbound.request, is_approved=self._is_approved_action,
+            secret_store=self.secret_store,
         )
 
     def _run_actor(self, user_id: str) -> ActorResult:
@@ -2045,8 +2062,11 @@ class Flow:
 
         param_names = sorted(plan["params"].keys()) if isinstance(plan.get("params"), dict) else []
         executor = self._action_executor()
-        connection_config = {"base_url": ORDERS_SYNC_URL}
-        placeholders = executor.placeholders("orders-sync", plan["action"], connection_config)
+        tool = self._resolve_tool_for_plan(plan)
+        connection = self._connection_for_tool(tool)
+        connection_config = self._fix_connection_config(connection)
+        plugin_id = connection.plugin if connection is not None else "orders-sync"
+        placeholders = executor.placeholders(plugin_id, plan["action"], connection_config)
         exec_ctx = self._action_audit_context(
             cid, inv_id, approver_id=user_id,
             credential_used=", ".join(placeholders) or "orders_sync_internal",  # names, never values
@@ -2062,9 +2082,28 @@ class Flow:
             approved=stored_row["state"] == "approved",
             approval_record=stored_row,
             log_event=False,
+            connection=connection,
         )
-        if run_check.denied or not plan["runnable"]:
-            reason = run_check.reason if run_check.denied else "invalid_approval_request"
+        exec_ctx.update(identity=run_check.identity, permission=run_check.permission.value)
+        reason = run_check.reason if run_check.denied else None
+        if reason is None and not plan["runnable"]:
+            reason = "invalid_approval_request"
+        if reason is None and self.connection_store is not None:
+            if connection is None or stored_row["connection_id"] not in (None, connection.id):
+                reason = "connection_not_found"
+            elif not connection_config.get("base_url"):
+                reason = "connection_missing_base_url"
+            else:
+                try:
+                    self.connection_store.require_destination(self.org_id, connection.id, connection_config["base_url"])
+                except (DestinationNotApprovedError, ValueError):
+                    reason = "connection_destination_not_approved"
+        if reason is not None:
+            if reason.startswith("connection_"):
+                self.events.add(
+                    cid, "write_refused", {**exec_ctx, "reason": reason, "proposal_id": proposal_id},
+                    investigation_id=inv_id,
+                )
             self.events.add(
                 cid,
                 "action_blocked",
@@ -2122,8 +2161,11 @@ class Flow:
                 response = executor.execute(
                     action_id=proposal_id,
                     approved_by=user_id,
-                    connection_id=stored_row["connection_id"] or demo_connection_id(plan["service"]),
-                    plugin_id="orders-sync",
+                    connection_id=(
+                        connection.id if connection is not None
+                        else stored_row["connection_id"] or demo_connection_id(plan["service"])
+                    ),
+                    plugin_id=plugin_id,
                     config=connection_config,
                     tool_name=plan["action"],
                     params=plan["params"],

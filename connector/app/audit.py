@@ -26,6 +26,7 @@ LEGACY_IMPORT_SOURCE = "events.jsonl"
 EVENT_MAP: dict[str, tuple[str, str, str]] = {
     "fix_proposed": ("action", "action_proposed", "agent"),
     "fix_blocked": ("action", "action_blocked", "system"),
+    "write_refused": ("policy", "write_refused", "system"),
     "fix_approved": ("action", "action_approved", "user"),
     "fix_denied": ("action", "action_rejected", "user"),
     "fix_executed": ("action", "action_executed", "system"),
@@ -142,7 +143,7 @@ PAYLOAD_KEYS = frozenset({
 
 _NO_CHANGE_TYPES = frozenset({
     "fix_blocked", "fix_denied", "fix_click_after_end", "fix_click_rejected", "proposal_after_end",
-    "follow_up_denied", "access_denied", "approval_refused", "action_blocked", "policy_blocked",
+    "follow_up_denied", "access_denied", "approval_refused", "action_blocked", "policy_blocked", "write_refused",
 })
 _SOURCE_BY_TRIGGER = {
     "alert": "alert", "judge": "alert",
