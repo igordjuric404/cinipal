@@ -404,6 +404,10 @@
         "revert_plan": {
           "type": "string"
         },
+        "rollback_first": {
+          "type": "boolean",
+          "description": "True when the proposed action is the registered rollback that precedes a deployment-type fix."
+        },
         "expected_outcome": {
           "type": "string",
           "description": "What should change if the fix works."

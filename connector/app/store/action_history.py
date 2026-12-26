@@ -181,6 +181,23 @@ def insert(store, row: dict) -> None:
         insert_in_transaction(conn, row)
 
 
+def record_pending_result(store, org_id: str, proposal_id: str, result: dict) -> None:
+    """Keep the receipt in private action history while a successful write awaits verification."""
+    clean = _without_nul(result)
+    if store.is_memory:
+        with store.db.lock:
+            for row in store.db.action_history:
+                if row["org_id"] == org_id and row["proposal_id"] == proposal_id and row.get("outcome") == "pending":
+                    row["result"] = clean
+                    return
+        return
+    with store.connection() as conn:
+        conn.execute(
+            "UPDATE action_history SET result = %s WHERE org_id = %s AND action_id = %s AND outcome = 'pending'",
+            (Jsonb(clean), org_id, proposal_id),
+        )
+
+
 def list_action_history(store, org_id: str, *, proposal_id: str | None = None) -> list[dict]:
     """Rows of one org, oldest first. The caller must check that the reader is an admin."""
     if store.is_memory:
@@ -233,7 +250,7 @@ def _derive_status(audit_rows: list[dict], proposal: dict | None) -> str:
             continue
         if act == "action_executed":
             out = ev.get("outcome")
-            if out == "unknown":
+            if out in ("unknown", "partially_applied"):
                 status = "unknown"
             elif out in ("failed", "not_applied"):
                 status = "failed"

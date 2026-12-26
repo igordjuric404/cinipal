@@ -7,10 +7,11 @@ import os
 import subprocess
 import threading
 from collections import deque
-from typing import Callable
+from typing import Callable, Collection
 
 from .backends import DailyTurnCounter, normalize_backend
 from .injection import wrap_turn_input
+from .kb import knowledge_search_token
 from .messages import redact
 from tools.tokens import mint_turn_token
 
@@ -36,6 +37,15 @@ def turn_context(org_id: str | None, investigation_id: str | None):
         yield
     finally:
         _turn_binding.reset(tok)
+
+
+_blocked_reads_provider: Callable[[str, str | None], list[str]] | None = None
+
+
+def set_blocked_reads_provider(provider: Callable[[str, str | None], list[str]] | None) -> None:
+    """`provider(incident_id, investigation_id)` names the read tools an admin blocked."""
+    global _blocked_reads_provider
+    _blocked_reads_provider = provider
 
 
 def container_name(incident_id: str, turn: str, n: int) -> str:
@@ -82,6 +92,7 @@ def docker_command(
     volume: str | None = None,
     *,
     role: str | None = None,
+    blocked_reads: Collection[str] = (),
 ) -> list[str]:
     cmd = [
         "docker", "run", "--rm", "-i",
@@ -97,12 +108,14 @@ def docker_command(
     ]
     if role:
         cmd.extend(["-e", "AGENT_ROLE"])
-    cmd.extend([
-        "-v", f"{volume or state_volume(incident_id)}:/state",
-        # Feature B: the knowledge base volume, read-only for every turn (only a click writes to it).
-        "-v", f"{KB_VOLUME}:/kb:ro",
-        IMAGE, turn,
-    ])
+    if blocked_reads:
+        cmd.extend(["-e", "CINIPAL_BLOCKED_READS"])
+    # Feature B: the knowledge base volume, read-only for every turn (only a click writes to it).
+    kb_mount = ["-v", f"{KB_VOLUME}:/kb:ro"]
+    if "kb-read" in blocked_reads:
+        # An empty folder. cinipal-knowledge then needs its token from the environment.
+        kb_mount = ["--tmpfs", "/kb:ro,size=1m", "-e", "KNOWLEDGE_SEARCH_TOKEN"]
+    cmd.extend(["-v", f"{volume or state_volume(incident_id)}:/state", *kb_mount, IMAGE, turn])
     return cmd
 
 
@@ -141,6 +154,16 @@ def run_turn(incident_id: str, turn: str, input_obj: dict, on_line: Callable[[di
     elif not env.get("CINIPAL_TOOLS_TOKEN"):
         env["CINIPAL_TOOLS_TOKEN"] = ""
 
+    blocked_reads: list[str] = []
+    if _blocked_reads_provider is not None:
+        try:
+            blocked_reads = _blocked_reads_provider(incident_id, effective_inv)
+        except Exception as e:  # never start a turn with a tool an admin may have blocked
+            return {"type": "cinipal_result", "ok": False, "error": f"could not read tool permissions: {redact(e)}"}
+    env["CINIPAL_BLOCKED_READS"] = ",".join(blocked_reads)
+    if "kb-read" in blocked_reads:
+        env["KNOWLEDGE_SEARCH_TOKEN"] = knowledge_search_token()
+
     if env.get("AGENT_MODE") != "replay":
         try:
             backend = normalize_backend(env.get("AGENT_BACKEND"))
@@ -156,7 +179,8 @@ def run_turn(incident_id: str, turn: str, input_obj: dict, on_line: Callable[[di
 
     try:
         proc = subprocess.Popen(
-            docker_command(incident_id, turn, name, volume, role=role), env=env, text=True,
+            docker_command(incident_id, turn, name, volume, role=role, blocked_reads=blocked_reads),
+            env=env, text=True,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=1,
         )
     except OSError as e:

@@ -388,7 +388,7 @@ class TaskManager:
         def draft(_step_run: dict) -> dict:
             proposal_id = task["payload"]["proposal_id"]
             self.flow.runbooks.draft(task["payload"]["channel"], exec_info["fix"], exec_info["user_id"],
-                                     draft_key=proposal_id, workflow_id=workflow_id)
+                                     draft_key=proposal_id, workflow_id=workflow_id, investigation_id=task["investigation_id"])
             return {"ok": True}
 
         return self._step(task, workflow_id, "draft_runbook", draft, is_safe=True, lease_epoch=lease_epoch)
@@ -424,6 +424,9 @@ class TaskManager:
     def resume(self) -> None:
         """Pick up every open task. Called once at start, after DBOS runs and the judge is set."""
         self.flow.expire_approvals()
+        for row in store_proposals.list_proposals(self.store, self.org_id, state=ActionState.RUNNING):
+            if self.fix_task(row["id"]) is None:
+                self.flow.reconcile_interrupted_fix(row["id"], f"fix-{row['id']}")
         for row in store_proposals.list_proposals(self.store, self.org_id, state=ActionState.NEEDS_APPROVAL):
             if self.fix_task(row["id"]) is None:  # proposed before this version
                 self.park_fix(row["slack_channel_id"], row["investigation_id"], row["id"])
@@ -461,6 +464,12 @@ class TaskManager:
         return any(self._alive(i) for i in ids if i)
 
     def _lost(self, task: dict) -> None:
+        if task["kind"] == "verify":
+            outcome = self.flow.reconcile_interrupted_fix(task["payload"]["proposal_id"], fix_workflow_id(task))
+            if outcome is not None:
+                error = "reconcile_required" if outcome in ("unknown", "partially_applied") else "verification interrupted"
+                self.finish(task["id"], "failed", error=error, outcome=outcome)
+                return
         if self.finish(task["id"], "failed", error="the worker stopped and the run cannot be resumed"):
             self.flow.fail(
                 task["payload"]["channel"],

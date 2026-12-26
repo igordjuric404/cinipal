@@ -3,6 +3,8 @@
 # Usage: cinipal-logs <logql> [--since 30m] [--limit 100]
 set -euo pipefail
 
+[[ ",${CINIPAL_BLOCKED_READS:-}," != *",cinipal-logs,"* ]] || { echo "refused: cinipal-logs is blocked by an admin" >&2; exit 2; }
+
 usage() { echo "usage: cinipal-logs <logql> [--since 30m] [--limit 100]" >&2; exit 2; }
 [[ $# -ge 1 ]] || usage
 

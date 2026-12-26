@@ -69,6 +69,8 @@ def _norm_dispatch(row: dict) -> dict:
         "lease_epoch": int(row["lease_epoch"]),
         "status": row["status"],
         "http_status": row.get("http_status"),
+        "response_hash": row.get("response_hash"),
+        "request_not_sent": row.get("request_not_sent", False),
         "outcome_detail": row.get("outcome_detail"),
         "dispatched_at": row["dispatched_at"],
         "recorded_at": row.get("recorded_at"),
@@ -183,13 +185,13 @@ def release_investigation_lease(
                 or int(existing["lease_epoch"]) != int(lease_epoch)
             ):
                 return False
-            del store.db.investigation_leases[investigation_id]
+            existing["expires_at"] = now_utc()
             return True
 
     with store.connection() as conn:
         cur = conn.execute(
             """
-            DELETE FROM investigation_leases
+            UPDATE investigation_leases SET expires_at = LEAST(expires_at, now())
             WHERE org_id = %s AND investigation_id = %s AND worker_id = %s AND lease_epoch = %s
             """,
             (org_id, investigation_id, worker_id, lease_epoch),
@@ -247,6 +249,8 @@ def _check_lease_in_tx(
     worker_id: str | None,
     lease_epoch: int | None,
     ts: datetime,
+    *,
+    exclusive: bool = False,
 ) -> None:
     if lease_epoch is None:
         return
@@ -255,8 +259,7 @@ def _check_lease_in_tx(
         SELECT worker_id, lease_epoch, expires_at
         FROM investigation_leases
         WHERE org_id = %s AND investigation_id = %s
-        FOR SHARE
-        """,
+        """ + ("FOR UPDATE" if exclusive else "FOR SHARE"),
         (org_id, investigation_id),
     ).fetchone()
     if (
@@ -763,6 +766,8 @@ def claim_action_dispatch(
                     raise KeyError(f"action_id {action_id!r} belongs to another org")
                 st = existing["status"]
                 if st == "dispatched":
+                    if lease_epoch is not None and existing["lease_epoch"] == lease_epoch:
+                        raise StaleWorkerError(f"action dispatch {action_id!r} is already in flight")
                     existing["status"] = "unknown"
                     existing["outcome_detail"] = "reconcile_required: prior dispatch has no recorded outcome"
                     existing["recorded_at"] = ts
@@ -791,11 +796,11 @@ def claim_action_dispatch(
 
     with store.connection() as conn:
         with conn.transaction():
-            _check_lease_in_tx(conn, org_id, investigation_id, worker_id, lease_epoch, ts)
+            _check_lease_in_tx(conn, org_id, investigation_id, worker_id, lease_epoch, ts, exclusive=True)
             existing = conn.execute(
                 """
                 SELECT action_id, org_id, investigation_id, workflow_id, step_run_id,
-                       worker_id, lease_epoch, status, http_status, outcome_detail,
+                       worker_id, lease_epoch, status, http_status, outcome_detail, response_hash, request_not_sent,
                        dispatched_at, recorded_at
                 FROM action_dispatches
                 WHERE action_id = %s
@@ -808,6 +813,8 @@ def claim_action_dispatch(
                     raise KeyError(f"action_id {action_id!r} belongs to another org")
                 st = existing["status"]
                 if st == "dispatched":
+                    if lease_epoch is not None and existing["lease_epoch"] == lease_epoch:
+                        raise StaleWorkerError(f"action dispatch {action_id!r} is already in flight")
                     updated = conn.execute(
                         """
                         UPDATE action_dispatches
@@ -816,7 +823,7 @@ def claim_action_dispatch(
                             recorded_at = %s
                         WHERE action_id = %s AND org_id = %s
                         RETURNING action_id, org_id, investigation_id, workflow_id, step_run_id,
-                                  worker_id, lease_epoch, status, http_status, outcome_detail,
+                                  worker_id, lease_epoch, status, http_status, outcome_detail, response_hash, request_not_sent,
                                   dispatched_at, recorded_at
                         """,
                         (ts, action_id, org_id),
@@ -860,6 +867,8 @@ def record_action_dispatch_outcome(
     *,
     status: str,
     http_status: int | None = None,
+    response_hash: str | None = None,
+    request_not_sent: bool = False,
     outcome_detail: str | None = None,
     worker_id: str | None = None,
     lease_epoch: int | None = None,
@@ -877,8 +886,12 @@ def record_action_dispatch_outcome(
             _check_lease_in_memory(
                 store.db, org_id, row["investigation_id"], worker_id or row["worker_id"], lease_epoch, ts
             )
+            if row["status"] != "dispatched":
+                return _norm_dispatch(row)
             row["status"] = status
             row["http_status"] = http_status
+            row["response_hash"] = response_hash
+            row["request_not_sent"] = request_not_sent
             row["outcome_detail"] = outcome_detail
             row["recorded_at"] = ts
             return _norm_dispatch(row)
@@ -886,7 +899,7 @@ def record_action_dispatch_outcome(
     with store.connection() as conn:
         with conn.transaction():
             existing = conn.execute(
-                "SELECT investigation_id, worker_id FROM action_dispatches WHERE org_id = %s AND action_id = %s FOR UPDATE",
+                "SELECT * FROM action_dispatches WHERE org_id = %s AND action_id = %s",
                 (org_id, action_id),
             ).fetchone()
             if existing is None:
@@ -894,19 +907,27 @@ def record_action_dispatch_outcome(
             _check_lease_in_tx(
                 conn, org_id, str(existing["investigation_id"]), worker_id or existing["worker_id"], lease_epoch, ts
             )
+            existing = conn.execute(
+                "SELECT * FROM action_dispatches WHERE org_id = %s AND action_id = %s FOR UPDATE",
+                (org_id, action_id),
+            ).fetchone()
+            if existing["status"] != "dispatched":
+                return _norm_dispatch(existing)
             row = conn.execute(
                 """
                 UPDATE action_dispatches
                 SET status = %s,
                     http_status = %s,
+                    response_hash = %s,
+                    request_not_sent = %s,
                     outcome_detail = %s,
                     recorded_at = %s
                 WHERE org_id = %s AND action_id = %s
                 RETURNING action_id, org_id, investigation_id, workflow_id, step_run_id,
-                          worker_id, lease_epoch, status, http_status, outcome_detail,
+                          worker_id, lease_epoch, status, http_status, outcome_detail, response_hash, request_not_sent,
                           dispatched_at, recorded_at
                 """,
-                (status, http_status, outcome_detail, ts, org_id, action_id),
+                (status, http_status, response_hash, request_not_sent, outcome_detail, ts, org_id, action_id),
             ).fetchone()
     return _norm_dispatch(row)
 
@@ -923,7 +944,7 @@ def get_action_dispatch(store, org_id: str, action_id: str) -> dict | None:
         row = conn.execute(
             """
             SELECT action_id, org_id, investigation_id, workflow_id, step_run_id,
-                   worker_id, lease_epoch, status, http_status, outcome_detail,
+                   worker_id, lease_epoch, status, http_status, outcome_detail, response_hash, request_not_sent,
                    dispatched_at, recorded_at
             FROM action_dispatches
             WHERE org_id = %s AND action_id = %s

@@ -13,13 +13,15 @@ from pathlib import PurePosixPath
 
 from slack_sdk.errors import SlackApiError
 
-from . import kb
-from .messages import MAX_SECTION, redact
+from . import access, kb
+from .actor import org_user_id
+from .messages import MAX_SECTION, redact, status_message
 from .store import (
     CHAT_PROPOSAL_KINDS,
     InvalidProposalTransitionError,
     ProposalStaleError,
     investigations,
+    instructions,
     knowledge,
     knowledge_proposals,
 )
@@ -271,16 +273,26 @@ class KnowledgeProposals:
         proposal_payload: dict,
         *,
         asked_by: str = "",
+        personal_owner_id: str | None = None,
     ) -> dict | None:
         """Create a `proposed` row from an `ask` turn output without writing any file."""
         if not isinstance(proposal_payload, dict):
             return None
         kind = str(proposal_payload.get("kind") or "").strip()
+        if personal_owner_id is not None:
+            if not org_user_id(personal_owner_id):
+                raise ValueError("Link your Slack account to Cinipal before changing personal instructions.")
+            kind = "guidance_edit"
         if kind not in CHAT_PROPOSAL_KINDS:
             return None
         raw_path = str(proposal_payload.get("path") or "").strip()
         body = redact(str(proposal_payload.get("body") or "")).replace("\r\n", "\n")
         title = redact(str(proposal_payload.get("title") or "")).strip()[:200]
+        if personal_owner_id is not None:
+            if not body.strip():
+                raise ValueError("Say what Cinipal should do from now on.")
+            raw_path = f"personal/{personal_owner_id}.md"
+            title = "Replace your personal instructions"
         if not raw_path or not body.strip():
             return None
         try:
@@ -290,10 +302,21 @@ class KnowledgeProposals:
         if knowledge.infer_kind(rel_path) == "memory":
             return None
 
-        existing = knowledge.get_published_document(self.store, self.org_id, rel_path)
-        base_sha = existing["sha256"] if existing else None
-        old_body = knowledge.get_published_document_body(self.store, self.org_id, rel_path) if existing else None
-        diff = knowledge_proposals.compute_unified_diff(old_body, body, path=rel_path)
+        metadata = {"asked_by": asked_by, "thread_ts": thread_ts}
+        layer = "personal" if personal_owner_id else "org_guidance" if rel_path == "CINIPAL.md" else None
+        if layer:
+            if kind != "guidance_edit":
+                return None
+            instructions.validate(layer, body)
+            old_body = instructions.get(self.store, self.org_id, layer, personal_owner_id)
+            base_sha = knowledge.sha256_text(old_body) if old_body is not None else None
+            metadata.update(instruction_layer=layer, owner_id=personal_owner_id)
+        else:
+            existing = knowledge.get_published_document(self.store, self.org_id, rel_path)
+            base_sha = existing["sha256"] if existing else None
+            old_body = knowledge.get_published_document_body(self.store, self.org_id, rel_path) if existing else None
+            metadata["expect_new"] = existing is None
+        diff = knowledge_proposals.compute_unified_diff(None if personal_owner_id else old_body, body, path=rel_path)
 
         prop = knowledge_proposals.create_proposal(
             self.store,
@@ -307,7 +330,7 @@ class KnowledgeProposals:
             base_sha256=base_sha,
             investigation_id=investigation_id,
             slack_channel_id=cid,
-            metadata={"asked_by": asked_by, "thread_ts": thread_ts, "expect_new": existing is None},
+            metadata=metadata,
         )
         msg = proposal_message(prop)
         ts = None
@@ -426,7 +449,9 @@ class KnowledgeProposals:
             created.append(prop)
         return created
 
-    def _may_decide(self, body: dict, cid: str, user_id: str) -> tuple[bool, str, bool]:
+    def _may_decide(
+        self, body: dict, user_id: str, *, owner_id: str | None = None, require_admin: bool = False,
+    ) -> tuple[bool, str, bool]:
         """Only an Org member or higher (and never a bot) may approve or reject a proposal."""
         team_id = (body.get("team") or {}).get("id") or (body.get("user") or {}).get("team_id") or ""
         user, actor, why = self.flow.resolve_slack_actor(user_id, team_id=team_id)
@@ -437,6 +462,10 @@ class KnowledgeProposals:
                 return False, "the user is a bot", False
             if not actor.has_role() or not actor.can_approve:
                 return False, self.flow._refusal_message(actor, action="approve knowledge proposals"), True
+        if owner_id and (actor is None or actor.user_id != owner_id):
+            return False, "Only the linked account owner can decide this instruction change.", True
+        if require_admin and not (actor or access.approval_actor(user_id)).has_role({"admin"}):
+            return False, "Only an organization admin can approve changes to CINIPAL.md.", True
         return True, "", False
 
     def on_click(self, body: dict, what: str) -> None:
@@ -455,7 +484,11 @@ class KnowledgeProposals:
             return
 
         channel = (body.get("channel") or {}).get("id")
-        if prop["kind"] == "memory" and (channel != prop["slack_channel_id"] or not channel):
+        layer = prop["metadata"].get("instruction_layer")
+        if (prop["kind"] == "memory" or layer) and (channel != prop["slack_channel_id"] or not channel):
+            return
+        if layer == "personal" and user_id != prop["metadata"].get("asked_by"):
+            self.flow.ephemeral(cid, user_id, "Only the requester can decide this personal instruction change.")
             return
 
         if what == "download":
@@ -505,7 +538,11 @@ class KnowledgeProposals:
             )
             return
 
-        allowed, why, send_ephemeral = self._may_decide(body, cid, user_id)
+        allowed, why, send_ephemeral = self._may_decide(
+            body, user_id,
+            owner_id=prop["metadata"].get("owner_id") if layer == "personal" else None,
+            require_admin=layer == "org_guidance" and what == "approve",
+        )
         if not allowed:
             if send_ephemeral and cid and user_id:
                 self.flow.ephemeral(cid, user_id, why)
@@ -570,7 +607,11 @@ class KnowledgeProposals:
                     investigation_id=approved.get("investigation_id"),
                 )
                 return
-            line = f"Published to `{published['target_path']}` (approved by <@{user_id}>)."
+            if layer:
+                label = "Personal instructions" if layer == "personal" else "CINIPAL.md"
+                line = f"{label} saved. The updated instructions will apply to your next session."
+            else:
+                line = f"Published to `{published['target_path']}` (approved by <@{user_id}>)."
             if ts and cid:
                 self.flow.update_quiet(cid, ts, proposal_message(published, decision=line))
             self.flow.events.add(
@@ -587,6 +628,11 @@ class KnowledgeProposals:
                 },
                 investigation_id=published.get("investigation_id"),
             )
+            if layer and cid and prop["metadata"].get("thread_ts"):
+                try:
+                    self.flow.reply(cid, prop["metadata"]["thread_ts"], status_message(line))
+                except Exception as e:
+                    print(f"instruction confirmation post failed: {redact(e)}", flush=True)
 
     def _decide_memory(self, prop, what, who, source, *, ts=None, on_publishing=None) -> dict:
         if what == "approve":

@@ -169,8 +169,8 @@ def test_postmortem_schema_enums_match_the_renderer():
 def test_flow_runs_fixes_through_the_action_executor_only():
     tree = ast.parse((ROOT / "connector" / "app" / "flow.py").read_text())
     functions = {n.name: ast.unparse(n) for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
-    assert "executor.execute(" in functions["_send_fix"]
-    source = "\n".join(functions[name] for name in ("execute", "run_execute_fix_step", "_send_fix"))
+    assert "executor.execute(" in functions["_send_fix_under_lease"]
+    source = "\n".join(functions[name] for name in ("execute", "run_execute_fix_step", "_send_fix", "_send_fix_under_lease"))
     assert "urllib" not in source and "self.outbound" not in source and "/admin/fix" not in source
 def test_kb_alert_front_matter_names_only_grafana_rules():
     titles = set()

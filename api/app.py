@@ -10,8 +10,8 @@ connector process) waits on decision D7.
 from datetime import datetime
 from typing import Callable
 
-from fastapi import Depends, FastAPI
-from fastapi.responses import JSONResponse
+from fastapi import Depends, FastAPI, Request
+from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel
 
 from .auth import (
@@ -21,7 +21,9 @@ from .auth import (
     require_key,
     revoke_api_key,
 )
-from .errors import register_error_handlers
+from .errors import ApiError, ErrorCode, register_error_handlers
+from .investigations import InMemoryInvestigationRepository
+from .mcp import build_mcp_tool_registry, handle_mcp_jsonrpc
 
 # The event log under /api/v0 is the legacy surface and is marked beta with this header.
 BETA_HEADER = "X-Cinipal-Beta"
@@ -33,10 +35,17 @@ class CreateApiKeyRequest(BaseModel):
     scopes: list[str] | None = None
 
 
+class StartInvestigationRequest(BaseModel):
+    source: str | None = None
+    alertId: str | None = None
+    labels: dict[str, str] | None = None
+
+
 def create_app(
     events=None,
     *,
     auth_store=None,
+    investigation_repo: InMemoryInvestigationRepository | None = None,
     org_id: str = "00000000-0000-0000-0000-000000000001",
     clock: Callable[[], datetime] | None = None,
 ) -> FastAPI:
@@ -98,8 +107,86 @@ def create_app(
         def list_knowledge_files(principal=Depends(kb_dep)):
             return {"files": [], "actor_user_id": principal.user.id}
 
+        inv_repo = investigation_repo or InMemoryInvestigationRepository()
+
+        @app.post("/api/v1/investigations", status_code=202)
+        def start_investigation(body: StartInvestigationRequest, principal=Depends(rest_dep)):
+            return inv_repo.start_investigation(
+                org_id,
+                source=body.source,
+                alert_id=body.alertId,
+                labels=body.labels,
+                created_by_key_id=principal.key_id,
+                now=clock() if clock else None,
+            )
+
+        @app.get("/api/v1/investigations")
+        def list_investigations(
+            request: Request,
+            startTime: str | None = None,
+            endTime: str | None = None,
+            cursor: str | None = None,
+            limit: int = 20,
+            principal=Depends(rest_dep),
+        ):
+            label_filters = {
+                k[len("label.") :]: v
+                for k, v in request.query_params.items()
+                if k.startswith("label.") and len(k) > len("label.")
+            }
+            return inv_repo.list_investigations(
+                org_id,
+                start_time=startTime,
+                end_time=endTime,
+                label_filters=label_filters,
+                cursor=cursor,
+                limit=limit,
+                now=clock() if clock else None,
+            )
+
+        @app.get("/api/v1/investigations/{canvas_id}")
+        def get_investigation(canvas_id: str, principal=Depends(rest_dep)):
+            return inv_repo.get_investigation(org_id, canvas_id)
+
         @app.get("/mcp/v2/ping")
         def mcp_ping(principal=Depends(mcp_dep)):
             return {"ok": True, "key_kind": principal.key_kind}
+
+        mcp_registry = build_mcp_tool_registry(inv_repo)
+
+        def _require_mcp_transport_key(request: Request):
+            try:
+                principal = mcp_dep(request)
+            except ApiError as exc:
+                if exc.code == ErrorCode.permission_denied:
+                    raise ApiError(
+                        ErrorCode.unauthenticated,
+                        "MCP endpoint requires a Bearer kind=mcp key.",
+                    ) from None
+                raise
+            return principal
+
+        @app.post("/mcp/v2")
+        async def mcp_v2_post(request: Request, principal=Depends(_require_mcp_transport_key)):
+            payload = await request.json()
+            result = handle_mcp_jsonrpc(payload, registry=mcp_registry, org_id=org_id)
+            return JSONResponse(result)
+
+        @app.get("/mcp/v2")
+        def mcp_v2_get():
+            return JSONResponse(
+                {
+                    "error": {
+                        "code": ErrorCode.invalid_argument.value,
+                        "message": "GET /mcp/v2 is not supported; use stateless POST /mcp/v2.",
+                    }
+                },
+                status_code=405,
+                headers={"Allow": "POST"},
+            )
+
+        @app.api_route("/mcp/v2/", methods=["GET", "POST"])
+        def mcp_v2_trailing_slash():
+            return RedirectResponse(url="/mcp/v2", status_code=307)
 
     return app

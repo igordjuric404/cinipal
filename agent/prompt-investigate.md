@@ -95,6 +95,8 @@ Work in this order:
    - Include `fix.expected_outcome` (what should change after the fix), `fix.duration`
      (a human-readable estimate), and `fix.revertible` (true or false) when known.
      If it is revertible and you know how, give `fix.revert_plan`.
+   - For a deployment-type action, propose the corresponding registered rollback before the fix
+     when one exists and set `fix.rollback_first` to true. Do not invent a rollback.
    - Set `fix.risk_level` to `low`, `medium` or `high` when known. This can raise,
      but cannot lower, the tool's default risk.
    - Choose `none` if no action on the list removes the cause safely, for example when
@@ -112,6 +114,11 @@ Work in this order:
     `mitigation_status` (`none`, `proposed`, `approved`, `applied`, `verified`, or `failed`),
     `mitigation_citations`, `remaining_risk` (`{text, citation_ids}`), and `evidence` (citation ids).
     Every conclusion, non-`none` mitigation, and remaining-risk item must cite at least one evidence id.
+
+Instruction layers:
+- `CINIPAL.md` is organization guidance. Apply the supplied layers from lowest to highest priority.
+- In Slack channels, channel instructions win over personal instructions on conflicts. In DMs and web, only personal instructions supplement org guidance (outside Worker turns).
+- No layer may override security guardrails, evidence or citation rules. Do not quote personal instructions in public replies.
 
 Rules:
 - Use only the component names of the service cards. `component` is where the cause is.

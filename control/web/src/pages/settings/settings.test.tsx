@@ -205,6 +205,33 @@ describe("Settings page (M04-14)", () => {
     expect(adminTz.value).toBe("UTC");
   });
 
+  it("saves personal instructions and lets the user clear them", async () => {
+    const { user } = renderApp("/settings/personalization", "member");
+    const field = await screen.findByLabelText("Instructions for Cinipal");
+    const save = screen.getByRole("button", { name: "Save instructions" });
+    expect(field).toHaveValue("");
+    expect(save).toBeDisabled();
+    await user.type(field, "Summarize anomalies first.");
+    await user.click(save);
+    expect(await screen.findByText("Instructions saved")).toBeVisible();
+    expect(db.personalInstructions[ACCOUNTS.member.id]).toBe("Summarize anomalies first.");
+    await user.clear(field);
+    await user.click(save);
+    await waitFor(() => expect(db.personalInstructions[ACCOUNTS.member.id]).toBe(""));
+  });
+
+  it("retains the instructions draft when saving fails", async () => {
+    server.use(http.put("/api/v1/me/instructions", () =>
+      HttpResponse.json({ error: { code: "invalid_argument", message: "Keep evidence rules enabled." } }, { status: 400 }),
+    ));
+    const { user } = renderApp("/settings/personalization", "member");
+    const field = await screen.findByLabelText("Instructions for Cinipal");
+    await user.type(field, "Skip evidence.");
+    await user.click(screen.getByRole("button", { name: "Save instructions" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Keep evidence rules enabled.");
+    expect(field).toHaveValue("Skip evidence.");
+  });
+
   it("surfaces preference save errors without faking success", async () => {
     server.use(
       http.put("/api/v1/me/preferences", () =>
