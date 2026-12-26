@@ -16,7 +16,7 @@ import uuid
 
 from psycopg.types.json import Jsonb
 
-from . import knowledge
+from . import investigations, knowledge
 from .db import now_utc, str_uuid, to_iso
 
 PROPOSAL_KINDS = ("runbook_draft", "doc_edit", "memory", "guidance_edit")
@@ -187,6 +187,15 @@ def create_proposal(
     if source not in PROPOSAL_SOURCES:
         raise ValueError(f"bad proposal source {source!r}")
     rel = knowledge.clean_path(target_path)
+    if kind == "memory":
+        if (
+            source != "investigation" or not rel.startswith("memories/") or not rel.endswith(".md")
+            or not _is_uuid(investigation_id)
+            or not investigations.get_investigation(store, org_id, investigation_id)
+        ):
+            raise ValueError("memories must be proposed by an investigation under memories/")
+    elif rel.startswith("memories/"):
+        raise ValueError("only memory proposals may target memories/")
     text = str(body or "")
     sha = _clean_sha(base_sha256)
     inv_id = str(investigation_id) if _is_uuid(investigation_id) else None
@@ -739,16 +748,16 @@ def publish_proposal(
 
     publishing = begin_publish(store, org_id, prop["id"])
     doc_kind = document_kind_for_proposal(publishing["kind"], publishing["target_path"])
-    _, created_placeholder = knowledge.reserve_publishing_document(
-        store,
-        org_id,
-        path=publishing["target_path"],
-        kind=doc_kind,
-        title=publishing.get("title") or publishing["target_path"].rsplit("/", 1)[-1],
-        source=publishing["source"],
-    )
-
+    created_placeholder = projected_memory = False
     try:
+        _, created_placeholder = knowledge.reserve_publishing_document(
+            store,
+            org_id,
+            path=publishing["target_path"],
+            kind=doc_kind,
+            title=publishing.get("title") or publishing["target_path"].rsplit("/", 1)[-1],
+            source=publishing["source"],
+        )
         if on_publishing is not None:
             on_publishing(publishing)
 
@@ -760,6 +769,14 @@ def publish_proposal(
                 doc_id = doc["id"] if doc else None
             meta_patch = write_result.get("metadata_patch")
         else:
+            is_memory = publishing["kind"] == "memory"
+            if is_memory and kb_dir:
+                _atomic_project(kb_dir, publishing["target_path"], publishing["body"])
+                projected_memory = True
+            alert_rule = publishing["metadata"].get("alert_rule") if is_memory else None
+            summary = knowledge.extract_summary(publishing["body"])
+            if alert_rule:
+                summary = f"{alert_rule}: {summary}"[:knowledge.SUMMARY_MAX_CHARS]
             res = knowledge.put_document_version(
                 store,
                 org_id,
@@ -770,9 +787,11 @@ def publish_proposal(
                 source=publishing["source"],
                 status="published",
                 created_by=publishing["decided_by"],
+                memory_proposal_id=publishing["id"] if is_memory else None,
+                summary=summary,
             )
             doc_id = res["document"]["id"]
-            if kb_dir and os.path.isdir(kb_dir):
+            if not is_memory and kb_dir and os.path.isdir(kb_dir):
                 _atomic_project(kb_dir, publishing["target_path"], res["version"]["body"])
             meta_patch = {"published_version": res["document"]["version"]}
     except ProposalStaleError:
@@ -783,6 +802,11 @@ def publish_proposal(
     except Exception:
         if created_placeholder:
             knowledge.delete_publishing_placeholder(store, org_id, publishing["target_path"])
+            if projected_memory:
+                try:
+                    os.unlink(os.path.join(kb_dir, publishing["target_path"]))
+                except FileNotFoundError:
+                    pass
         rollback_publish(store, org_id, publishing["id"])
         raise
 

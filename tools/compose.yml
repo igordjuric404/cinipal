@@ -7,6 +7,8 @@ services:
       dockerfile: tools/Dockerfile
     container_name: cinipal-tools
     restart: unless-stopped
+    # The same uid as the web app, so it can read the mode 600 key-encryption key.
+    user: "1000:1000"
     cap_drop:
       - ALL
     security_opt:
@@ -28,6 +30,11 @@ services:
       TOOLS_TOKEN_SECRET: ${TOOLS_TOKEN_SECRET:-cinipal-dev-tool-token-secret}
       TOOLS_EGRESS_ALLOW_LIST: ${TOOLS_EGRESS_ALLOW_LIST:-lgtm,localhost,127.0.0.1}
       CINIPAL_DEFAULT_ORG_ID: ${CINIPAL_DEFAULT_ORG_ID:-00000000-0000-4000-8000-000000000001}
+      CINIPAL_KMS_KEY_ID: ${CINIPAL_KMS_KEY_ID:-}
+      CINIPAL_KEK_PATH: /run/secrets/cinipal_kek
+    volumes:
+      # The tool server adds MCP auth headers itself (M02-14). As in control/compose.yml.
+      - ${CINIPAL_KEK_FILE:-/dev/null}:/run/secrets/cinipal_kek:ro
     depends_on:
       postgres:
         condition: service_healthy

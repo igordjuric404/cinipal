@@ -25,6 +25,7 @@ from connectors.demo import DEFAULT_ORDERS_SYNC_URL, ensure_builtin_connections_
 from connectors.store import ConnectionRecord, DestinationNotApprovedError, PostgresConnectionStore
 from secrets_store import SecretStore
 from secrets_store.store import secret_repo_for_store
+from tools.decision_stats import DecisionStore, answer_decision_count_question
 from tools.executor import ActionExecutor, ActionNotSentError
 from tools.inject import write_credential_state
 from tools.overrides import overrides_for_store
@@ -40,7 +41,7 @@ from tools.registry import (
 
 from . import (
     access, actions, agent, approvals, audit, budget, calls, caps, causal, kb, limits, metering, parallel_tests,
-    scratchpad, verify,
+    retention, scratchpad, verify,
 )
 from . import agent as agent_mod
 from . import messages as M
@@ -206,6 +207,7 @@ class Flow:
         self.summary_ts: dict[str, str] = {}  # channel id -> ts of the single agent summary message
         self.summary_lines: dict[str, str] = {}  # channel id -> latest text shown in the summary message
         self.scratchpad_retries: set[tuple[str, str]] = set()  # (channel_id, turn) marked for one retry
+        self.decision_store = DecisionStore()  # M12-12: triage decision counts for chat queries
         # Channels whose judge incident ended (judge.py) -> the text that replaces their fix buttons.
         self.ended_channels: dict[str, str] = {}
         # Set by main.py (judge.agent_failed): called with the channel id when the investigate
@@ -1080,6 +1082,23 @@ class Flow:
             "text": str(linked.get("text") or "")[:20000],
         }
 
+    def memory_input(self, *queries: str | None) -> list[dict]:
+        memories = {}
+        try:
+            for query in filter(None, queries):
+                for hit in store_knowledge.search_documents(self.store, self.org_id, query, kind="memory"):
+                    path = hit["path"]
+                    if path in memories:
+                        continue
+                    body = store_knowledge.get_published_document_body(self.store, self.org_id, path)
+                    if body:
+                        memories[path] = {"path": path, "title": hit["title"], "text": body[:4000]}
+                    if len(memories) == 5:
+                        return list(memories.values())
+        except Exception as e:
+            print(f"memory lookup failed: {M.redact(e)}", flush=True)
+        return list(memories.values())
+
     def run_incident(self, cid: str, name: str) -> None:
         judge_user = self.get_judge_starter(cid) if self.get_judge_starter else None
         actor = None
@@ -1367,10 +1386,14 @@ class Flow:
         linked_runbook = self.linked_runbook_input(alert_text)
         if linked_runbook:
             input_obj["linked_runbook"] = linked_runbook
+        memories = self.memory_input(alert_name)
+        if memories:
+            input_obj["memories"] = memories
         self.events.add(cid, "investigate_input", {
             "alert_rule": alert_name,
             "linked_runbook_path": linked_runbook.get("path") if linked_runbook else None,
             "linked_runbook_text": linked_runbook.get("text") if linked_runbook else "",
+            "memories": memories,
         }, investigation_id=inv_id)
         result = self.agent_turn(cid, "investigate", status_ts, input_obj,
                                  investigation_id=inv_id)
@@ -1526,7 +1549,8 @@ class Flow:
             )
             if body.get("memory_candidates"):
                 self.knowledge_proposals.propose_memories_from_investigation(
-                    cid, inv_id, body["memory_candidates"]
+                    cid, inv_id, body["memory_candidates"], root_cause_ts=rc_ts,
+                    alert_rule=self.alert_name_for_investigation(cid, inv_id),
                 )
             return {
                 "ok": True,
@@ -3049,7 +3073,32 @@ class Flow:
         if not question:
             res = {"ok": False, "error": "empty question"}
             problem = "Ask me something after the mention, for example: why not just restart?"
+        elif (
+            getattr(self, "retention", None) is not None and self.retention.is_swept(cid)
+        ) or retention.RetentionManager(self.events).is_swept(cid):
+            self.update_quiet(cid, reply_ts, M.ask_problem_message(retention.RETENTION_DELETED_MESSAGE))
+            self.events.add(cid, "ask_retention_deleted", {"ts": ts, "reply_ts": reply_ts})
+            return
         else:
+            decision_reply = answer_decision_count_question(
+                question,
+                store=self.decision_store,
+                org_id=self.org_id,
+            )
+            if decision_reply is not None:
+                self.update(cid, reply_ts, decision_reply["answer"])
+                self.events.add(
+                    cid,
+                    "ask_answered",
+                    {
+                        "ts": ts,
+                        "reply_ts": reply_ts,
+                        "elapsed_s": round(time.time() - t0, 2),
+                        "result": {"answer": decision_reply["answer"], "evidence": []},
+                    },
+                    investigation_id=investigation_id,
+                )
+                return
             def make_input() -> dict | None:
                 session_id = self.sessions.get(cid)
                 if not session_id:
@@ -3060,6 +3109,9 @@ class Flow:
                 alert_name = self.alert_name_for_investigation(cid, investigation_id)
                 if alert_name:
                     input_obj["alert_name"] = alert_name
+                memories = self.memory_input(question, alert_name)
+                if memories:
+                    input_obj["memories"] = memories
                 return input_obj
 
             res = self.run_agent(

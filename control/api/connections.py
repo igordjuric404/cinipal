@@ -4,15 +4,17 @@ from __future__ import annotations
 
 import logging
 import uuid
+from functools import partial
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Request, Response
 from pydantic import BaseModel, Field
 
 from api.errors import ApiError, ErrorCode
 from app.audit import tool_permissions_updated_event
 from app.store.audit import insert_audit_events
 from connectors.health import check_connections, health_badge, health_period_s
+from connectors.mcp import McpHostNotAllowedError, require_allowed_host
 from connectors.service import ConnectionValidationError
 from connectors.store import (
     ConnectionConflictError,
@@ -25,14 +27,20 @@ from connectors.store import (
 )
 from secrets_store import SecretStoreError, redact_text
 from secrets_store.store import secret_repo_for_store
+from tools.mcp_auth import OAUTH, McpAuthError, OAuthSecrets
+from tools.mcp_oauth import FLOW_TTL_S, finish_flow, start_flow
 
 from ..authz import require
+from ..security import new_token
 from ..store import User
 from .slack_actor import require_connector_service_key
 
 log = logging.getLogger("cinipal.control")
 router = APIRouter(prefix="/connections")
 internal_router = APIRouter()
+oauth_callback_router = APIRouter()
+OAUTH_CALLBACK_PATH = "/auth/mcp-oauth/callback"
+OAUTH_COOKIE = "cinipal_mcp_oauth"
 INTERNAL_HEALTH_PATH = "/api/v1/internal/connections/health"
 
 
@@ -415,3 +423,64 @@ def revoke_connection_credentials(
         "status": "credentials_revoked",
         "revoked_count": revoked_count,
     }
+
+
+def _require_ui(request: Request) -> None:
+    """OAuth is started by a person in the web app, never with a key or token (REQ-MCP-026)."""
+    principal = getattr(request.state, "principal", None)
+    if request.headers.get("authorization") is not None or getattr(principal, "session_id", None) is None:
+        raise ApiError(ErrorCode.permission_denied, "OAuth can be started from the web app only.")
+
+
+@router.post("/{connection_id}/oauth/start")
+def start_mcp_oauth(connection_id: str, request: Request, response: Response,
+                    user: User = Depends(require("connections.manage"))):
+    """Begin the authorization-code flow of an MCP connection; the browser opens the returned URL."""
+    _require_ui(request)
+    store, service = _connection_parts(request)
+    row = _get_connection(store, user.org_id, connection_id)
+    auth = row.config.get("auth") or {}
+    if row.plugin != "mcp" or auth.get("type") != OAUTH:
+        raise ApiError(ErrorCode.precondition_failed, "This connection does not use OAuth.")
+    settings = request.app.state.settings
+    browser_token = new_token()
+    try:
+        require_allowed_host(store, user.org_id, row.config["url"])
+        url = start_flow(
+            org_id=user.org_id,
+            connection_id=row.id,
+            server_url=row.config["url"],
+            scope=auth.get("scope"),
+            redirect_uri=settings.public_url + OAUTH_CALLBACK_PATH,
+            browser_token=browser_token,
+            secrets=OAuthSecrets(service.secret_store, user.org_id, row.id),
+            flows=request.app.state.mcp_oauth_flows,
+            check_url=partial(store.require_destination, user.org_id, row.id),
+        )
+    except PermissionError as exc:
+        raise ApiError(ErrorCode.precondition_failed,
+                       f"Approve this destination for the connection first: {redact_text(str(exc))}") from None
+    except (McpAuthError, McpHostNotAllowedError) as exc:
+        raise ApiError(ErrorCode.precondition_failed, str(exc)) from None
+    # Lax: the authorization server sends the browser back cross-site, without the strict session cookie.
+    response.set_cookie(OAUTH_COOKIE, browser_token, path=OAUTH_CALLBACK_PATH, max_age=FLOW_TTL_S,
+                        secure=settings.secure_cookies, httponly=True, samesite="lax")
+    return {"authorization_url": url}
+
+
+@oauth_callback_router.get(OAUTH_CALLBACK_PATH)
+def finish_mcp_oauth(request: Request, state: str = "", code: str = "", error: str = ""):
+    """Where the authorization server sends the browser. The one-time state and cookie identify the flow."""
+    flow = request.app.state.mcp_oauth_flows.take(state, request.cookies.get(OAUTH_COOKIE, ""))
+    if flow is None:
+        raise ApiError(ErrorCode.invalid_argument, "This authorization has expired or is not yours. Start again.")
+    if error or not code:
+        raise ApiError(ErrorCode.precondition_failed, "The authorization server did not grant access.")
+    store, service = _connection_parts(request)
+    try:
+        finish_flow(flow, code, OAuthSecrets(service.secret_store, flow.org_id, flow.connection_id),
+                    check_url=partial(store.require_destination, flow.org_id, flow.connection_id))
+    except (McpAuthError, PermissionError) as exc:
+        raise ApiError(ErrorCode.precondition_failed, redact_text(str(exc))) from None
+    result = service.check_health(flow.org_id, flow.connection_id)
+    return {"connection_id": flow.connection_id, "authorized": True, "healthy": result.ok}
