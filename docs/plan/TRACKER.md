@@ -47,7 +47,7 @@ then run `make plan`. Tickets that wait on an open decision are not listed as re
 
 ## Board
 
-**167 live tickets in 18 epics** (10 dropped). Requirements done: 552 of 632. todo: 19 · in-progress: 0 · review: 0 · blocked: 0 · needs-attention: 0 · done: 148 · dropped: 10
+**167 live tickets in 18 epics** (10 dropped). Requirements done: 558 of 632. todo: 18 · in-progress: 0 · review: 0 · blocked: 0 · needs-attention: 0 · done: 149 · dropped: 10
 
 | Epic | Title | Phase | Status | Tickets | todo | in progress | review | blocked | attention | done |
 |---|---|---|---|---|---|---|---|---|---|---|
@@ -58,7 +58,7 @@ then run `make plan`. Tickets that wait on an open decision are not listed as re
 | [M05](tickets/M05-alert-ingestion/EPIC.md) | Alert ingestion and triggers | 1 | todo | 5 | 0 | 0 | 0 | 0 | 0 | 5 |
 | [M06](tickets/M06-audit-redaction/EPIC.md) | Audit log and redaction before storage | 1 | todo | 9 | 0 | 0 | 0 | 0 | 0 | 9 |
 | [M07](tickets/M07-investigation-core/EPIC.md) | Investigation core v2 | 2 | todo | 10 | 4 | 0 | 0 | 0 | 0 | 6 |
-| [M08](tickets/M08-triage-on-call/EPIC.md) | Triage and primary on-call | 2 | todo | 12 | 9 | 0 | 0 | 0 | 0 | 3 |
+| [M08](tickets/M08-triage-on-call/EPIC.md) | Triage and primary on-call | 2 | todo | 12 | 8 | 0 | 0 | 0 | 0 | 4 |
 | [M09](tickets/M09-core-integrations/EPIC.md) | Core integrations | 2 | todo | 15 | 0 | 0 | 0 | 0 | 0 | 14 |
 | [M10](tickets/M10-knowledge/EPIC.md) | Knowledge v2 | 2 | todo | 17 | 2 | 0 | 0 | 0 | 0 | 15 |
 | [M11](tickets/M11-surfaces/EPIC.md) | Surfaces: REST, SSE, MCP, Slack v2 | 2 | todo | 14 | 2 | 0 | 0 | 0 | 0 | 12 |
@@ -80,14 +80,13 @@ See "Needs your attention" above and [DECISIONS.md](DECISIONS.md).
 
 - none
 
-### Ready to start (9: todo, every dependency done)
+### Ready to start (8: todo, every dependency done)
 
 - [M03-15](tickets/M03-policy-engine/M03-15-github-write-identity.md) P1 GitHub write identity
 - [M07-07](tickets/M07-investigation-core/M07-07-revisions-milestones.md) P1 Report revisions and milestones
 - [M07-09](tickets/M07-investigation-core/M07-09-follow-up-stop.md) P1 Follow-up on a thread and stop with findings
 - [M07-10](tickets/M07-investigation-core/M07-10-feedback.md) P1 Feedback on each investigation and report
 - [M08-04](tickets/M08-triage-on-call/M08-04-depth-modes.md) P1 Depth modes per filter level
-- [M08-08](tickets/M08-triage-on-call/M08-08-paging-adapters-and-digest.md) P1 Paging adapters, on-call roster and daily digest
 - [M10-16](tickets/M10-knowledge/M10-16-knowledge-bank-web-memories-feedback.md) P1 Knowledge Bank web views for memories and feedback
 - [M10-17](tickets/M10-knowledge/M10-17-skills-page-new-skill-editor.md) P1 Skills page with new-skill editor
 - [M11-11](tickets/M11-surfaces/M11-11-mcp-client-connection.md) P1 MCP client: connect, tools/list health, timeouts and auth methods
@@ -213,7 +212,7 @@ See "Needs your attention" above and [DECISIONS.md](DECISIONS.md).
 | [M08-05](tickets/M08-triage-on-call/M08-05-triage-turn.md) | Triage turn, outcomes and alert context | P1 | M | todo | M08-04 | 5 |
 | [M08-06](tickets/M08-triage-on-call/M08-06-verdicts-and-thread-replies.md) | Alert-thread replies, verdicts and corrections | P1 | M | todo | M08-05, M05-04 | 8 |
 | [M08-07](tickets/M08-triage-on-call/M08-07-duplicates-and-reuse.md) | Duplicate fires and shared root-cause reuse | P1 | S | todo | M08-06, M05-04 | 4 |
-| [M08-08](tickets/M08-triage-on-call/M08-08-paging-adapters-and-digest.md) | Paging adapters, on-call roster and daily digest | P1 | M | todo | M01-04, M02-03, M03-03, M08-01, M09-15 | 6 |
+| [M08-08](tickets/M08-triage-on-call/M08-08-paging-adapters-and-digest.md) | Paging adapters, on-call roster and daily digest | P1 | M | done | M01-04, M02-03, M03-03, M08-01, M09-15 | 6 |
 | [M08-09](tickets/M08-triage-on-call/M08-09-decision-and-close-gate.md) | Decision record and close-or-escalate gate | P1 | M | todo | M08-05, M08-08 | 8 |
 | [M08-10](tickets/M08-triage-on-call/M08-10-shadow-mode.md) | Shadow mode: Would close and Would escalate | P1 | S | todo | M03-08, M08-09 | 3 |
 | [M08-11](tickets/M08-triage-on-call/M08-11-escalation-criteria.md) | Escalation criteria with revisions | P1 | S | todo | M08-09, M01-01 | 2 |
@@ -394,3 +393,4 @@ Newest last. One line per change: date, who, what. Never delete lines.
 | 2026-12-26 | Cursor | M03-13 done (Audit retention, admin visibility and integration events) |
 | 2026-12-26 | Cursor | M03-14 done (Action history query API and actions view) |
 | 2026-12-26 | Cursor | M10-11 done (Postmortem triggers, requests and edit loop) |
+| 2026-12-26 | Cursor | M08-08 done (Paging adapters, on-call roster and daily digest) |

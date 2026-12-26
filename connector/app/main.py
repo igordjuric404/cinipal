@@ -30,6 +30,7 @@ from tools.registry import registry_for_store, seed_builtin_tools
 from tools.server import ToolServer
 
 from . import approval_schedule, kb, legacy_events, legacy_import, metering, retention, retention_schedule, setup_checklist, workflow
+from .paging import schedule as paging_schedule
 from .actor import actor_client_from_env
 from .alert_poller import AlertPollService, AlertPollSupervisor
 from .approvals_api import router as approvals_router
@@ -72,6 +73,20 @@ def require_knowledge_token(request: Request) -> None:
     token = provided.removeprefix("Bearer ").strip() if provided.startswith("Bearer ") else ""
     if not expected or not token or not hmac.compare_digest(token.encode(), expected.encode()):
         raise HTTPException(status_code=401, detail="unauthenticated")
+
+
+def _paging_token_loader(secret_store, org_id: str):
+    def load(connection: dict) -> str:
+        ref = (connection or {}).get("token_ref")
+        if not ref or secret_store is None:
+            return ""
+        try:
+            raw = secret_store.get_for_use(str(ref), "tool_server", org_id=org_id)
+        except Exception:
+            return ""
+        return raw.decode("utf-8") if isinstance(raw, (bytes, bytearray)) else str(raw)
+
+    return load
 
 
 def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=None, connection_store=None):
@@ -165,6 +180,7 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
         workflow.init_dbos(store.database_url)
         retention_schedule.start(store, flow.org_id)
         approval_schedule.start()
+        paging_schedule.start(store, flow.org_id, flow.post, token_loader=_paging_token_loader(write_secrets, org_id))
     flow.alert_poll_supervisor.start()
     flow.tasks.resume()
     flow.retention = retention.RetentionManager(events)

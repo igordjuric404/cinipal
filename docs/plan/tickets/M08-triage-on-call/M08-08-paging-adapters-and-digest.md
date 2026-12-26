@@ -3,7 +3,7 @@ id: M08-08
 title: Paging adapters, on-call roster and daily digest
 epic: M08
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M01-04, M02-03, M03-03, M08-01, M09-15]
 reqs: [REQ-WF-007, REQ-WF-012, REQ-WF-020, REQ-WF-021, REQ-ENG-012, REQ-VIS-160]
@@ -31,14 +31,14 @@ Connect the paging tool. Pages route to Cinipal first, and a person is paged onl
 
 ## Acceptance criteria
 
-- [ ] Pages route to Cinipal first, and a person is paged only on an escalation or on the timeout (WF-007).
-- [ ] A page with no Cinipal decision still reaches the person when the paging tool's timeout fires (ENG-012).
-- [ ] A page acknowledged, resolved or reassigned by a person is not changed by Cinipal (WF-012).
-- [ ] The adapter reads current on-call from the paging tool and the digest goes to that person (WF-020).
-- [ ] The digest runs at 09:00 Pacific by default and covers the previous 24 hours (WF-020).
-- [ ] The digest can also post to up to 10 extra channels, and rejects an 11th (WF-021).
-- [ ] Setup runs `test_connection()` first and creates an Investigate-only filter; it creates no Handle pages filter (VIS-160).
-- [ ] A write to the paging tool requires write access and an enabled policy (M08-01).
+- [x] Pages route to Cinipal first, and a person is paged only on an escalation or on the timeout (WF-007).
+- [x] A page with no Cinipal decision still reaches the person when the paging tool's timeout fires (ENG-012).
+- [x] A page acknowledged, resolved or reassigned by a person is not changed by Cinipal (WF-012).
+- [x] The adapter reads current on-call from the paging tool and the digest goes to that person (WF-020).
+- [x] The digest runs at 09:00 Pacific by default and covers the previous 24 hours (WF-020).
+- [x] The digest can also post to up to 10 extra channels, and rejects an 11th (WF-021).
+- [x] Setup runs `test_connection()` first and creates an Investigate-only filter; it creates no Handle pages filter (VIS-160).
+- [x] A write to the paging tool requires write access and an enabled policy (M08-01).
 
 ## Tests
 

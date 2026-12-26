@@ -74,13 +74,22 @@
         "properties": {
           "incident": {
             "type": "object",
-            "required": ["type", "status"],
+            "required": ["type"],
             "properties": {
               "type": {"type": "string", "enum": ["incident_reference", "incident"]},
               "status": {"type": "string", "enum": ["acknowledged", "resolved"]},
-              "resolution": {"type": "string"}
+              "resolution": {"type": "string"},
+              "escalation_level": {"type": "integer"},
+              "assignments": {"type": "array"}
             }
           }
+        }
+      },
+      "OnCallList": {
+        "type": "object",
+        "required": ["oncalls"],
+        "properties": {
+          "oncalls": {"type": "array"}
         }
       },
       "Service": {
@@ -143,6 +152,15 @@
         "operationId": "listServices",
         "responses": {
           "200": {"description": "OK", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ServiceList"}}}},
+          "401": {"description": "Unauthorized", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorResponse"}}}}
+        }
+      }
+    },
+    "/oncalls": {
+      "get": {
+        "operationId": "listOnCalls",
+        "responses": {
+          "200": {"description": "OK", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/OnCallList"}}}},
           "401": {"description": "Unauthorized", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorResponse"}}}}
         }
       }

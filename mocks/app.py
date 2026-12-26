@@ -331,7 +331,16 @@ def _build_pagerduty_app() -> FastAPI:
             )
         for inc in state["incidents"]:
             if inc["id"] == incident_id:
-                inc["status"] = body["incident"]["status"]
+                update = body["incident"]
+                if update.get("status"):
+                    inc["status"] = update["status"]
+                if "escalation_level" in update:
+                    inc["escalation_level"] = update["escalation_level"]
+                if "assignments" in update:
+                    inc["assignments"] = update["assignments"]
+                    inc["reassigned"] = True
+                if update.get("resolution"):
+                    inc["resolution"] = update["resolution"]
                 return _json_response({"incident": inc})
         return _json_response({"error": {"message": "Incident Not Found", "code": 2100}}, status_code=404)
 
@@ -350,6 +359,13 @@ def _build_pagerduty_app() -> FastAPI:
                 "more": offset + limit < len(items),
             }
         )
+
+    @app.get("/oncalls")
+    def list_oncalls(request: Request):
+        err = _check_auth(request)
+        if err:
+            return err
+        return _json_response({"oncalls": list(state.get("oncalls") or [])})
 
     return app
 

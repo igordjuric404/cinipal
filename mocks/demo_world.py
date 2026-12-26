@@ -146,11 +146,30 @@ def seed_pagerduty() -> dict[str, Any]:
                 "urgency": "high",
                 "created_at": "2026-12-25T17:30:00Z",
                 "service": {"id": "PDSVC02", "summary": "payment-webhook"},
+                "acknowledgements": [
+                    {"at": "2026-12-25T17:31:00Z", "acknowledger": {"id": "PDUSER1", "type": "user_reference"}},
+                ],
+                "assignments": [
+                    {"assignee": {"id": "PDUSER1", "summary": "Alex Chen", "type": "user_reference"}},
+                ],
             },
         ],
         "services": [
             {"id": "PDSVC01", "name": "orders-sync", "status": "critical"},
             {"id": "PDSVC02", "name": "payment-webhook", "status": "warning"},
+        ],
+        "oncalls": [
+            {
+                "escalation_level": 1,
+                "user": {
+                    "id": "PDUSER1",
+                    "summary": "Alex Chen",
+                    "email": "alex.chen@example.test",
+                    "type": "user",
+                },
+                "schedule": {"id": "PDSCHED1", "summary": "Primary on-call"},
+                "escalation_policy": {"id": "PDEP1", "summary": "orders-sync"},
+            },
         ],
     }
 
