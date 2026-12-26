@@ -1,0 +1,10 @@
+{
+  "name": "cinipal-query-parser",
+  "private": true,
+  "dependencies": {
+    "@grafana/lezer-logql": "0.4.2",
+    "@lezer/highlight": "1.2.3",
+    "@lezer/lr": "1.4.10",
+    "@prometheus-io/lezer-promql": "0.317.0"
+  }
+}

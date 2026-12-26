@@ -357,13 +357,17 @@ def _normalize_patterns(raw: Any) -> dict[str, bool]:
     raise AuditRedactionError(f"invalid audit.redaction.patterns config: {type(raw).__name__}")
 
 
-def load_redaction_patterns(config_path: str | Path | None = None) -> dict[str, bool]:
+def load_redaction_patterns(config_path: str | Path | None = None, *, required: bool = False) -> dict[str, bool]:
     """Load `audit.redaction.patterns` from YAML/JSON config file; defaults to all PII patterns on."""
     raw_path = config_path or os.environ.get("CINIPAL_AUDIT_CONFIG") or os.environ.get("CINIPAL_CONFIG_FILE")
     if not raw_path:
+        if required and not DEFAULT_PII_PATTERNS:
+            raise AuditRedactionError("built-in redaction rules unavailable")
         return dict(DEFAULT_PII_PATTERNS)
     path = Path(raw_path)
     if not path.is_file():
+        if required:
+            raise AuditRedactionError("redaction config unavailable")
         return dict(DEFAULT_PII_PATTERNS)
     text = path.read_text(encoding="utf-8")
     if path.suffix.lower() == ".json":
@@ -375,6 +379,8 @@ def load_redaction_patterns(config_path: str | Path | None = None) -> dict[str, 
     audit_cfg = doc.get("audit") or {}
     redaction_cfg = audit_cfg.get("redaction") if isinstance(audit_cfg, dict) else {}
     patterns_raw = redaction_cfg.get("patterns") if isinstance(redaction_cfg, dict) else None
+    if required and patterns_raw is None:
+        raise AuditRedactionError("redaction rules unavailable")
     return _normalize_patterns(patterns_raw)
 
 

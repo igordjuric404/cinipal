@@ -4,7 +4,7 @@ Every read call runs in strict order:
   1. Authenticate per-turn token (bound to org_id + investigation_id).
   2. Look up tool and permission (M02-01); refuse blocked or non-read tools with no evidence row.
   3. Validate arguments against the tool's JSON schema; refuse with no connector call and no evidence row.
-  4. Apply limits (time range cap, row limit cap, timeout cap).
+  4. Apply query guards and row/timeout limits.
   5. Inject read secrets only (M02-04, caller='tool_server'), check connection destinations (M02-03)
      and outbound egress allowlist (M17-07), then invoke the connector.
   6. Redact the result (injected secret scrubbing + M06-02 redaction) and compute SHA-256 of returned bytes.
@@ -14,24 +14,33 @@ Every read call runs in strict order:
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import os
-import urllib.error
-import urllib.parse
-import urllib.request
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Mapping
+from uuid import UUID
 
+import httpx
 import jsonschema
 
-from connector.app.audit_redact import redact_text
+from connector.app.audit_redact import load_redaction_patterns, redact_text
 from connector.app.store.ledger import add_evidence
 from connectors.store import ConnectionStoreBase
 from gateway.http import EgressConfig, EgressHTTPClient
 from secrets_store.store import SecretStore
 from tools.formatters import format_loki_response, format_prom_response, parse_since_seconds
+from tools.guards import (
+    MAX_TIMEOUT_S,
+    GuardRefusal,
+    configured_indices,
+    configured_range,
+    redact_for_forwarding,
+    require_query,
+    require_read_endpoint,
+)
 from tools.inject import resolve_read_headers
 from tools.registry import (
     ClassifiedBy,
@@ -70,11 +79,12 @@ class ConnectorCallError(ToolServerError):
 
 @dataclass(frozen=True)
 class ReadLimits:
-    max_range_s: int = 86400
+    max_range_s: int = field(default_factory=configured_range)
     max_limit: int = 200
     default_limit: int = 100
-    max_timeout_s: float = 20.0
-    default_timeout_s: float = 20.0
+    max_timeout_s: float = MAX_TIMEOUT_S
+    default_timeout_s: float = MAX_TIMEOUT_S
+    max_indices: int = field(default_factory=configured_indices)
 
 
 @dataclass(frozen=True)
@@ -130,6 +140,15 @@ class ReadResult:
         }
 
 
+@dataclass(frozen=True)
+class RefusedRead:
+    reason: str
+    evidence_id: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"status": "refused", "reason": self.reason, "evidence_id": self.evidence_id}
+
+
 ConnectorHandler = Callable[[ConnectorCallContext], ConnectorReadOutput]
 
 
@@ -165,6 +184,8 @@ BUILTIN_SCHEMAS: dict[str, dict[str, Any]] = {
     "loki_query_range": LOKI_QUERY_SCHEMA,
     "prom_query_range": PROM_QUERY_SCHEMA,
 }
+TELEMETRY_KINDS = {"loki": "loki", "prometheus": "prometheus", "mimir": "prometheus"}
+TELEMETRY_TOOLS = {"loki_query_range": "loki", "prom_query_range": "prometheus"}
 
 
 def _schema_for_record(rec: ToolRecord) -> Mapping[str, Any] | None:
@@ -205,15 +226,6 @@ def register_builtin_read_tools(
     return [registry.register(spec) for spec in specs]
 
 
-def _clamp_duration(since_raw: str, max_range_s: int) -> tuple[str, int]:
-    seconds = parse_since_seconds(since_raw)
-    if seconds <= 0:
-        raise ToolValidationError("since must be positive")
-    if seconds > max_range_s:
-        return f"{max_range_s}s", max_range_s
-    return since_raw, seconds
-
-
 def _default_loki_url() -> str:
     return (os.environ.get("LOKI_URL") or "http://lgtm:3100").rstrip("/")
 
@@ -223,35 +235,49 @@ def _default_prom_url() -> str:
 
 
 def _http_get_json(url: str, params: Mapping[str, Any], headers: Mapping[str, str], timeout_s: float) -> dict[str, Any]:
-    qs = urllib.parse.urlencode(params)
-    full_url = f"{url}?{qs}" if qs else url
-    req = urllib.request.Request(full_url, headers=dict(headers), method="GET")
+    async def get() -> httpx.Response:
+        async with asyncio.timeout(timeout_s):
+            async with httpx.AsyncClient(timeout=timeout_s, follow_redirects=False) as client:
+                return await client.get(url, params=params, headers=headers)
+
     try:
-        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
-            raw = resp.read().decode("utf-8", errors="replace")
-    except urllib.error.HTTPError as exc:
-        body = exc.read().decode("utf-8", errors="replace") if exc.fp else ""
-        raise ConnectorCallError(f"upstream HTTP {exc.code}: {body[:200]}") from exc
-    except Exception as exc:
-        raise ConnectorCallError(f"upstream request failed: {exc}") from exc
+        resp = asyncio.run(get())
+    except (TimeoutError, httpx.RequestError):
+        raise ConnectorCallError("upstream request failed") from None
+    if not 200 <= resp.status_code < 300:
+        raise ConnectorCallError(f"upstream HTTP {resp.status_code}")
     try:
-        data = json.loads(raw)
-    except Exception as exc:
-        raise ConnectorCallError(f"upstream returned invalid JSON: {exc}") from exc
+        data = json.loads(resp.content.decode("utf-8"))
+    except (UnicodeError, ValueError, RecursionError):
+        raise GuardRefusal("redaction_unavailable") from None
     if not isinstance(data, dict):
-        raise ConnectorCallError("upstream JSON payload was not an object")
+        raise GuardRefusal("redaction_unavailable")
     return data
+
+
+def _format_telemetry(payload, formatter):
+    try:
+        if payload.get("status") == "success" and (
+            not isinstance(payload.get("data"), dict) or not isinstance(payload["data"].get("result"), list)
+        ):
+            raise ValueError("invalid telemetry data")
+        if payload.get("status") not in {"success", "error"}:
+            raise ValueError("invalid telemetry status")
+        return formatter(payload)
+    except (AttributeError, TypeError, ValueError, OverflowError, RecursionError, OSError):
+        raise GuardRefusal("redaction_unavailable") from None
 
 
 def _builtin_loki_handler(ctx: ConnectorCallContext) -> ConnectorReadOutput:
     params = {
         "query": ctx.arguments["query"],
-        "since": ctx.arguments.get("since", "30m"),
+        "start": str(int(ctx.range_start.timestamp()) * 1_000_000_000),
+        "end": str(int(ctx.range_end.timestamp()) * 1_000_000_000),
         "limit": str(ctx.arguments.get("limit", 100)),
         "direction": ctx.arguments.get("direction", "backward"),
     }
     payload = _http_get_json(ctx.target_url, params, ctx.headers, ctx.timeout_s)
-    text, row_count = format_loki_response(payload)
+    text, row_count = _format_telemetry(payload, format_loki_response)
     return ConnectorReadOutput(text=text, row_count=row_count, query_text=str(ctx.arguments["query"]))
 
 
@@ -263,7 +289,7 @@ def _builtin_prom_handler(ctx: ConnectorCallContext) -> ConnectorReadOutput:
         "step": str(ctx.arguments.get("step", "60s")),
     }
     payload = _http_get_json(ctx.target_url, params, ctx.headers, ctx.timeout_s)
-    text, row_count = format_prom_response(payload)
+    text, row_count = _format_telemetry(payload, format_prom_response)
     return ConnectorReadOutput(text=text, row_count=row_count, query_text=str(ctx.arguments["query"]))
 
 
@@ -367,12 +393,12 @@ class ToolServer:
         org_id: str,
         connection: str,
         tool_record: ToolRecord,
-    ) -> tuple[str | None, str, dict[str, str]]:
-        """Return (connection_id, target_url, header_template)."""
+    ) -> tuple[str | None, str, dict[str, str], str | None]:
         conn_id = tool_record.connection_id
         target_url = self._endpoint_urls.get(connection) or self._endpoint_urls.get(tool_record.name) or ""
         headers = dict(self._header_templates.get(connection, {}))
         headers.update(self._header_templates.get(tool_record.name, {}))
+        plugin = None
 
         if self._connection_store is not None:
             record = None
@@ -386,6 +412,7 @@ class ToolServer:
                         record = candidate
                         break
             if record is not None:
+                plugin = record.plugin
                 conn_id = record.id
                 cfg_url = str(record.config.get("base_url") or record.config.get("url") or "").strip()
                 if cfg_url and not target_url:
@@ -395,7 +422,7 @@ class ToolServer:
                     for k, v in cfg_headers.items():
                         headers.setdefault(str(k), str(v))
 
-        return conn_id, target_url, headers
+        return conn_id, target_url, headers, plugin
 
     def _check_outbound_policy(self, org_id: str, connection_id: str | None, target_url: str) -> None:
         if not target_url:
@@ -408,9 +435,14 @@ class ToolServer:
                 self._egress_client._check_scheme(target_url)
 
     def _lookup_tool(self, org_id: str, connection: str, tool: str) -> ToolRecord | None:
-        rec = self._registry.find_by_name(org_id, connection, tool)
-        if rec is not None:
-            return rec
+        try:
+            connection_id = str(UUID(connection))
+        except ValueError:
+            pass
+        else:
+            rec = self._registry.find_by_name(org_id, connection_id, tool)
+            if rec is not None:
+                return rec
         for candidate in self._registry.list_tools(org_id):
             if candidate.name == tool:
                 return candidate
@@ -424,7 +456,7 @@ class ToolServer:
         tool: str,
         arguments: Mapping[str, Any] | None = None,
         expected_investigation_id: str | None = None,
-    ) -> ReadResult:
+    ) -> ReadResult | RefusedRead:
         # 1. Authenticate per-turn token (bound to org_id + investigation_id).
         claims = self.authenticate(token, expected_investigation_id=expected_investigation_id)
 
@@ -446,15 +478,44 @@ class ToolServer:
             except jsonschema.ValidationError as exc:
                 raise ToolValidationError(exc.message) from exc
 
-        # 4. Apply limits (range cap, row limit cap, timeout cap).
+        connection_id, target_url, header_template, plugin = self._resolve_connection(
+            claims.org_id, connection, tool_record,
+        )
+        telemetry_kind = TELEMETRY_TOOLS.get(tool) or TELEMETRY_KINDS.get(plugin) or TELEMETRY_KINDS.get(connection)
+
+        def refuse(reason: str, start: datetime | None = None) -> RefusedRead:
+            row = add_evidence(
+                self._store, claims.org_id, claims.investigation_id, source=connection,
+                connection_id=connection_id, tool=tool, range_start=start, range_end=now, refused=True,
+            )
+            return RefusedRead(reason, row["id"])
+
+        # 4. Apply limits before secret injection or connector dispatch.
         now = self._clock()
         since_raw = str(args_dict.get("since") or "30m")
         try:
-            clamped_since, range_s = _clamp_duration(since_raw, self._limits.max_range_s)
+            range_s = parse_since_seconds(since_raw)
         except ValueError as exc:
             raise ToolValidationError(str(exc)) from exc
-        if "since" in args_dict:
-            args_dict["since"] = clamped_since
+        if range_s <= 0:
+            raise ToolValidationError("since must be positive")
+        if telemetry_kind:
+            try:
+                require_read_endpoint(
+                    telemetry_kind, "GET", target_url, operation="query_range" if tool in TELEMETRY_TOOLS else None,
+                )
+                query = args_dict.get("query")
+                if not isinstance(query, str):
+                    raise GuardRefusal("invalid_query")
+                require_query(
+                    telemetry_kind, query, range_s=range_s, max_range_s=self._limits.max_range_s,
+                    max_indices=self._limits.max_indices,
+                )
+            except GuardRefusal as exc:
+                return refuse(str(exc))
+        elif range_s > self._limits.max_range_s:
+            range_s = self._limits.max_range_s
+            args_dict["since"] = f"{range_s}s"
         range_end = now
         range_start = now - timedelta(seconds=range_s)
 
@@ -464,10 +525,9 @@ class ToolServer:
             args_dict["limit"] = self._limits.default_limit
 
         raw_timeout = float(args_dict.get("timeout_s", self._limits.default_timeout_s))
-        timeout_s = min(max(raw_timeout, 1.0), self._limits.max_timeout_s)
+        timeout_s = min(max(1.0, raw_timeout), self._limits.max_timeout_s, MAX_TIMEOUT_S)
 
         # 5. Inject read secrets (M02-04), check destination (M02-03) and egress allowlist (M17-07), call connector.
-        connection_id, target_url, header_template = self._resolve_connection(claims.org_id, connection, tool_record)
         injection = resolve_read_headers(self._secret_store, claims.org_id, connection_id, header_template)
         self._check_outbound_policy(claims.org_id, connection_id, target_url)
 
@@ -488,15 +548,19 @@ class ToolServer:
             range_end=range_end,
             target_url=target_url,
         )
-        output = handler(ctx)
-
         # 6. Redact the result (scrub injected secrets + M06-02 redaction) and hash returned bytes.
-        scrubbed = injection.scrub(output.text)
-        redacted = redact_text(scrubbed)
-        result_sha256 = hashlib.sha256(redacted.encode("utf-8")).hexdigest()
+        def redact(text: str) -> str:
+            patterns = load_redaction_patterns(required=True)
+            return redact_text(injection.scrub(text), patterns=patterns)
 
-        query_text = output.query_text or str(args_dict.get("query") or json.dumps(args_dict, sort_keys=True))
-        redacted_query = redact_text(injection.scrub(query_text))
+        try:
+            output = handler(ctx)
+            redacted = redact_for_forwarding(output.text, redact)
+            query_text = output.query_text or str(args_dict.get("query") or json.dumps(args_dict, sort_keys=True))
+            redacted_query = redact_for_forwarding(query_text, redact)
+        except GuardRefusal as exc:
+            return refuse(str(exc), range_start)
+        result_sha256 = hashlib.sha256(redacted.encode("utf-8")).hexdigest()
 
         # 7. Write the evidence row BEFORE returning the result.
         evidence = add_evidence(

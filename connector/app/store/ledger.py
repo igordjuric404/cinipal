@@ -73,7 +73,8 @@ def _norm_evidence(row: dict, *, crypto=None) -> dict:
     else:
         result_redacted = row.get("result_redacted") or ""
 
-    result_sha256 = row.get("result_sha256") or row.get("result_hash") or ""
+    refused = bool(row.get("refused"))
+    result_sha256 = None if refused else (row.get("result_sha256") or row.get("result_hash") or "")
     return {
         "id": ev_id,
         "org_id": org_id,
@@ -85,8 +86,9 @@ def _norm_evidence(row: dict, *, crypto=None) -> dict:
         "query_text": query_text,
         "range_start": row["range_start"],
         "range_end": row["range_end"],
-        "result_hash": row.get("result_hash") or result_sha256,
+        "result_hash": row.get("result_hash") or result_sha256 or "",
         "result_sha256": result_sha256,
+        "refused": refused,
         "result_redacted": result_redacted,
         "row_count": int(row.get("row_count") or 0),
         "result": result,
@@ -202,6 +204,7 @@ def add_evidence(
     result_sha256: str | None = None,
     result: dict | None = None,
     result_redacted: str = "",
+    refused: bool = False,
     row_count: int = 0,
     connection_id: str | None = None,
     tool: str = "",
@@ -211,8 +214,8 @@ def add_evidence(
     """Record a shared evidence row and also append a matching 'evidence' ledger entry."""
     ev_id = str(uuid.uuid4())
     effective_step_run_id = step_run_id if step_run_id is not None else current_step_run_id()
-    effective_sha256 = result_sha256 if result_sha256 is not None else result_hash
-    effective_hash = result_hash or effective_sha256
+    effective_sha256 = None if refused else (result_sha256 if result_sha256 is not None else result_hash)
+    effective_hash = "" if refused else (result_hash or effective_sha256)
     result_val = copy.deepcopy(result) if result is not None else {}
     ledger_payload = {
         "evidence_id": ev_id,
@@ -222,6 +225,7 @@ def add_evidence(
         "query_text": query_text,
         "result_hash": effective_hash,
         "result_sha256": effective_sha256,
+        "refused": refused,
         "row_count": int(row_count),
     }
     enc = _resolve_crypto(store, crypto)
@@ -263,6 +267,7 @@ def add_evidence(
                 "range_end": range_end,
                 "result_hash": effective_hash,
                 "result_sha256": effective_sha256,
+                "refused": refused,
                 "result_redacted": stored_result_redacted,
                 "result_redacted_ciphertext": red_ct,
                 "row_count": int(row_count),
@@ -291,13 +296,13 @@ def add_evidence(
                 INSERT INTO evidence (
                     id, org_id, investigation_id, step_run_id, connection_id, tool, source,
                     query_text, query_text_ciphertext, range_start, range_end,
-                    result_hash, result_sha256, result_redacted, result_redacted_ciphertext,
+                    result_hash, result_sha256, refused, result_redacted, result_redacted_ciphertext,
                     row_count, result, result_ciphertext
                 )
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 RETURNING id, org_id, investigation_id, step_run_id, connection_id, tool, source,
                           query_text, query_text_ciphertext, range_start, range_end,
-                          result_hash, result_sha256, result_redacted, result_redacted_ciphertext,
+                          result_hash, result_sha256, refused, result_redacted, result_redacted_ciphertext,
                           row_count, result, result_ciphertext, created_at
                 """,
                 (
@@ -314,6 +319,7 @@ def add_evidence(
                     range_end,
                     effective_hash,
                     effective_sha256,
+                    refused,
                     stored_result_redacted,
                     red_ct,
                     int(row_count),
@@ -357,7 +363,7 @@ def list_evidence_by_investigation(store, org_id: str, investigation_id: str, *,
             """
             SELECT id, org_id, investigation_id, step_run_id, connection_id, tool, source,
                    query_text, query_text_ciphertext, range_start, range_end,
-                   result_hash, result_sha256, result_redacted, result_redacted_ciphertext,
+                   result_hash, result_sha256, refused, result_redacted, result_redacted_ciphertext,
                    row_count, result, result_ciphertext, created_at
             FROM evidence
             WHERE org_id = %s AND investigation_id = %s
@@ -384,7 +390,7 @@ def list_evidence_by_source(store, org_id: str, source: str, *, crypto=None) -> 
             """
             SELECT id, org_id, investigation_id, step_run_id, connection_id, tool, source,
                    query_text, query_text_ciphertext, range_start, range_end,
-                   result_hash, result_sha256, result_redacted, result_redacted_ciphertext,
+                   result_hash, result_sha256, refused, result_redacted, result_redacted_ciphertext,
                    row_count, result, result_ciphertext, created_at
             FROM evidence
             WHERE org_id = %s AND source = %s
