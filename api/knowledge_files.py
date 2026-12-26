@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
+import threading
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Callable
 
 from .errors import ApiError, ErrorCode
 
@@ -124,21 +126,48 @@ class KnowledgeFileRecord:
     size_bytes: int
     content: bytes
     updated_at: str
+    sha256: str = ""
+
+    def __post_init__(self) -> None:
+        if not self.sha256:
+            self.sha256 = hashlib.sha256(self.content).hexdigest()
+
+    @property
+    def etag(self) -> str:
+        return f'"{self.sha256}"'
 
     def metadata(self) -> dict[str, Any]:
         return {
             "path": self.path,
             "content_type": self.content_type,
             "size_bytes": self.size_bytes,
+            "sha256": self.sha256,
+            "etag": self.etag,
             "updated_at": self.updated_at,
         }
+
+
+class ConcurrentWriteConflictError(Exception):
+    """Raised internally when a storage-level CAS conflict occurs."""
 
 
 class InMemoryKnowledgeFileStore:
     """Org-scoped knowledge-file store restricted strictly to user_generated/ and skills/."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, conflict_hook: Callable[[str, int], None] | None = None) -> None:
         self._files: dict[tuple[str, str], KnowledgeFileRecord] = {}
+        self._locks_guard = threading.Lock()
+        self._path_locks: dict[tuple[str, str], threading.Lock] = {}
+        self._conflict_hook = conflict_hook
+
+    def _lock_for(self, org_id: str, path: str) -> threading.Lock:
+        key = (org_id, path)
+        with self._locks_guard:
+            lock = self._path_locks.get(key)
+            if lock is None:
+                lock = threading.Lock()
+                self._path_locks[key] = lock
+            return lock
 
     def put_file(
         self,
@@ -168,8 +197,80 @@ class InMemoryKnowledgeFileStore:
             content=bytes(body),
             updated_at=ts,
         )
-        self._files[(org_id, path)] = rec
+        with self._lock_for(org_id, path):
+            self._files[(org_id, path)] = rec
         return rec.metadata()
+
+    def put_file_conditional(
+        self,
+        org_id: str,
+        raw_path: str,
+        *,
+        body: bytes,
+        content_type: str | None = None,
+        content_encoding: str | None = None,
+        content_length: int | None = None,
+        if_none_match: str | None = None,
+        if_match: str | None = None,
+        now: datetime | None = None,
+    ) -> tuple[int, dict[str, Any], str]:
+        """Create (201, If-None-Match: *) or replace (200, If-Match: <etag>) with 1 retry -> 409 (REQ-KNW-073..079)."""
+        path = validate_knowledge_path(raw_path)
+        stored_type = validate_media_and_size(
+            path,
+            content_type=content_type,
+            content_encoding=content_encoding,
+            content_length=content_length,
+            body=body,
+        )
+        inm = (if_none_match or "").strip()
+        im = (if_match or "").strip()
+
+        for attempt in range(2):
+            try:
+                with self._lock_for(org_id, path):
+                    if self._conflict_hook is not None:
+                        self._conflict_hook(path, attempt)
+                    existing = self._files.get((org_id, path))
+                    if existing is None:
+                        if inm != "*":
+                            raise ApiError(
+                                ErrorCode.precondition_failed,
+                                "Creating a new knowledge file requires 'If-None-Match: *'.",
+                            )
+                        status_code = 201
+                    else:
+                        if inm == "*":
+                            raise ApiError(
+                                ErrorCode.precondition_failed,
+                                f"Knowledge file already exists: {path}",
+                            )
+                        if not im or im != existing.etag:
+                            raise ApiError(
+                                ErrorCode.precondition_failed,
+                                "Replacing an existing knowledge file requires a matching 'If-Match' ETag.",
+                            )
+                        status_code = 200
+
+                    ts = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat()
+                    rec = KnowledgeFileRecord(
+                        org_id=org_id,
+                        path=path,
+                        content_type=stored_type,
+                        size_bytes=len(body),
+                        content=bytes(body),
+                        updated_at=ts,
+                    )
+                    self._files[(org_id, path)] = rec
+                    return status_code, rec.metadata(), rec.etag
+            except ConcurrentWriteConflictError:
+                if attempt == 0:
+                    continue
+                raise ApiError(
+                    ErrorCode.conflict,
+                    f"Concurrent write conflict on {path} persisted after retry.",
+                ) from None
+        raise ApiError(ErrorCode.conflict, f"Concurrent write conflict on {path}.")
 
     def get_metadata(self, org_id: str, raw_path: str) -> dict[str, Any]:
         path = validate_knowledge_path(raw_path)
@@ -185,11 +286,19 @@ class InMemoryKnowledgeFileStore:
             raise ApiError(ErrorCode.not_found, f"Knowledge file not found: {path}")
         return rec
 
-    def delete_file(self, org_id: str, raw_path: str) -> dict[str, Any]:
+    def delete_file(self, org_id: str, raw_path: str, *, if_match: str | None = None) -> dict[str, Any]:
         path = validate_knowledge_path(raw_path)
-        rec = self._files.pop((org_id, path), None)
-        if rec is None:
-            raise ApiError(ErrorCode.not_found, f"Knowledge file not found: {path}")
+        im = (if_match or "").strip()
+        with self._lock_for(org_id, path):
+            existing = self._files.get((org_id, path))
+            if existing is None:
+                raise ApiError(ErrorCode.not_found, f"Knowledge file not found: {path}")
+            if im and im != existing.etag:
+                raise ApiError(
+                    ErrorCode.precondition_failed,
+                    "DELETE 'If-Match' ETag does not match current file.",
+                )
+            self._files.pop((org_id, path), None)
         return {"deleted": True, "path": path}
 
     def list_files(
