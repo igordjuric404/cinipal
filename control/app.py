@@ -23,6 +23,7 @@ from .api import actions, alert_connections, alert_filters, analytics, approval_
 from .api import events as events_api
 from .api import evidence as evidence_api
 from .api import instructions as instructions_api
+from .api import knowledge_skills as knowledge_skills_api
 from .api import limits as limits_api
 from .api import service_accounts
 from .api import sessions as sessions_api
@@ -191,6 +192,7 @@ def create_app(settings: Settings, store: AuthStore, org_id: str, *, oidc: OidcC
     app.include_router(service_accounts.router)
     app.include_router(users.router)
     app.include_router(instructions_api.router)
+    app.include_router(knowledge_skills_api.router)
     app.include_router(limits_api.router)
     app.include_router(slack_actor.router)
     app.include_router(approval_authz.router)

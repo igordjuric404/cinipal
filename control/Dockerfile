@@ -37,6 +37,8 @@ COPY connector/app/caps.py ./app/caps.py
 COPY connector/app/causal.py ./app/causal.py
 COPY connector/app/metering.py ./app/metering.py
 COPY connector/app/skills.py ./app/skills.py
+COPY connector/app/skill_git_import.py ./app/skill_git_import.py
+COPY connector/app/skill_templates ./app/skill_templates
 COPY connector/app/store ./app/store
 COPY connector/app/policy.py ./app/policy.py
 COPY connector/app/actor.py ./app/actor.py

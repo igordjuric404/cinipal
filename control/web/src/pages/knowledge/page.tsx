@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { useSearchParams } from "react-router";
+import { Outlet, useLocation, useNavigate, useSearchParams } from "react-router";
 import type { Me } from "../../api/auth";
 import { listMemoryProposals } from "../../api/knowledge";
 import type { PageModule } from "../../app/pages";
@@ -45,7 +45,9 @@ function KnowledgePage() {
   const me = useMe();
   const rights = knowledgeRights(me);
   const [searchParams, setSearchParams] = useSearchParams();
-  const activeTab = parseTab(searchParams.get("tab"));
+  const location = useLocation();
+  const navigate = useNavigate();
+  const activeTab = location.pathname === "/knowledge/skills" ? "skills" : parseTab(searchParams.get("tab"));
 
   const proposalsQuery = useQuery({
     queryKey: KNOWLEDGE_PROPOSALS_QUERY_KEY,
@@ -56,6 +58,10 @@ function KnowledgePage() {
   const pendingCount = proposalsQuery.data?.items.filter((item) => item.status === "pending").length ?? 0;
 
   const selectTab = (tab: KnowledgeTab) => {
+    if (tab === "skills") {
+      navigate("/knowledge/skills");
+      return;
+    }
     const next = new URLSearchParams(searchParams);
     if (tab === "files") {
       next.delete("tab");
@@ -65,6 +71,10 @@ function KnowledgePage() {
     next.delete("kind");
     next.delete("q");
     next.delete("status");
+    if (location.pathname === "/knowledge/skills") {
+      navigate({ pathname: "/knowledge", search: next.toString() ? `?${next.toString()}` : "" });
+      return;
+    }
     setSearchParams(next, { replace: true });
   };
 
@@ -192,5 +202,9 @@ export const page: PageModule = {
   path: "knowledge",
   navOrder: 25,
   permission: "knowledge.read",
-  element: <KnowledgePage />,
+  element: <Outlet />,
+  children: [
+    { index: true, element: <KnowledgePage /> },
+    { path: "skills", element: <KnowledgePage /> },
+  ],
 };

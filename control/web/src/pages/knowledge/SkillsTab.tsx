@@ -1,26 +1,39 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useMemo, useState } from "react";
+import { ApiError } from "../../api/client";
 import { can, useMe } from "../../auth/session";
 import { EmptyState, ErrorNotice, Loading } from "../../ui/states";
 import {
   createSkill,
+  getSkill,
   getSkillsData,
   importSkillFromGitHub,
+  importSkillTemplate,
   type SkillItem,
-  type SkillsPayload,
   type SkillTemplate,
-  updateSkill,
 } from "./api";
 import { MarkdownView } from "./markdown";
+import {
+  ADD_MENU_ITEMS,
+  clipDescription,
+  DESCRIPTION_HINT,
+  DESCRIPTION_LIMIT_MESSAGE,
+  DESCRIPTION_MAX,
+} from "./skillRules";
 
 export const SKILLS_QUERY_KEY = ["knowledge", "skills"] as const;
 
-function heatLevel(count: number): 0 | 1 | 2 | 3 | 4 {
-  if (count <= 0) return 0;
-  if (count <= 2) return 1;
-  if (count <= 4) return 2;
-  if (count <= 7) return 3;
-  return 4;
+type EditorMode = "closed" | "create";
+type AddPanel = "closed" | "menu" | "template" | "github";
+
+function formatLastUsed(value: string | null): string {
+  if (!value) return "Never";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
+}
+
+function insertAtCursor(current: string, snippet: string): string {
+  return current ? `${current.replace(/\s*$/, "")}\n${snippet}` : snippet;
 }
 
 export function SkillsTab() {
@@ -28,129 +41,142 @@ export function SkillsTab() {
   const canWrite = can(me, "knowledge.write");
   const client = useQueryClient();
 
-  const [githubUrl, setGithubUrl] = useState("");
+  const [addPanel, setAddPanel] = useState<AddPanel>("closed");
+  const [editorMode, setEditorMode] = useState<EditorMode>("closed");
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
-  const [editorMode, setEditorMode] = useState<"closed" | "create" | "edit">("closed");
-  const [editingSkillId, setEditingSkillId] = useState<string | null>(null);
-  const [expandedSkillId, setExpandedSkillId] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [expandedName, setExpandedName] = useState<string | null>(null);
+  const [expandedBody, setExpandedBody] = useState<string>("");
 
   const [draftName, setDraftName] = useState("");
   const [draftDescription, setDraftDescription] = useState("");
-  const [draftTags, setDraftTags] = useState("");
-  const [draftInstructions, setDraftInstructions] = useState("");
+  const [draftBody, setDraftBody] = useState("");
+  const [githubRepo, setGithubRepo] = useState("");
+  const [githubDirectory, setGithubDirectory] = useState("");
 
   const query = useQuery({
     queryKey: SKILLS_QUERY_KEY,
     queryFn: getSkillsData,
   });
 
-  const refreshSkills = async (message: string) => {
+  const refresh = async (message: string) => {
     await client.invalidateQueries({ queryKey: SKILLS_QUERY_KEY });
     setStatusBanner(message);
+    setSaveError(null);
+  };
+
+  const onSaveError = (error: unknown) => {
+    setSaveError(error instanceof ApiError ? error.message : "Could not save the skill.");
   };
 
   const createMutation = useMutation({
     mutationFn: createSkill,
-    onSuccess: (created) => {
-      client.setQueryData<SkillsPayload>(SKILLS_QUERY_KEY, (prev) => {
-        if (!prev) return prev;
-        const newCells = prev.heatmap_days.map((day) => ({
-          skill_id: created.id,
-          skill_name: created.name,
-          day,
-          count: 0,
-          success_rate: created.success_rate,
-        }));
-        return {
-          ...prev,
-          skills: [created, ...prev.skills],
-          heatmap: [...newCells, ...prev.heatmap],
-        };
-      });
+    onSuccess: async (created) => {
       setEditorMode("closed");
-      setStatusBanner(`Added skill "${created.name}"`);
+      setAddPanel("closed");
+      await refresh(`Saved skill "${created.name}"`);
     },
+    onError: onSaveError,
   });
 
-  const updateMutation = useMutation({
-    mutationFn: ({ id, input }: { id: string; input: Parameters<typeof updateSkill>[1] }) => updateSkill(id, input),
-    onSuccess: (updated) => {
-      client.setQueryData<SkillsPayload>(SKILLS_QUERY_KEY, (prev) => {
-        if (!prev) return prev;
-        return {
-          ...prev,
-          skills: prev.skills.map((s) => (s.id === updated.id ? updated : s)),
-          heatmap: prev.heatmap.map((cell) =>
-            cell.skill_id === updated.id ? { ...cell, skill_name: updated.name } : cell,
-          ),
-        };
-      });
-      setEditorMode("closed");
-      setEditingSkillId(null);
-      setStatusBanner(`Updated skill "${updated.name}"`);
+  const templateMutation = useMutation({
+    mutationFn: importSkillTemplate,
+    onSuccess: async (created) => {
+      setAddPanel("closed");
+      await refresh(`Imported template "${created.name}"`);
     },
+    onError: onSaveError,
   });
 
-  const importMutation = useMutation({
+  const githubMutation = useMutation({
     mutationFn: importSkillFromGitHub,
-    onSuccess: (imported) => {
-      void refreshSkills(`Imported "${imported.name}" from GitHub`);
-      setGithubUrl("");
+    onSuccess: async (result) => {
+      setAddPanel("closed");
+      const names = result.skills.map((skill) => skill.name).join(", ") || "no skills";
+      await refresh(`Imported ${names} from GitHub`);
+      setGithubRepo("");
+      setGithubDirectory("");
     },
+    onError: onSaveError,
   });
 
   const openCreate = () => {
-    setEditingSkillId(null);
     setDraftName("");
     setDraftDescription("");
-    setDraftTags("triage, prometheus");
-    setDraftInstructions("# Custom Skill\n\n1. Inspect service metrics and logs.\n2. Verify root cause before proposing remediation.\n");
+    setDraftBody("# Procedure\n\n1. Inspect the alert window.\n2. Record the evidence.\n");
     setEditorMode("create");
+    setAddPanel("closed");
     setStatusBanner(null);
+    setSaveError(null);
   };
 
-  const openEdit = (skill: SkillItem) => {
-    setEditingSkillId(skill.id);
-    setDraftName(skill.name);
-    setDraftDescription(skill.description);
-    setDraftTags(skill.tags.join(", "));
-    setDraftInstructions(skill.instructions);
-    setEditorMode("edit");
-    setStatusBanner(null);
-  };
-
-  const useTemplate = (tpl: SkillTemplate) => {
-    createMutation.mutate({
-      name: tpl.name,
-      description: tpl.description,
-      tags: tpl.tags,
-      instructions: tpl.instructions,
-      source: "template",
-    });
-  };
+  const descriptionAtLimit = draftDescription.length >= DESCRIPTION_MAX;
+  const menuItems = useMemo(() => {
+    const github = query.data?.github_connected ?? false;
+    return ADD_MENU_ITEMS.filter((item) => item !== "Import from GitHub" || github);
+  }, [query.data?.github_connected]);
 
   if (query.isPending) return <Loading label="Loading skills" />;
   if (query.isError) return <ErrorNotice error={query.error} onRetry={() => void query.refetch()} />;
 
-  const { skills, templates, heatmap_days: days, heatmap } = query.data;
-  const totalInvocations = skills.reduce((sum, s) => sum + s.invocations_30d, 0);
+  const { skills, templates } = query.data;
+
+  const openSkill = async (skill: SkillItem) => {
+    if (expandedName === skill.name) {
+      setExpandedName(null);
+      setExpandedBody("");
+      return;
+    }
+    const detail = await getSkill(skill.name);
+    setExpandedName(skill.name);
+    setExpandedBody(detail.body);
+  };
 
   return (
-    <section className="knowledge-section" aria-label="Investigation skills">
+    <section className="knowledge-section" aria-label="Skills">
       <div className="knowledge-section-header">
         <p className="knowledge-lead">
-          Reusable investigation playbooks and diagnostic skills. Browse templates, import from GitHub, create custom
-          skills, and monitor skill usage.
+          Investigation skills are SKILL.md documents. A saved skill is available to the next investigation
+          without a restart.
         </p>
         {canWrite && (
-          <button type="button" className="button primary" onClick={openCreate}>
-            New custom skill
-          </button>
+          <div className="knowledge-add-menu">
+            <button
+              type="button"
+              className="button primary"
+              aria-haspopup="menu"
+              aria-expanded={addPanel !== "closed"}
+              onClick={() => setAddPanel(addPanel === "closed" ? "menu" : "closed")}
+            >
+              + Add
+            </button>
+            {addPanel === "menu" && (
+              <div className="knowledge-add-menu-list" role="menu" aria-label="Add skill">
+                {menuItems.map((item) => (
+                  <button
+                    key={item}
+                    type="button"
+                    role="menuitem"
+                    className="knowledge-add-menu-item"
+                    onClick={() => {
+                      if (item === "New Skill") openCreate();
+                      else if (item === "Import from template") setAddPanel("template");
+                      else setAddPanel("github");
+                    }}
+                  >
+                    {item}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
         )}
       </div>
 
-      {(createMutation.isError || updateMutation.isError || importMutation.isError) && (
-        <ErrorNotice error={createMutation.error ?? updateMutation.error ?? importMutation.error} />
+      {saveError && (
+        <div className="notice error" role="alert">
+          <p>{saveError}</p>
+        </div>
       )}
       {statusBanner && (
         <div className="knowledge-inline-status" role="status">
@@ -158,103 +184,78 @@ export function SkillsTab() {
         </div>
       )}
 
-      <div className="knowledge-card" aria-label="Skill usage heatmap">
-        <div className="knowledge-topology-header">
-          <div>
-            <h2>Skill usage heatmap</h2>
-            <p className="muted">Daily skill invocations across the last 7 days ({totalInvocations} runs in 30d).</p>
-          </div>
-          <div className="knowledge-heatmap-legend" aria-label="Heatmap intensity legend">
-            <span className="muted">Less</span>
-            <span className="knowledge-heat-swatch knowledge-heat-0" />
-            <span className="knowledge-heat-swatch knowledge-heat-1" />
-            <span className="knowledge-heat-swatch knowledge-heat-2" />
-            <span className="knowledge-heat-swatch knowledge-heat-3" />
-            <span className="knowledge-heat-swatch knowledge-heat-4" />
-            <span className="muted">More</span>
-          </div>
+      {addPanel === "template" && (
+        <div className="knowledge-card" aria-label="Import from template">
+          <h2>Import from template</h2>
+          <ul className="knowledge-skill-list">
+            {templates.map((tpl: SkillTemplate) => (
+              <li key={tpl.name} className="knowledge-skill-card">
+                <strong className="knowledge-file-title">{tpl.name}</strong>
+                <p className="knowledge-lead">{tpl.description}</p>
+                <button
+                  type="button"
+                  className="button"
+                  disabled={templateMutation.isPending}
+                  onClick={() => templateMutation.mutate(tpl.name)}
+                >
+                  Import {tpl.name}
+                </button>
+              </li>
+            ))}
+          </ul>
+          <button type="button" className="button" onClick={() => setAddPanel("closed")}>
+            Cancel
+          </button>
         </div>
+      )}
 
-        <div className="knowledge-heatmap-wrap">
-          <table className="knowledge-heatmap-table">
-            <thead>
-              <tr>
-                <th scope="col">Skill</th>
-                {days.map((day) => (
-                  <th key={day} scope="col">
-                    {day}
-                  </th>
-                ))}
-                <th scope="col">30d runs</th>
-                <th scope="col">Success</th>
-              </tr>
-            </thead>
-            <tbody>
-              {skills.map((skill) => {
-                const rowCells = days.map(
-                  (day) =>
-                    heatmap.find((c) => c.skill_id === skill.id && c.day === day) ?? {
-                      skill_id: skill.id,
-                      skill_name: skill.name,
-                      day,
-                      count: 0,
-                      success_rate: skill.success_rate,
-                    },
-                );
-                return (
-                  <tr key={skill.id}>
-                    <td className="knowledge-file-title">{skill.name}</td>
-                    {rowCells.map((cell) => (
-                      <td key={cell.day} className="knowledge-heat-td">
-                        <span
-                          className={`knowledge-heat-cell knowledge-heat-${heatLevel(cell.count)}`}
-                          title={`${skill.name} on ${cell.day}: ${cell.count} runs (${cell.success_rate}% success)`}
-                          aria-label={`${skill.name} ${cell.day}: ${cell.count} runs`}
-                        >
-                          {cell.count}
-                        </span>
-                      </td>
-                    ))}
-                    <td className="knowledge-time">{skill.invocations_30d}</td>
-                    <td className="knowledge-time">{skill.success_rate}%</td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      </div>
-
-      {canWrite && (
-        <div className="knowledge-card" aria-label="Import skill from GitHub">
-          <h2>Import from GitHub URL</h2>
+      {addPanel === "github" && (
+        <div className="knowledge-card" aria-label="Import from GitHub">
+          <h2>Import from GitHub</h2>
           <form
-            className="knowledge-import-form"
+            className="knowledge-form"
             onSubmit={(event) => {
               event.preventDefault();
-              importMutation.mutate(githubUrl);
+              githubMutation.mutate({ repo: githubRepo, directory: githubDirectory });
             }}
           >
-            <input
-              type="url"
-              required
-              className="knowledge-input knowledge-import-input"
-              aria-label="GitHub skill URL"
-              placeholder="https://github.com/org/repo/blob/main/skills/db-triage.md"
-              value={githubUrl}
-              onChange={(event) => setGithubUrl(event.target.value)}
-            />
-            <button type="submit" className="button primary" disabled={importMutation.isPending}>
-              {importMutation.isPending ? "Importing…" : "Import skill"}
-            </button>
+            <label className="knowledge-field">
+              <span>Repository</span>
+              <input
+                className="knowledge-input"
+                aria-label="GitHub repository"
+                placeholder="owner/repo"
+                value={githubRepo}
+                onChange={(event) => setGithubRepo(event.target.value)}
+                required
+              />
+            </label>
+            <label className="knowledge-field">
+              <span>Directory</span>
+              <input
+                className="knowledge-input"
+                aria-label="GitHub directory"
+                placeholder="skills"
+                value={githubDirectory}
+                onChange={(event) => setGithubDirectory(event.target.value)}
+              />
+            </label>
+            <div className="knowledge-form-actions">
+              <button type="submit" className="button primary" disabled={githubMutation.isPending}>
+                Import directory
+              </button>
+              <button type="button" className="button" onClick={() => setAddPanel("closed")}>
+                Cancel
+              </button>
+            </div>
           </form>
         </div>
       )}
 
-      {editorMode !== "closed" && (
+      {editorMode === "create" && (
         <div className="knowledge-doc-panel" aria-label="Skill editor">
           <div className="knowledge-doc-header">
-            <h2>{editorMode === "create" ? "Create custom skill" : "Edit skill"}</h2>
+            <h2>New Skill</h2>
             <button type="button" className="button" onClick={() => setEditorMode("closed")}>
               Cancel
             </button>
@@ -263,83 +264,82 @@ export function SkillsTab() {
             className="knowledge-form"
             onSubmit={(event) => {
               event.preventDefault();
-              const parsedTags = draftTags
-                .split(",")
-                .map((t) => t.trim())
-                .filter(Boolean);
-              if (editorMode === "create") {
-                createMutation.mutate({
-                  name: draftName,
-                  description: draftDescription,
-                  tags: parsedTags,
-                  instructions: draftInstructions,
-                  source: "custom",
-                });
-              } else if (editingSkillId) {
-                updateMutation.mutate({
-                  id: editingSkillId,
-                  input: {
-                    name: draftName,
-                    description: draftDescription,
-                    tags: parsedTags,
-                    instructions: draftInstructions,
-                  },
-                });
-              }
+              setSaveError(null);
+              createMutation.mutate({
+                name: draftName,
+                description: draftDescription,
+                body: draftBody,
+              });
             }}
           >
-            <div className="knowledge-form-row">
-              <label className="knowledge-field">
-                <span>Skill name</span>
-                <input
-                  type="text"
-                  required
-                  className="knowledge-input"
-                  aria-label="Skill name"
-                  placeholder="e.g. Redis Failover Diagnostics"
-                  value={draftName}
-                  onChange={(event) => setDraftName(event.target.value)}
-                />
-              </label>
-              <label className="knowledge-field">
-                <span>Tags (comma-separated)</span>
-                <input
-                  type="text"
-                  className="knowledge-input"
-                  aria-label="Skill tags"
-                  value={draftTags}
-                  onChange={(event) => setDraftTags(event.target.value)}
-                />
-              </label>
-            </div>
             <label className="knowledge-field">
-              <span>Description</span>
+              <span>Name</span>
               <input
                 type="text"
                 required
                 className="knowledge-input"
-                aria-label="Skill description"
-                value={draftDescription}
-                onChange={(event) => setDraftDescription(event.target.value)}
+                aria-label="Skill name"
+                placeholder="checkout-triage"
+                value={draftName}
+                onChange={(event) => setDraftName(event.target.value)}
               />
             </label>
             <label className="knowledge-field">
-              <span>Skill instructions (Markdown)</span>
+              <span>Description</span>
               <textarea
-                rows={8}
+                required
                 className="knowledge-textarea"
-                aria-label="Skill instructions"
-                value={draftInstructions}
-                onChange={(event) => setDraftInstructions(event.target.value)}
+                aria-label="Skill description"
+                maxLength={DESCRIPTION_MAX}
+                value={draftDescription}
+                onChange={(event) => setDraftDescription(clipDescription(event.target.value))}
+              />
+              <span className="muted">
+                {DESCRIPTION_HINT}. {draftDescription.length}/{DESCRIPTION_MAX}
+              </span>
+              {descriptionAtLimit && (
+                <span className="knowledge-limit-message" role="status">
+                  {DESCRIPTION_LIMIT_MESSAGE}
+                </span>
+              )}
+            </label>
+            <div className="knowledge-md-toolbar" role="toolbar" aria-label="Markdown formatting">
+              <button type="button" className="button" onClick={() => setDraftBody(insertAtCursor(draftBody, "## Heading"))}>
+                Heading
+              </button>
+              <button type="button" className="button" onClick={() => setDraftBody(insertAtCursor(draftBody, "- Item"))}>
+                List
+              </button>
+              <button
+                type="button"
+                className="button"
+                onClick={() => setDraftBody(insertAtCursor(draftBody, "| Column | Value |\n| --- | --- |\n| a | b |"))}
+              >
+                Table
+              </button>
+              <button type="button" className="button" onClick={() => setDraftBody(insertAtCursor(draftBody, "[label](https://example.test)"))}>
+                Link
+              </button>
+              <button type="button" className="button" onClick={() => setDraftBody(`${draftBody}**bold**`)}>
+                Bold
+              </button>
+            </div>
+            <label className="knowledge-field">
+              <span>SKILL.md</span>
+              <textarea
+                rows={10}
+                className="knowledge-textarea"
+                aria-label="Skill markdown"
+                value={draftBody}
+                onChange={(event) => setDraftBody(event.target.value)}
               />
             </label>
+            <div className="knowledge-md-preview" aria-label="Markdown preview">
+              <MarkdownView content={draftBody} />
+            </div>
             <div className="knowledge-form-actions">
-              <button
-                type="submit"
-                className="button primary"
-                disabled={createMutation.isPending || updateMutation.isPending}
-              >
-                {editorMode === "create" ? "Create skill" : "Save skill"}
+              <button type="submit" className="button primary" disabled={createMutation.isPending}>
+                Save skill
               </button>
               <button type="button" className="button" onClick={() => setEditorMode("closed")}>
                 Cancel
@@ -349,94 +349,41 @@ export function SkillsTab() {
         </div>
       )}
 
-      <div className="knowledge-card" aria-label="Active skills">
-        <h2>Organization skills ({skills.length})</h2>
+      <div className="knowledge-card" aria-label="Skill list">
+        <h2>Skills ({skills.length})</h2>
         {skills.length === 0 ? (
-          <EmptyState title="No skills configured">Create a custom skill or install one from a template below.</EmptyState>
+          <EmptyState title="No skills yet">Use + Add to import a template or write a new skill.</EmptyState>
         ) : (
-          <ul className="knowledge-skill-list">
-            {skills.map((skill) => {
-              const isExpanded = expandedSkillId === skill.id;
-              return (
-                <li key={skill.id} className="knowledge-skill-card">
-                  <div className="knowledge-proposal-top">
-                    <div>
-                      <div className="knowledge-doc-title-row">
-                        <strong className="knowledge-file-title">{skill.name}</strong>
-                        <span className={`knowledge-badge knowledge-badge-${skill.source === "github" ? "runbook" : "service"}`}>
-                          {skill.source}
-                        </span>
-                      </div>
-                      <p className="knowledge-lead">{skill.description}</p>
-                    </div>
-                    <div className="knowledge-proposal-actions">
-                      <button
-                        type="button"
-                        className="button"
-                        onClick={() => setExpandedSkillId(isExpanded ? null : skill.id)}
-                      >
-                        {isExpanded ? "Hide" : "View"}
-                      </button>
-                      {canWrite && (
-                        <button type="button" className="button" onClick={() => openEdit(skill)}>
-                          Edit
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                  <div className="knowledge-rule-chips">
-                    {skill.tags.map((tag) => (
-                      <span key={tag} className="knowledge-rule-chip">
-                        {tag}
-                      </span>
-                    ))}
-                    {skill.source_url && (
-                      <a href={skill.source_url} target="_blank" rel="noreferrer" className="knowledge-code">
-                        GitHub source
-                      </a>
-                    )}
-                  </div>
-                  {isExpanded && <MarkdownView content={skill.instructions} className="knowledge-doc-body" />}
-                </li>
-              );
-            })}
-          </ul>
+          <table className="knowledge-skill-table">
+            <thead>
+              <tr>
+                <th scope="col">Name</th>
+                <th scope="col">Description</th>
+                <th scope="col">Source</th>
+                <th scope="col">Last used</th>
+                <th scope="col">Invocations</th>
+                <th scope="col"> </th>
+              </tr>
+            </thead>
+            <tbody>
+              {skills.map((skill) => (
+                <tr key={skill.id}>
+                  <td className="knowledge-file-title">{skill.name}</td>
+                  <td>{skill.description}</td>
+                  <td>{skill.source}</td>
+                  <td>{formatLastUsed(skill.last_used_at)}</td>
+                  <td>{skill.invocations}</td>
+                  <td>
+                    <button type="button" className="button" onClick={() => void openSkill(skill)}>
+                      {expandedName === skill.name ? "Hide" : "View"}
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         )}
-      </div>
-
-      <div className="knowledge-card" aria-label="Skill templates">
-        <div>
-          <h2>Browse templates</h2>
-          <p className="muted">Start from battle-tested SRE diagnostic templates and customize them for your stack.</p>
-        </div>
-        <div className="knowledge-template-grid">
-          {templates.map((tpl) => (
-            <div key={tpl.id} className="knowledge-template-card">
-              <div className="knowledge-doc-title-row">
-                <strong className="knowledge-file-title">{tpl.name}</strong>
-                <span className="knowledge-badge knowledge-badge-incident">{tpl.category}</span>
-              </div>
-              <p className="knowledge-lead">{tpl.description}</p>
-              <div className="knowledge-rule-chips">
-                {tpl.tags.map((tag) => (
-                  <span key={tag} className="knowledge-rule-chip">
-                    {tag}
-                  </span>
-                ))}
-              </div>
-              {canWrite && (
-                <button
-                  type="button"
-                  className="button"
-                  disabled={createMutation.isPending}
-                  onClick={() => useTemplate(tpl)}
-                >
-                  Use template
-                </button>
-              )}
-            </div>
-          ))}
-        </div>
+        {expandedName && <MarkdownView content={expandedBody} className="knowledge-doc-body" />}
       </div>
     </section>
   );

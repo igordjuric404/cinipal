@@ -117,6 +117,43 @@ export function MarkdownView({ content, className }: { content: string; classNam
       continue;
     }
 
+    if (line.includes("|") && i + 1 < lines.length && /^\s*\|?\s*:?-{3,}/.test(lines[i + 1]!)) {
+      const splitRow = (row: string) =>
+        row
+          .replace(/^\s*\|/, "")
+          .replace(/\|\s*$/, "")
+          .split("|")
+          .map((cell) => cell.trim());
+      const headers = splitRow(line);
+      i += 2;
+      const rows: string[][] = [];
+      while (i < lines.length && lines[i]!.includes("|") && lines[i]!.trim() !== "") {
+        rows.push(splitRow(lines[i]!));
+        i += 1;
+      }
+      blocks.push(
+        <table key={blockKey++} className="knowledge-md-table">
+          <thead>
+            <tr>
+              {headers.map((header, idx) => (
+                <th key={idx}>{renderInline(header)}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((row, rowIdx) => (
+              <tr key={rowIdx}>
+                {row.map((cell, cellIdx) => (
+                  <td key={cellIdx}>{renderInline(cell)}</td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>,
+      );
+      continue;
+    }
+
     if (/^\d+\.\s+/.test(line)) {
       const items: string[] = [];
       while (i < lines.length && /^\d+\.\s+/.test(lines[i]!)) {
@@ -141,7 +178,8 @@ export function MarkdownView({ content, className }: { content: string; classNam
       !/^#{1,4}\s+/.test(lines[i]!) &&
       !lines[i]!.startsWith("> ") &&
       !/^[-*]\s+/.test(lines[i]!) &&
-      !/^\d+\.\s+/.test(lines[i]!)
+      !/^\d+\.\s+/.test(lines[i]!) &&
+      !(lines[i]!.includes("|") && i + 1 < lines.length && /^\s*\|?\s*:?-{3,}/.test(lines[i + 1]!))
     ) {
       paraLines.push(lines[i]!);
       i += 1;

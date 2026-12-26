@@ -269,30 +269,47 @@ describe("Knowledge page (M04-08 + Wave 1C parity)", () => {
     expect(await screen.findByText("Key rotation now runs via Vault agent.")).toBeVisible();
   });
 
-  it("renders Skills tab with heatmap, templates, GitHub URL import, and custom skill create/edit", async () => {
-    const { user } = renderApp("/knowledge?tab=skills", "member");
-    expect(await screen.findByRole("heading", { name: "Skill usage heatmap" })).toBeVisible();
-    expect(screen.getByLabelText("Price Cache Staleness Triage Thu: 9 runs")).toBeVisible();
+  it("renders the Skills page with the + Add menu, description limit, and invocation counts", async () => {
+    const { user } = renderApp("/knowledge/skills", "member");
+    expect(await screen.findByRole("heading", { name: "Skills (3)" })).toBeVisible();
+    expect(screen.getByText("price-cache-staleness-triage")).toBeVisible();
+    expect(screen.getByText("34")).toBeVisible();
 
-    // Use template
-    const useTemplateButtons = screen.getAllByRole("button", { name: "Use template" });
-    await user.click(useTemplateButtons[0]!);
-    expect(await screen.findByText('Added skill "Prometheus Spike Triage"')).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "+ Add" }));
+    const menu = screen.getByRole("menu", { name: "Add skill" });
+    expect(within(menu).getByRole("menuitem", { name: "Import from template" })).toBeVisible();
+    expect(within(menu).getByRole("menuitem", { name: "Import from GitHub" })).toBeVisible();
+    expect(within(menu).getByRole("menuitem", { name: "New Skill" })).toBeVisible();
 
-    // Import from GitHub URL
-    await user.type(
-      screen.getByLabelText("GitHub skill URL"),
-      "https://github.com/cinipal/skills/blob/main/redis-oom-check.md",
+    await user.click(within(menu).getByRole("menuitem", { name: "Import from template" }));
+    await user.click(screen.getByRole("button", { name: "Import deployment-monitoring" }));
+    expect(await screen.findByText('Imported template "deployment-monitoring"')).toBeVisible();
+
+    await user.click(screen.getByRole("button", { name: "+ Add" }));
+    await user.click(screen.getByRole("menuitem", { name: "New Skill" }));
+    expect(screen.getByText(/Describe when to use it, not what it contains/)).toBeVisible();
+    const description = screen.getByLabelText("Skill description");
+    await user.click(description);
+    await user.paste("x".repeat(1024));
+    expect(description).toHaveValue("x".repeat(1024));
+    await user.paste("y");
+    expect(description).toHaveValue("x".repeat(1024));
+    expect(screen.getByText("Descriptions are limited to 1024 characters")).toBeVisible();
+
+    await user.type(screen.getByLabelText("Skill name"), "envoy-503-triage");
+    await user.clear(description);
+    await user.type(description, "When Envoy returns 503.");
+    await user.click(screen.getByRole("button", { name: "Save skill" }));
+    expect(await screen.findByText('Saved skill "envoy-503-triage"')).toBeVisible();
+
+    await user.click(screen.getByRole("button", { name: "+ Add" }));
+    await user.click(screen.getByRole("menuitem", { name: "New Skill" }));
+    await user.type(screen.getByLabelText("Skill name"), "price-cache-staleness-triage");
+    await user.type(screen.getByLabelText("Skill description"), "When prices go stale.");
+    await user.click(screen.getByRole("button", { name: "Save skill" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "the skill name price-cache-staleness-triage is already taken",
     );
-    await user.click(screen.getByRole("button", { name: "Import skill" }));
-    expect(await screen.findByText('Imported "Redis Oom Check" from GitHub')).toBeVisible();
-
-    // Create custom skill
-    await user.click(screen.getByRole("button", { name: "New custom skill" }));
-    await user.type(screen.getByLabelText("Skill name"), "Envoy 503 Triage");
-    await user.type(screen.getByLabelText("Skill description"), "Diagnoses upstream reset spikes.");
-    await user.click(screen.getByRole("button", { name: "Create skill" }));
-    expect(await screen.findByText('Added skill "Envoy 503 Triage"')).toBeVisible();
   });
 
   it("lets an Admin toggle org-wide external sources, filter folders, sync now, and view sync error details", async () => {

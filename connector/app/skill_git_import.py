@@ -43,7 +43,7 @@ def import_directory(
     for path in sorted(files):
         data = read_file(path)
         if path.rsplit("/", 1)[-1] == ENTRY_FILE:
-            imported_skills.append(skills.create(data, created_by=created_by))
+            imported_skills.append(skills.create(data, created_by=created_by, source="github"))
         else:
             body = data.decode("utf-8-sig")
             relative = path.removeprefix(f"{directory}/") if directory else path

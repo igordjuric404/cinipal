@@ -217,13 +217,15 @@ class SkillStore:
         self.store = store
         self.org_id = org_id
 
-    def create(self, data: bytes, folder: str | None = None, created_by: str | None = None) -> dict:
+    def create(self, data: bytes, folder: str | None = None, created_by: str | None = None,
+               source: str = "skill") -> dict:
         """Save a new skill as published. The name and path come from the front matter only."""
         skill = parse(data, folder)
         path = folder_path(skill.name)
         try:
             row = repo.create_skill(self.store, self.org_id, name=skill.name, description=skill.description,
-                                    body=skill.body, path=path, text=skill.text, created_by=created_by)
+                                    body=skill.body, path=path, text=skill.text, created_by=created_by,
+                                    source=source)
         except repo.SkillNameTaken as exc:
             raise SkillConflict(f"the skill name {skill.name} is already taken") from exc
         return {**row, "path": path, "warnings": authoring_warnings(skill.body)}
@@ -236,7 +238,7 @@ class SkillStore:
         path = _TEMPLATES / f"{validate_name(name)}.md"
         if not path.is_file():
             raise SkillInvalid("unknown skill template")
-        return self.create(path.read_bytes(), name, created_by)
+        return self.create(path.read_bytes(), name, created_by, source="template")
 
     def add_file(self, name: str, path: str, data: bytes, created_by: str | None = None) -> dict:
         """Store one supporting file (any bytes). Sending the same path again replaces it."""
@@ -264,6 +266,10 @@ class SkillStore:
     def discovery(self) -> list[tuple[str, str]]:
         """[(name, description)] of at most DISCOVERY_LIMIT published skills, most recently used first."""
         return repo.list_published(self.store, self.org_id, limit=DISCOVERY_LIMIT)
+
+    def list_published_rows(self) -> list[dict]:
+        """Every published skill, ordered by name, for the Skills page."""
+        return repo.list_published_rows(self.store, self.org_id)
 
     def discovery_block(self) -> dict:
         """The progressive-disclosure discovery block for one agent turn: names and descriptions only."""
