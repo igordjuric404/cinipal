@@ -38,7 +38,7 @@ from tools.registry import (
 )
 
 from . import agent as agent_mod
-from . import access, agent, audit, budget, calls, caps, causal, kb, limits, metering, parallel_tests
+from . import access, agent, audit, budget, calls, caps, causal, kb, limits, metering, parallel_tests, retention
 from . import messages as M
 from .actor import ActorResult
 from .agent import run_turn, turn_context
@@ -2982,6 +2982,12 @@ class Flow:
         if not question:
             res = {"ok": False, "error": "empty question"}
             problem = "Ask me something after the mention, for example: why not just restart?"
+        elif (
+            getattr(self, "retention", None) is not None and self.retention.is_swept(cid)
+        ) or retention.RetentionManager(self.events).is_swept(cid):
+            self.update_quiet(cid, reply_ts, M.ask_problem_message(retention.RETENTION_DELETED_MESSAGE))
+            self.events.add(cid, "ask_retention_deleted", {"ts": ts, "reply_ts": reply_ts})
+            return
         else:
             def make_input() -> dict | None:
                 session_id = self.sessions.get(cid)
