@@ -3,7 +3,7 @@ id: M17-05
 title: Gateway runtime - health
 epic: M17
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M02-05]
 reqs: [REQ-DEP-041]

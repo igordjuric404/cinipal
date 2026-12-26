@@ -3,7 +3,7 @@ id: M04-03
 title: API keys and Bearer authentication
 epic: M04
 priority: P0
-status: todo
+status: done
 size: M
 depends_on: [M01-01, M04-02]
 reqs: [REQ-API-071, REQ-API-004, REQ-API-006, REQ-MCP-002, REQ-MCP-012, REQ-GOV-204]

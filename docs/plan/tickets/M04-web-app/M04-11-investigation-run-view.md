@@ -3,7 +3,7 @@ id: M04-11
 title: Investigation run view (theories, evidence trail, report with citations)
 epic: M04
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M04-10, M02-05]
 reqs: [REQ-WEB-002, REQ-WEB-003]

@@ -3,7 +3,7 @@ id: M09-08
 title: Generic MCP client and write classification
 epic: M09
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M02-12, M03-01, M02-14]
 reqs: [REQ-GOV-008, REQ-GOV-037]

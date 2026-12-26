@@ -3,7 +3,7 @@ id: M09-01
 title: Connection registry, secrets and environment scoping
 epic: M09
 priority: P0
-status: todo
+status: done
 size: M
 depends_on: [M01-01, M02-02, M02-03]
 reqs: [REQ-KNW-186, REQ-KNW-175, REQ-KNW-024, REQ-INT-096]

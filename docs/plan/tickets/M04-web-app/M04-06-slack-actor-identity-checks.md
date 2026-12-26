@@ -3,7 +3,7 @@ id: M04-06
 title: Slack actor identity and inbound checks
 epic: M04
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M01-01, M04-02]
 reqs: [REQ-DEP-214, REQ-GOV-212]

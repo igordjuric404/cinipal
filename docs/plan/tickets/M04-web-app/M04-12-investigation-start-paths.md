@@ -3,7 +3,7 @@ id: M04-12
 title: Investigation start paths (composer and Deep Investigation)
 epic: M04
 priority: P1
-status: todo
+status: done
 size: S
 depends_on: [M04-11, M07-09]
 reqs: [REQ-WEB-006, REQ-WEB-007]

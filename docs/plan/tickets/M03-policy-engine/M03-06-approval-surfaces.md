@@ -3,7 +3,7 @@ id: M03-06
 title: Approval surfaces: Slack card, web app, Teams hook
 epic: M03
 priority: P0
-status: todo
+status: done
 size: M
 depends_on: [M03-05, M04-01]
 reqs: [REQ-GEN-004, REQ-INT-300, REQ-GOV-045, REQ-SLK-014]

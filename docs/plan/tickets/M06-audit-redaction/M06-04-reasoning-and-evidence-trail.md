@@ -3,7 +3,7 @@ id: M06-04
 title: Reasoning and evidence trail per Worker action
 epic: M06
 priority: P0
-status: todo
+status: done
 size: M
 depends_on: [M06-01, M06-02, M02-05]
 reqs: [REQ-DEP-205, REQ-GOV-108]

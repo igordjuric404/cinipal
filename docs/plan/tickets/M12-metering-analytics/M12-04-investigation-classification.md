@@ -3,7 +3,7 @@ id: M12-04
 title: Investigation trigger classes and unit counting
 epic: M12
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M01-01, M12-02, M12-03]
 reqs: [REQ-VIS-092, REQ-VIS-093, REQ-VIS-094, REQ-WF-115, REQ-GOV-214, REQ-GOV-215, REQ-VIS-096, REQ-ADM-027, REQ-WF-181]

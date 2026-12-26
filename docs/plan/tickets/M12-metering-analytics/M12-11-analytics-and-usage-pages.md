@@ -3,7 +3,7 @@ id: M12-11
 title: Admin analytics page and usage page
 epic: M12
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M04-01, M04-02, M12-03, M12-05, M12-10]
 reqs: [REQ-VIS-001]

@@ -3,7 +3,7 @@ id: M12-06
 title: Pre-start limit check with fail-open
 epic: M12
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M12-05, M12-04]
 reqs: [REQ-ENG-206, REQ-GOV-216, REQ-VIS-119, REQ-WF-179, REQ-WF-180, REQ-VIS-127, REQ-ADM-026]

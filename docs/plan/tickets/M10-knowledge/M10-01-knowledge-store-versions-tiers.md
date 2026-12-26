@@ -3,7 +3,7 @@ id: M10-01
 title: Knowledge store with document versions and durable agent state
 epic: M10
 priority: P0
-status: todo
+status: done
 size: M
 depends_on: [M01-01]
 reqs: [REQ-KNW-081, REQ-KNW-100]

@@ -3,7 +3,7 @@ id: M13-03
 title: Causal-chain scorer and repeated-run statistics
 epic: M13
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M13-02]
 reqs: [REQ-ENG-069, REQ-KNW-150, REQ-ENG-186, REQ-KNW-151]

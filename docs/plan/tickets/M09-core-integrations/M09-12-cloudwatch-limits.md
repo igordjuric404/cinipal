@@ -3,7 +3,7 @@ id: M09-12
 title: CloudWatch queries with region and log group limits
 epic: M09
 priority: P1
-status: todo
+status: done
 size: S
 depends_on: [M09-11]
 reqs: [REQ-INT-076, REQ-INT-077]

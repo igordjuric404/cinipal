@@ -3,7 +3,7 @@ id: M10-15
 title: Setup checklist gate and per-integration connection health
 epic: M10
 priority: P1
-status: todo
+status: done
 size: S
 depends_on: [M02-03]
 reqs: [REQ-VIS-156, REQ-VIS-159]
@@ -30,12 +30,12 @@ Show a setup checklist that lists each integration with its status and a Connect
 
 ## Acceptance criteria
 
-- [ ] With one required integration `not_connected`, a new alert channel gets the checklist message and no investigation starts (REQ-VIS-156).
-- [ ] The Connect action is present for each missing integration (REQ-VIS-156).
-- [ ] When all required integrations are `connected` and indexing is complete, the checklist closes and the next alert starts an investigation.
-- [ ] `GET /healthz?detail=connections` returns connected and needs-attention counts per integration (REQ-VIS-159).
-- [ ] `detail` text never contains a token (the redaction in `messages.py` `redact()` applies).
-- [ ] The existing `/healthz` response shape stays the same for the locked e2e checks (default call unchanged).
+- [x] With one required integration `not_connected`, a new alert channel gets the checklist message and no investigation starts (REQ-VIS-156).
+- [x] The Connect action is present for each missing integration (REQ-VIS-156).
+- [x] When all required integrations are `connected` and indexing is complete, the checklist closes and the next alert starts an investigation.
+- [x] `GET /healthz?detail=connections` returns connected and needs-attention counts per integration (REQ-VIS-159).
+- [x] `detail` text never contains a token (the redaction in `messages.py` `redact()` applies).
+- [x] The existing `/healthz` response shape stays the same for the locked e2e checks (default call unchanged).
 
 ## Tests
 

@@ -3,7 +3,7 @@ id: M12-14
 title: Admin event log and audit read API
 epic: M12
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M04-03, M12-01, M12-02]
 reqs: [REQ-API-028, REQ-API-040]

@@ -3,7 +3,7 @@ id: M12-05
 title: Limit model with scopes, windows and values
 epic: M12
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M01-01, M12-03, M12-04]
 reqs: [REQ-ENG-205, REQ-VIS-113, REQ-ENG-210, REQ-ENG-211, REQ-VIS-123, REQ-VIS-122, REQ-WF-183, REQ-ADM-028, REQ-ADM-030, REQ-WF-178, REQ-VIS-126]

@@ -3,7 +3,7 @@ id: M11-13
 title: Knowledge files REST: roots, path rules, formats, sizes and list
 epic: M11
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M11-01, M11-02, M10-01]
 reqs: [REQ-KNW-064, REQ-KNW-065, REQ-KNW-066, REQ-KNW-067, REQ-KNW-068, REQ-KNW-069, REQ-KNW-070, REQ-KNW-071, REQ-KNW-072, REQ-KNW-083, REQ-KNW-085]

@@ -3,7 +3,7 @@ id: M02-04
 title: Credential injection and write-credential isolation
 epic: M02
 priority: P0
-status: todo
+status: done
 size: M
 depends_on: [M02-02, M02-03]
 reqs: [REQ-DEP-089, REQ-DEP-090, REQ-DEP-094]

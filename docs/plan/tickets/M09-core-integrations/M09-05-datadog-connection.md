@@ -3,7 +3,7 @@ id: M09-05
 title: Datadog connection
 epic: M09
 priority: P1
-status: todo
+status: done
 size: S
 depends_on: [M09-01, M09-15]
 reqs: [REQ-INT-204, REQ-KNW-178, REQ-KNW-179]

@@ -3,7 +3,7 @@ id: M15-05
 title: Worker schedules - store, durable scheduler, Slack create/list/edit/delete
 epic: M15
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M01-01, M01-02, M15-04]
 reqs: [REQ-WF-059]

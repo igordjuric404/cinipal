@@ -3,7 +3,7 @@ id: M07-03
 title: Verifier gate: check, discard, reproduce
 epic: M07
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M04-09, M06-02, M07-01, M07-02]
 reqs: [REQ-ENG-059, REQ-ENG-060, REQ-ENG-061]

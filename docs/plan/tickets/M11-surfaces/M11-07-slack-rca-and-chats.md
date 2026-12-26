@@ -3,7 +3,7 @@ id: M11-07
 title: Slack /rca command and standalone chats with escalation
 epic: M11
 priority: P1
-status: todo
+status: done
 size: S
 depends_on: [M11-03, M11-05, M05-01, M04-02, M01-01]
 reqs: [REQ-SLK-005, REQ-WF-137, REQ-WF-138]

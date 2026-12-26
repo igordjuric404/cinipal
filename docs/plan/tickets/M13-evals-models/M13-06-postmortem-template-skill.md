@@ -3,7 +3,7 @@ id: M13-06
 title: Postmortem template skill with suggested alerts and tests
 epic: M13
 priority: P1
-status: todo
+status: done
 size: S
 depends_on: [M10-06]
 reqs: [REQ-KNW-143, REQ-KNW-144]

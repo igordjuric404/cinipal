@@ -3,7 +3,7 @@ id: M09-09
 title: Kubernetes connection, RBAC and namespaces
 epic: M09
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M09-01, M02-03, M02-05, M09-15]
 reqs: [REQ-DEP-081, REQ-INT-104, REQ-INT-246, REQ-INT-245, REQ-KNW-171, REQ-KNW-184, REQ-INT-085]

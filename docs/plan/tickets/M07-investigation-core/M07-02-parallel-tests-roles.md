@@ -3,7 +3,7 @@ id: M07-02
 title: Parallel hypothesis tests and investigator roles
 epic: M07
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M07-01, M02-05]
 reqs: [REQ-ENG-051, REQ-ENG-058]

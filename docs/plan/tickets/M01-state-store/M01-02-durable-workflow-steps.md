@@ -3,7 +3,7 @@ id: M01-02
 title: Durable investigation workflow and step records
 epic: M01
 priority: P0
-status: todo
+status: done
 size: M
 depends_on: [M01-01]
 reqs: [REQ-ENG-128, REQ-ENG-130]

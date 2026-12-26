@@ -3,7 +3,7 @@ id: M04-08
 title: Knowledge roles and org-wide sources
 epic: M04
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M04-02, M02-03]
 reqs: [REQ-KNW-017, REQ-KNW-094]

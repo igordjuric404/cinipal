@@ -3,7 +3,7 @@ id: M12-10
 title: Analytics query layer with origin, starter and sessions list
 epic: M12
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M01-01, M12-04]
 reqs: [REQ-VIS-002, REQ-VIS-003, REQ-VIS-004, REQ-VIS-005]

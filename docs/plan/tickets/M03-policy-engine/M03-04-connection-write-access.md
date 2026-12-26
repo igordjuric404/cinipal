@@ -3,7 +3,7 @@ id: M03-04
 title: Connection write access and write credential isolation
 epic: M03
 priority: P0
-status: todo
+status: done
 size: M
 depends_on: [M02-02, M02-03, M03-02]
 reqs: [REQ-GOV-061, REQ-WF-097, REQ-GOV-028, REQ-INT-069, REQ-INT-049]

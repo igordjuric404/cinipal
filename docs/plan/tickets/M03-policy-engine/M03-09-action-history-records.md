@@ -3,7 +3,7 @@ id: M03-09
 title: Action history records
 epic: M03
 priority: P0
-status: todo
+status: done
 size: M
 depends_on: [M01-01, M03-08, M06-01]
 reqs: [REQ-DEP-150, REQ-DEP-187, REQ-INT-052, REQ-GOV-075, REQ-ENG-127, REQ-INT-286]

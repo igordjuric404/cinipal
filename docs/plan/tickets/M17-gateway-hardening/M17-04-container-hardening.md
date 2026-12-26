@@ -3,7 +3,7 @@ id: M17-04
 title: Container hardening - non-root, no escalation, dropped capabilities
 epic: M17
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: []
 reqs: [REQ-INT-021]

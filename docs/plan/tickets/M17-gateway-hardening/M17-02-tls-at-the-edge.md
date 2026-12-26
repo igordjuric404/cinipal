@@ -3,7 +3,7 @@ id: M17-02
 title: TLS at the edge (1.2 or later)
 epic: M17
 priority: P0
-status: todo
+status: done
 size: M
 depends_on: [M04-01]
 reqs: [REQ-DEP-161]

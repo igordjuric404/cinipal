@@ -3,7 +3,7 @@ id: M02-02
 title: Encrypted secret store
 epic: M02
 priority: P0
-status: todo
+status: done
 size: M
 depends_on: [M01-01]
 reqs: [REQ-DEP-093, REQ-DEP-083, REQ-DEP-100]

@@ -3,7 +3,7 @@ id: M02-09
 title: Connection scope text and approver check
 epic: M02
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M02-03, M02-06]
 reqs: [REQ-DEP-221, REQ-DEP-228]

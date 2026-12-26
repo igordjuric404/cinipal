@@ -3,7 +3,7 @@ id: M11-09
 title: MCP server: stateless Streamable HTTP at /mcp/v2 with the tool registry
 epic: M11
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M11-02, M11-03]
 reqs: [REQ-MCP-001, REQ-MCP-003, REQ-INT-173, REQ-WF-146, REQ-WF-151]

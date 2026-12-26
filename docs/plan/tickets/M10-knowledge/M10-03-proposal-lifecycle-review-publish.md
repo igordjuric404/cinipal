@@ -3,7 +3,7 @@ id: M10-03
 title: Proposal lifecycle with review and publish states
 epic: M10
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M10-01, M03-05]
 reqs: [REQ-ENG-144, REQ-KNW-038, REQ-KNW-040, REQ-KNW-088, REQ-KNW-092, REQ-KNW-095, REQ-KNW-193]

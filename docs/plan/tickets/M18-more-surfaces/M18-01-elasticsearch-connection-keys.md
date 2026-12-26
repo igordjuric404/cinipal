@@ -3,7 +3,7 @@ id: M18-01
 title: Elasticsearch Cloud connection keys (read-only, user key)
 epic: M18
 priority: P1
-status: todo
+status: done
 size: S
 depends_on: [M02-03]
 reqs: [REQ-INT-199, REQ-INT-200]

@@ -3,7 +3,7 @@ id: M03-02
 title: Policy table and effective permission
 epic: M03
 priority: P0
-status: todo
+status: done
 size: M
 depends_on: [M03-01]
 reqs: [REQ-ADM-009, REQ-GOV-011, REQ-GOV-015, REQ-GOV-003, REQ-GOV-004, REQ-ADM-019, REQ-ENG-199, REQ-INT-062, REQ-WF-079, REQ-DEP-202, REQ-WF-080]

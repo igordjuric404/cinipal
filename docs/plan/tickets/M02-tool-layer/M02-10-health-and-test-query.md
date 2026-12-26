@@ -3,7 +3,7 @@ id: M02-10
 title: Health check and test query
 epic: M02
 priority: P1
-status: todo
+status: done
 size: S
 depends_on: [M02-03, M02-05]
 reqs: [REQ-INT-005, REQ-WEB-040]

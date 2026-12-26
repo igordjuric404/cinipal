@@ -3,7 +3,7 @@ id: M02-01
 title: Tool registry and permission model
 epic: M02
 priority: P0
-status: todo
+status: done
 size: M
 depends_on: [M01-01]
 reqs: [REQ-INT-041, REQ-INT-042, REQ-INT-046, REQ-INT-047]

@@ -3,7 +3,7 @@ id: M01-05
 title: Audit events with event and proposal ids, split from history
 epic: M01
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M01-01, M06-01]
 reqs: [REQ-VIS-045, REQ-VIS-048, REQ-VIS-050, REQ-VIS-051]

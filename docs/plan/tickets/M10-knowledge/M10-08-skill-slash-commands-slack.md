@@ -3,7 +3,7 @@ id: M10-08
 title: Skill slash commands and skill attribution in Slack
 epic: M10
 priority: P1
-status: todo
+status: done
 size: S
 depends_on: [M10-07, M11-05]
 reqs: [REQ-KNW-049, REQ-KNW-050, REQ-KNW-058]

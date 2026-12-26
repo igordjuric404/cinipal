@@ -3,7 +3,7 @@ id: M03-08
 title: Execution outcomes and retry rules
 epic: M03
 priority: P0
-status: todo
+status: done
 size: M
 depends_on: [M01-02, M02-06, M03-03, M03-04, M03-06, M03-07, M04-07, M05-01]
 reqs: [REQ-GOV-062, REQ-GOV-064, REQ-GOV-263, REQ-GOV-063, REQ-DEP-204, REQ-ENG-124]

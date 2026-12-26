@@ -3,7 +3,7 @@ id: M04-14
 title: Settings shell and personal usage view
 epic: M04
 priority: P1
-status: todo
+status: done
 size: S
 depends_on: [M02-03, M04-02, M04-03]
 reqs: [REQ-WEB-018, REQ-VIS-101]

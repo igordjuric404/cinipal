@@ -3,7 +3,7 @@ id: M10-09
 title: Skill authoring from templates, Git import and corrections
 epic: M10
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M10-06, M10-03]
 reqs: [REQ-ENG-145, REQ-KNW-030, REQ-KNW-053, REQ-KNW-062, REQ-KNW-063, REQ-KNW-140, REQ-KNW-141]

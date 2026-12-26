@@ -3,7 +3,7 @@ id: M07-04
 title: Causal chain and originating failure
 epic: M07
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M07-01]
 reqs: [REQ-ENG-065, REQ-ENG-067, REQ-ENG-068]

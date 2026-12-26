@@ -3,7 +3,7 @@ id: M04-02
 title: Organizations, users, roles and local sign-in
 epic: M04
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M01-01, M04-01]
 reqs: [REQ-GOV-146, REQ-GOV-211]

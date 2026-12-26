@@ -3,7 +3,7 @@ id: M05-03
 title: Alert filters, wildcard channel match and on-demand investigation
 epic: M05
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M05-01, M05-02]
 reqs: [REQ-INT-131, REQ-INT-132, REQ-SLK-007]

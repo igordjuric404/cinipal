@@ -3,7 +3,7 @@ id: M04-15
 title: Admin integration setup UI
 epic: M04
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M04-14, M02-10, M09-02]
 reqs: []

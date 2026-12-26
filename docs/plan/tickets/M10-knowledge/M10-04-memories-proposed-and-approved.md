@@ -3,7 +3,7 @@ id: M10-04
 title: Memories proposed in chat and approved by a person
 epic: M10
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M10-03]
 reqs: [REQ-ENG-100, REQ-ENG-154, REQ-KNW-089, REQ-KNW-090, REQ-KNW-091, REQ-KNW-096, REQ-SLK-039, REQ-SLK-040, REQ-WF-169]

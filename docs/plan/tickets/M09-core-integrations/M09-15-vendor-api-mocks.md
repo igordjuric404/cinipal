@@ -3,7 +3,7 @@ id: M09-15
 title: Vendor API mocks built from official API specs
 epic: M09
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M02-03]
 reqs: []

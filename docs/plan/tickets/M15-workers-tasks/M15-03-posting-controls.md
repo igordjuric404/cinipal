@@ -3,7 +3,7 @@ id: M15-03
 title: Incident posting controls - proactive switch, pinned summary, mentions always answered
 epic: M15
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: []
 reqs: [REQ-WF-046, REQ-WF-047, REQ-WF-048]

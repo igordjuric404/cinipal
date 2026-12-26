@@ -3,7 +3,7 @@ id: M09-10
 title: Kubernetes read-only verb and resource allowlist
 epic: M09
 priority: P1
-status: todo
+status: done
 size: S
 depends_on: [M09-09]
 reqs: [REQ-DEP-213, REQ-GOV-038, REQ-INT-073]

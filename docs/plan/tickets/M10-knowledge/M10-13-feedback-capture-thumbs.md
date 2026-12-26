@@ -3,7 +3,7 @@ id: M10-13
 title: Thumbs feedback capture on investigations
 epic: M10
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M01-01]
 reqs: [REQ-GEN-006, REQ-KNW-115, REQ-KNW-116, REQ-KNW-129, REQ-SLK-013, REQ-VIS-066, REQ-VIS-067]

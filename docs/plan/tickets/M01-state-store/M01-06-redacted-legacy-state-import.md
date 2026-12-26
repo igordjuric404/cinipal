@@ -3,7 +3,7 @@ id: M01-06
 title: Redacted legacy state import
 epic: M01
 priority: P0
-status: todo
+status: done
 size: S
 depends_on: [M01-01, M06-01, M06-02]
 reqs: []

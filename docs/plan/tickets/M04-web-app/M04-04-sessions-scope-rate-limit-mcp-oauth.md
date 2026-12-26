@@ -3,7 +3,7 @@ id: M04-04
 title: Sessions API scoping, token rate limit and MCP OAuth entry
 epic: M04
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M04-01, M04-03]
 reqs: [REQ-API-011, REQ-API-033, REQ-MCP-010, REQ-MCP-011, REQ-MCP-018]

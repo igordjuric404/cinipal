@@ -3,7 +3,7 @@ id: M06-01
 title: Audit event model and append-only store
 epic: M06
 priority: P0
-status: todo
+status: done
 size: M
 depends_on: []
 reqs: [REQ-GOV-078, REQ-GOV-080]

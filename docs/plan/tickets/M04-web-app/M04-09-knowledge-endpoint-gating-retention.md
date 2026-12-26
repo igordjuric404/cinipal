@@ -3,7 +3,7 @@ id: M04-09
 title: Knowledge endpoint gating and retention statement
 epic: M04
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M04-08, M06-02, M01-02]
 reqs: [REQ-KNW-082, REQ-KNW-188, REQ-KNW-189, REQ-KNW-173, REQ-KNW-200]

@@ -3,7 +3,7 @@ id: M10-14
 title: Feedback analytics and Reinvestigate action
 epic: M10
 priority: P1
-status: todo
+status: done
 size: S
 depends_on: [M10-13, M07-07]
 reqs: [REQ-KNW-117, REQ-KNW-118, REQ-VIS-013]

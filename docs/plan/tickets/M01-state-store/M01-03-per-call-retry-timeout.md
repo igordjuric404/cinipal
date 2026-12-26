@@ -3,7 +3,7 @@ id: M01-03
 title: Per-call retry and timeout for model and tool calls
 epic: M01
 priority: P0
-status: todo
+status: done
 size: S
 depends_on: [M01-02]
 reqs: [REQ-ENG-129]

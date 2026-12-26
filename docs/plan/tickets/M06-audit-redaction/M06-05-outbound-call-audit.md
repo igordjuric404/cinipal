@@ -3,7 +3,7 @@ id: M06-05
 title: Outbound integration call audit
 epic: M06
 priority: P1
-status: todo
+status: done
 size: S
 depends_on: [M06-01, M06-02]
 reqs: [REQ-DEP-065]

@@ -3,7 +3,7 @@ id: M17-10
 title: Sandbox stop and resume
 epic: M17
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M01-02]
 reqs: [REQ-DEP-206, REQ-DEP-180]

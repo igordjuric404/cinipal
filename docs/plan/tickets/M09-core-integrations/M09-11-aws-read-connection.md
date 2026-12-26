@@ -3,7 +3,7 @@ id: M09-11
 title: AWS read connection (cross-account role)
 epic: M09
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M09-01, M09-15]
 reqs: [REQ-INT-075, REQ-INT-236, REQ-INT-237, REQ-INT-238]

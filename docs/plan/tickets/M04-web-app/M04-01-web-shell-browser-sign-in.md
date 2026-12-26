@@ -3,7 +3,7 @@ id: M04-01
 title: Web app shell and browser sign-in (OIDC PKCE, secure cookies, CSRF)
 epic: M04
 priority: P0
-status: todo
+status: done
 size: M
 depends_on: [M01-01]
 reqs: [REQ-DEP-167, REQ-GOV-124, REQ-INT-277]

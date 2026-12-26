@@ -3,7 +3,7 @@ id: M10-10
 title: Postmortem draft generation
 epic: M10
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M10-03, M10-06, M01-01]
 reqs: [REQ-ENG-090, REQ-WF-072, REQ-WF-073, REQ-WF-076, REQ-WF-077]

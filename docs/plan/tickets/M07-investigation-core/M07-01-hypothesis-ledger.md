@@ -3,7 +3,7 @@ id: M07-01
 title: Hypothesis ledger: candidates, status, ruled-out evidence
 epic: M07
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M01-01]
 reqs: [REQ-ENG-050, REQ-ENG-052, REQ-ENG-053]

@@ -3,7 +3,7 @@ id: M10-12
 title: Link investigations to Issues
 epic: M10
 priority: P1
-status: todo
+status: done
 size: S
 depends_on: [M01-01]
 reqs: [REQ-WF-122]

@@ -3,7 +3,7 @@ id: M12-07
 title: Behaviour at the cap for running work and paging
 epic: M12
 priority: P1
-status: todo
+status: done
 size: S
 depends_on: [M12-06]
 reqs: [REQ-GOV-217, REQ-VIS-120, REQ-VIS-108, REQ-VIS-107, REQ-WF-011]

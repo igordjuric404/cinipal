@@ -3,7 +3,7 @@ id: M12-13
 title: Activity tab with filters, 90-day range and CSV export
 epic: M12
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M04-01, M12-01, M12-02]
 reqs: [REQ-WEB-020, REQ-WF-093, REQ-GEN-005]

@@ -3,7 +3,7 @@ id: M03-01
 title: Tool registry and read/write classification
 epic: M03
 priority: P0
-status: todo
+status: done
 size: M
 depends_on: [M02-01]
 reqs: [REQ-ADM-010, REQ-GOV-001, REQ-WF-082, REQ-WF-083, REQ-VIS-183]

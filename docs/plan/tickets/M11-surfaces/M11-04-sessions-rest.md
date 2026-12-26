@@ -3,7 +3,7 @@ id: M11-04
 title: Sessions REST: idempotent create, follow-ups, concurrency cap and timeout
 epic: M11
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M11-02, M01-04, M07-09]
 reqs: [REQ-API-007, REQ-API-008, REQ-API-009, REQ-API-010, REQ-API-012, REQ-ENG-027, REQ-WF-141]

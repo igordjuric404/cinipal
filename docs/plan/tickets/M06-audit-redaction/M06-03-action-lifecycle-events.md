@@ -3,7 +3,7 @@ id: M06-03
 title: Action lifecycle and permission-change events
 epic: M06
 priority: P0
-status: todo
+status: done
 size: M
 depends_on: [M06-01, M03-08, M03-10]
 reqs: [REQ-GOV-077, REQ-GOV-085]

@@ -3,7 +3,7 @@ id: M09-13
 title: AWS write and destructive gates
 epic: M09
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M09-11, M03-08]
 reqs: [REQ-GOV-029, REQ-GOV-030, REQ-INT-057, REQ-INT-058]

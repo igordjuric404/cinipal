@@ -3,7 +3,7 @@ id: M10-05
 title: Instruction layers and always-included guidance document
 epic: M10
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M10-01, M10-03, M04-02]
 reqs: [REQ-KNW-003, REQ-KNW-101, REQ-KNW-104, REQ-KNW-107, REQ-KNW-111, REQ-WEB-037]

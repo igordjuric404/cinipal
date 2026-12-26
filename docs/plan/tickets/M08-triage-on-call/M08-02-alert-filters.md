@@ -3,7 +3,7 @@ id: M08-02
 title: Alert filters and Review and apply
 epic: M08
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M08-01, M05-03]
 reqs: [REQ-ENG-001, REQ-ENG-005, REQ-WF-001, REQ-WF-002, REQ-WF-003, REQ-WF-004]

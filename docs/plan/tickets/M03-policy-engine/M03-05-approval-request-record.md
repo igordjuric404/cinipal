@@ -3,7 +3,7 @@ id: M03-05
 title: Durable approval request record
 epic: M03
 priority: P0
-status: todo
+status: done
 size: M
 depends_on: [M01-01, M03-01]
 reqs: [REQ-GOV-039, REQ-WF-084, REQ-GOV-076, REQ-ENG-123]

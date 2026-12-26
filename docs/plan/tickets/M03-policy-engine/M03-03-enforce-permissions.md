@@ -3,7 +3,7 @@ id: M03-03
 title: Enforce permissions in code before request, approval and run
 epic: M03
 priority: P0
-status: todo
+status: done
 size: M
 depends_on: [M03-01, M03-02, M02-03, M04-02, M04-06]
 reqs: [REQ-GOV-005, REQ-WF-068, REQ-GOV-278, REQ-ADM-015, REQ-DEP-182, REQ-DEP-183, REQ-DEP-203, REQ-ENG-089, REQ-GOV-043, REQ-GOV-044, REQ-GOV-257, REQ-WF-085]

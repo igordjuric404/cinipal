@@ -3,7 +3,7 @@ id: M09-02
 title: Grafana, Loki and Mimir connection
 epic: M09
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M09-01, M09-15]
 reqs: [REQ-INT-211, REQ-INT-105, REQ-KNW-007]

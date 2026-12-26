@@ -3,7 +3,7 @@ id: M02-05
 title: Tool server boundary and evidence ledger
 epic: M02
 priority: P0
-status: todo
+status: done
 size: M
 depends_on: [M01-01, M02-01, M02-04, M06-02, M17-07]
 reqs: [REQ-INT-006]

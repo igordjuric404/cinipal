@@ -3,7 +3,7 @@ id: M17-03
 title: Per-worker identity, isolated credentials, read-only by default
 epic: M17
 priority: P0
-status: todo
+status: done
 size: M
 depends_on: [M01-01, M02-04, M02-05, M03-03]
 reqs: [REQ-DEP-201, REQ-DEP-217]

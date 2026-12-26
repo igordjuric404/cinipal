@@ -3,7 +3,7 @@ id: M15-02
 title: Session owner and admin checks
 epic: M15
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: []
 reqs: [REQ-ENG-139, REQ-ENG-023]

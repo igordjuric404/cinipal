@@ -3,7 +3,7 @@ id: M09-07
 title: Elasticsearch and OpenSearch index allowlist
 epic: M09
 priority: P1
-status: todo
+status: done
 size: S
 depends_on: [M09-01, M09-15]
 reqs: [REQ-INT-084]

@@ -3,7 +3,7 @@ id: M17-08
 title: Gateway HTTP audit records, secret-free
 epic: M17
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M06-01, M06-02, M17-07]
 reqs: [REQ-INT-017, REQ-INT-018]

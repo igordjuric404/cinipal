@@ -3,7 +3,7 @@ id: M07-05
 title: Typed citations and queryable evidence trail
 epic: M07
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M02-05, M07-01]
 reqs: [REQ-ENG-071, REQ-ENG-074, REQ-ENG-155, REQ-VIS-059, REQ-ENG-213]

@@ -3,7 +3,7 @@ id: M03-07
 title: Approval expiry and action states
 epic: M03
 priority: P0
-status: todo
+status: done
 size: M
 depends_on: [M03-05]
 reqs: [REQ-GOV-048, REQ-GOV-049, REQ-ADM-014, REQ-ADM-021, REQ-ENG-118, REQ-INT-063, REQ-WF-086, REQ-GOV-289, REQ-VIS-043]

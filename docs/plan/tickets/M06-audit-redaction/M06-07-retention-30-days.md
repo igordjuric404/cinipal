@@ -3,7 +3,7 @@ id: M06-07
 title: 30-day retention of audit events
 epic: M06
 priority: P1
-status: todo
+status: done
 size: S
 depends_on: [M06-01]
 reqs: [REQ-DEP-124]

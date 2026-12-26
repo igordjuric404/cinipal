@@ -3,7 +3,7 @@ id: M12-12
 title: Decision-count answers in chat
 epic: M12
 priority: P1
-status: todo
+status: done
 size: S
 depends_on: [M02-05]
 reqs: [REQ-VIS-018]

@@ -3,7 +3,7 @@ id: M05-02
 title: Webhook setup: token shown once, health check, auto-join webhook
 epic: M05
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M05-01]
 reqs: [REQ-INT-122, REQ-INT-126, REQ-WEB-054]

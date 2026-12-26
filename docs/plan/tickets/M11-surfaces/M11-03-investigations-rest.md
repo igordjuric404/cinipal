@@ -3,7 +3,7 @@ id: M11-03
 title: Investigations REST: start, list, get, report content
 epic: M11
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M11-01, M11-02, M05-01, M07-07, M01-02]
 reqs: [REQ-API-034, REQ-API-035, REQ-API-036, REQ-API-037, REQ-ENG-030, REQ-GEN-009, REQ-WF-140]

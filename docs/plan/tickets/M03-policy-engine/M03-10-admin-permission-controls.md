@@ -3,7 +3,7 @@ id: M03-10
 title: Admin permission controls
 epic: M03
 priority: P0
-status: todo
+status: done
 size: M
 depends_on: [M03-01, M03-02, M03-03, M04-01]
 reqs: [REQ-WEB-052, REQ-SLK-017, REQ-ADM-020, REQ-VIS-164, REQ-GOV-020]

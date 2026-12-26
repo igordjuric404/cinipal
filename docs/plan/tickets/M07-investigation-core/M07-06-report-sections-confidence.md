@@ -3,7 +3,7 @@ id: M07-06
 title: Report sections, confidence and low-confidence flag
 epic: M07
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M07-03, M07-04, M07-05]
 reqs: [REQ-ENG-079, REQ-ENG-070, REQ-ENG-085, REQ-ENG-084, REQ-VIS-058]

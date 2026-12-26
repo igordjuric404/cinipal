@@ -3,7 +3,7 @@ id: M08-01
 title: Read-only default, write access and action guardrails
 epic: M08
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M03-03, M03-04, M01-01]
 reqs: [REQ-GOV-260, REQ-GOV-280, REQ-GOV-281, REQ-WF-041, REQ-WF-042]

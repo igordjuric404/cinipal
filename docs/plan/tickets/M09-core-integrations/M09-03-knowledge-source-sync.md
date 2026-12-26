@@ -3,7 +3,7 @@ id: M09-03
 title: Knowledge source sync engine
 epic: M09
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M09-01]
 reqs: [REQ-KNW-025, REQ-KNW-026, REQ-KNW-027, REQ-KNW-028, REQ-KNW-029, REQ-KNW-031, REQ-KNW-032]

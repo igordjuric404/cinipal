@@ -3,7 +3,7 @@ id: M02-06
 title: Execution gate - permission re-check at approval and before run
 epic: M02
 priority: P0
-status: todo
+status: done
 size: M
 depends_on: [M02-01, M02-03, M02-05, M03-03, M03-05]
 reqs: [REQ-INT-048, REQ-INT-053, REQ-DEP-218, REQ-DEP-219]

@@ -3,7 +3,7 @@ id: M12-03
 title: Usage ledger and per-turn token and cost capture
 epic: M12
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M01-01]
 reqs: [REQ-ENG-168, REQ-VIS-129, REQ-VIS-098]

@@ -3,7 +3,7 @@ id: M13-04
 title: Change gate on quality, cost and latency
 epic: M13
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M13-03, M12-03]
 reqs: [REQ-ENG-180, REQ-ENG-181, REQ-KNW-146, REQ-KNW-152, REQ-KNW-098]

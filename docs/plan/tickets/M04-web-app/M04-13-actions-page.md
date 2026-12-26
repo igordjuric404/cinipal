@@ -3,7 +3,7 @@ id: M04-13
 title: Actions page (Policies and Activity tabs, admin only)
 epic: M04
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M03-10, M03-14, M06-02, M04-02]
 reqs: [REQ-WEB-019, REQ-VIS-042]

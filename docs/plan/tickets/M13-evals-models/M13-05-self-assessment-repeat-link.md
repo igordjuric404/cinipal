@@ -3,7 +3,7 @@ id: M13-05
 title: Post-incident self-assessment and repeat-work link
 epic: M13
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M13-02]
 reqs: [REQ-KNW-135, REQ-KNW-136, REQ-KNW-138]

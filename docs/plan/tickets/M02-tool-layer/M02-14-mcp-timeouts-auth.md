@@ -3,7 +3,7 @@ id: M02-14
 title: MCP timeouts and authentication methods
 epic: M02
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M02-04, M02-12]
 reqs: [REQ-MCP-025, REQ-INT-294, REQ-MCP-026, REQ-MCP-029]

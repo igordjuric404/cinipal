@@ -3,7 +3,7 @@ id: M06-08
 title: Audit query API (filters, window, paging)
 epic: M06
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M06-01, M06-03]
 reqs: [REQ-GOV-091, REQ-GOV-092, REQ-GOV-094, REQ-GOV-103, REQ-GOV-107, REQ-DEP-125]

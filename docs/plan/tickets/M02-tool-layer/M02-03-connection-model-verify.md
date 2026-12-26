@@ -3,7 +3,7 @@ id: M02-03
 title: Connection model, save-verify-rollback and health status
 epic: M02
 priority: P0
-status: todo
+status: done
 size: M
 depends_on: [M02-01, M02-02, M01-01]
 reqs: [REQ-INT-001, REQ-INT-002, REQ-INT-004, REQ-DEP-073]

@@ -3,7 +3,7 @@ id: M09-06
 title: Sentry read-only connection
 epic: M09
 priority: P1
-status: todo
+status: done
 size: S
 depends_on: [M09-01, M09-15]
 reqs: [REQ-INT-192, REQ-INT-193]

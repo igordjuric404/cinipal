@@ -3,7 +3,7 @@ id: M02-12
 title: MCP client - connect, discovery and health
 epic: M02
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M02-01, M02-05]
 reqs: [REQ-MCP-021, REQ-MCP-022, REQ-MCP-027]

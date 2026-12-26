@@ -3,7 +3,7 @@ id: M02-08
 title: Permission resolution - task and org levels
 epic: M02
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M02-01, M02-06]
 reqs: [REQ-INT-043, REQ-INT-044]

@@ -3,7 +3,7 @@ id: M11-05
 title: Slack app: fixed scopes, channels:join default and connected-state health
 epic: M11
 priority: P1
-status: todo
+status: done
 size: S
 depends_on: [M02-03]
 reqs: [REQ-SLK-001, REQ-SLK-002, REQ-INT-149, REQ-INT-089]

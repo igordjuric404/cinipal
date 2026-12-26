@@ -3,7 +3,7 @@ id: M12-08
 title: Monthly auto cap, Block manual work and cap notifications
 epic: M12
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M12-05]
 reqs: [REQ-VIS-103, REQ-VIS-104, REQ-VIS-105, REQ-VIS-106, REQ-VIS-112, REQ-WF-114]

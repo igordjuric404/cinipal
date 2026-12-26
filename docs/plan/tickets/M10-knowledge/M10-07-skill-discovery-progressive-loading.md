@@ -3,7 +3,7 @@ id: M10-07
 title: Skill discovery, progressive loading and next-investigation use
 epic: M10
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M10-06]
 reqs: [REQ-KNW-047, REQ-KNW-048, REQ-KNW-051, REQ-KNW-052, REQ-KNW-054, REQ-KNW-059, REQ-KNW-192, REQ-WF-162]

@@ -3,7 +3,7 @@ id: M10-06
 title: Skill store, SKILL.md format and validation
 epic: M10
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M10-01]
 reqs: [REQ-KNW-044, REQ-KNW-045, REQ-KNW-046, REQ-KNW-080, REQ-KNW-087, REQ-WF-163, REQ-WF-164, REQ-WF-168, REQ-WEB-024]

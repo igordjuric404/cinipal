@@ -3,7 +3,7 @@ id: M11-06
 title: Slack mentions: thread replies, thread context, links and asker identity
 epic: M11
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M11-03, M11-05, M07-09]
 reqs: [REQ-SLK-003, REQ-SLK-004, REQ-SLK-011, REQ-SLK-021, REQ-SLK-033, REQ-SLK-045, REQ-WF-143, REQ-GEN-001, REQ-GEN-002, REQ-GEN-003, REQ-ENG-098]

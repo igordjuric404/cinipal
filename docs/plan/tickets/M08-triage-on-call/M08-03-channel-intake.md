@@ -3,7 +3,7 @@ id: M08-03
 title: Alert channel intake: auto-join webhook and wildcard rules
 epic: M08
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M08-02, M05-03]
 reqs: [REQ-ENG-014, REQ-ENG-015, REQ-ENG-016, REQ-ENG-018, REQ-WF-034, REQ-WF-043, REQ-WF-044]

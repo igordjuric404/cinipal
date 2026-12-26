@@ -3,7 +3,7 @@ id: M13-07
 title: Cursor CLI agent backend (composer and grok models)
 epic: M13
 priority: P0
-status: todo
+status: done
 size: M
 depends_on: [M13-08]
 reqs: []

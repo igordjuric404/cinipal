@@ -3,7 +3,7 @@ id: M11-14
 title: Knowledge files REST: create, replace, delete and download with HTTP semantics
 epic: M11
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M11-13, M10-01]
 reqs: [REQ-KNW-073, REQ-KNW-074, REQ-KNW-075, REQ-KNW-076, REQ-KNW-077, REQ-KNW-078, REQ-KNW-079]

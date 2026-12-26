@@ -3,7 +3,7 @@ id: M02-13
 title: MCP tool classification and approval default
 epic: M02
 priority: P1
-status: todo
+status: done
 size: S
 depends_on: [M02-01, M02-12]
 reqs: [REQ-MCP-023, REQ-MCP-024, REQ-INT-045]

@@ -3,7 +3,7 @@ id: M14-02
 title: Code and change history ingestion from GitHub
 epic: M14
 priority: P1
-status: todo
+status: done
 size: L
 depends_on: [M01-01, M02-05, M06-02, M09-04]
 reqs: [REQ-ENG-157]

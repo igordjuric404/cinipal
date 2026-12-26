@@ -3,7 +3,7 @@ id: M06-02
 title: Redaction and storage allow-list before write
 epic: M06
 priority: P0
-status: todo
+status: done
 size: M
 depends_on: [M06-01]
 reqs: [REQ-GOV-098, REQ-DEP-066, REQ-GOV-099, REQ-GOV-097, REQ-DEP-138]

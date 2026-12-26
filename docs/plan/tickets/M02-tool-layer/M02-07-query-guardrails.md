@@ -3,7 +3,7 @@ id: M02-07
 title: Query guardrails and redaction refusal
 epic: M02
 priority: P1
-status: todo
+status: done
 size: S
 depends_on: [M02-05]
 reqs: [REQ-GOV-273, REQ-GOV-276]

@@ -3,7 +3,7 @@ id: M05-01
 title: Generic alert webhook with bearer or token auth and a normalising template
 epic: M05
 priority: P0
-status: todo
+status: done
 size: M
 depends_on: [M01-02, M04-06, M02-03, M02-05, M17-07]
 reqs: [REQ-INT-120, REQ-INT-121, REQ-API-067, REQ-API-068]

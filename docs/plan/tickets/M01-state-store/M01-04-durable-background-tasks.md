@@ -3,7 +3,7 @@ id: M01-04
 title: Durable background tasks across restarts
 epic: M01
 priority: P0
-status: todo
+status: done
 size: M
 depends_on: [M01-01, M01-02, M01-06]
 reqs: [REQ-ENG-136]

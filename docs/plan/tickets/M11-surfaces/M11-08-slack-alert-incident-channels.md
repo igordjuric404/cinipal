@@ -3,7 +3,7 @@ id: M11-08
 title: Incident and alert channels: follow-ups without mention, proactive findings, alert progress
 epic: M11
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M05-03, M07-09, M11-03, M11-05]
 reqs: [REQ-INT-150, REQ-INT-152, REQ-INT-153]

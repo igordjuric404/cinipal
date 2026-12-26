@@ -3,7 +3,7 @@ id: M04-10
 title: Investigations list, tabs and visibility
 epic: M04
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M01-01, M04-02]
 reqs: [REQ-VIS-037, REQ-VIS-038, REQ-WEB-001]

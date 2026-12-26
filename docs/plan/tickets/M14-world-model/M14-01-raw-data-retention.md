@@ -3,7 +3,7 @@ id: M14-01
 title: Raw telemetry retention limited to active investigations
 epic: M14
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M02-05, M06-02]
 reqs: [REQ-ENG-153]

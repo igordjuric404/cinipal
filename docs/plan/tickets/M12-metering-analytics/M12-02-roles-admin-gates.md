@@ -3,7 +3,7 @@ id: M12-02
 title: Role gates for admin views, approvals and triggers
 epic: M12
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M04-02]
 reqs: [REQ-WF-081, REQ-WF-117]

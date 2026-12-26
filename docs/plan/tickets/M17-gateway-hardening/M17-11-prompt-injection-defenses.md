@@ -3,7 +3,7 @@ id: M17-11
 title: Prompt-injection defenses
 epic: M17
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M02-01]
 reqs: [REQ-DEP-215]

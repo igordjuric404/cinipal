@@ -3,7 +3,7 @@ id: M15-04
 title: Incident scratchpad with citations
 epic: M15
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M01-01, M02-05]
 reqs: [REQ-WF-055]

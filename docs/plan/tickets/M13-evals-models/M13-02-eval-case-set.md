@@ -3,7 +3,7 @@ id: M13-02
 title: Eval case set from human incident records
 epic: M13
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M06-02]
 reqs: [REQ-ENG-183, REQ-KNW-147]

@@ -3,7 +3,7 @@ id: M11-02
 title: API keys, key scopes and agent identity on actions
 epic: M11
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M11-01, M03-05, M04-03, M06-01]
 reqs: [REQ-GOV-208, REQ-INT-175, REQ-GOV-201]
