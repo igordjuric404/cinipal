@@ -67,13 +67,13 @@ def transition(store, request: dict, to: ActionState, actor: str | None, reason:
             log.warning("Refused action transition for overdue request %s: %s to %s", row["id"], current, to)
             return None
         payload = {
-            **(data or {}), "proposal_id": row["id"], "state": to, "reason": reason,
+            **(data or {}), "proposal_id": row["id"], "action_id": row["id"], "state": to, "reason": reason,
         }
         if actor:
             payload["user_id"] = actor
         type_ = EVENT_TYPES[to]
         if execution_outcome is not None:
-            payload["outcome"] = execution_outcome
+            payload.setdefault("outcome", execution_outcome)
             type_ = "fix_executed"
         elif to == ActionState.FAILED and payload.get("outcome") == "unknown":
             type_ = "fix_unknown"
@@ -107,7 +107,9 @@ def transition(store, request: dict, to: ActionState, actor: str | None, reason:
             investigation_id=inv_id, step_run_id=step_run_id or workflows.current_step_run_id(),
             ts=now, event_id=audit_event.event_id, audit_row=audit_row,
             history_row=history_row, conn=conn, memory_locked=store.is_memory,
-            legacy_type="fix_denied" if to == ActionState.REJECTED else None,
+            legacy_type=("fix_denied" if to == ActionState.REJECTED else
+                         "action_failed" if type_ == "fix_executed" and audit.failed_action_call(payload.get("http_status"))
+                         else None),
         )
         updated = proposals.save_transition(
             row, conn, to, actor, now if current == ActionState.NEEDS_APPROVAL else None, outcome=execution_outcome,

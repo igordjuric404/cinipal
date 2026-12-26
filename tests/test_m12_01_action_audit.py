@@ -126,8 +126,8 @@ def test_every_action_state_change_writes_m12_01_audit_fields(world):
     rows = store_audit.list_audit_events(store, org_id, action_id=pid)
     by_act = {r["activity_type"]: r for r in rows}
     assert set(by_act) == {
-        "action_proposed", "action_approved", "action_rejected",
-        "action_executed", "action_failed", "action_unknown",
+        "action_requested", "action_approved", "action_rejected",
+        "action_result", "action_failed", "action_unknown",
     }
 
     for act, row in by_act.items():
@@ -144,12 +144,12 @@ def test_every_action_state_change_writes_m12_01_audit_fields(world):
         assert row["alert_id"] == "alert-99"
         assert row["investigation_id"] == inv["id"]
 
-    assert by_act["action_proposed"]["approver_id"] is None
+    assert by_act["action_requested"]["approver_id"] is None
     assert by_act["action_approved"]["approver_id"] == "U_APP"
     assert by_act["action_approved"]["actor"] == "U_APP"
     assert by_act["action_rejected"]["outcome"] == "not_applied"
-    assert by_act["action_executed"]["outcome"] == "applied"
-    assert by_act["action_executed"]["credential_used"] == "orders_sync_internal"
+    assert by_act["action_result"]["outcome"] == "applied"
+    assert by_act["action_result"]["credential_used"] == "orders_sync_internal"
     assert by_act["action_failed"]["outcome"] == "failed"
     assert by_act["action_unknown"]["outcome"] == "unknown"
 
@@ -220,9 +220,9 @@ def test_tool_permissions_updated_emits_one_pair_per_changed_field_only(world):
 @pytest.mark.parametrize(
     ("exc", "expected_outcome", "expected_activity"),
     [
-        (socket.timeout("timed out"), "unknown", "action_unknown"),
-        (urllib.error.URLError(socket.timeout("read timed out")), "unknown", "action_unknown"),
-        (http.client.RemoteDisconnected("remote closed"), "unknown", "action_unknown"),
+        (socket.timeout("timed out"), "unknown", "action_failed"),
+        (urllib.error.URLError(socket.timeout("read timed out")), "unknown", "action_failed"),
+        (http.client.RemoteDisconnected("remote closed"), "unknown", "action_failed"),
         (ConnectionRefusedError(111, "Connection refused"), "failed", "action_failed"),
         (urllib.error.URLError(ConnectionRefusedError(111, "Connection refused")), "failed", "action_failed"),
     ],
@@ -243,7 +243,7 @@ def test_execute_splits_timeout_unknown_vs_connection_refused_failed_without_ret
 
     rows = store_audit.list_audit_events(store, org_id, action_id=pid)
     action_rows = [r for r in rows if r["category"] == "action"]
-    assert [r["activity_type"] for r in action_rows] == ["action_approved", expected_activity]
+    assert [r["activity_type"] for r in action_rows] == ["action_approved", "action_started", expected_activity]
     assert action_rows[-1]["outcome"] == ("not_applied" if expected_outcome == "failed" else expected_outcome)
     assert action_rows[-1]["approver_id"] == "U_APPROVER"
     assert action_rows[-1]["requester_id"] == "agent"
@@ -273,7 +273,9 @@ def test_execute_http_status_outcomes(status, expected_outcome):
     flow.on_click({"actions": [{"value": pid}], "user": {"id": "U1"}}, approve=True)
 
     assert len(transport.requests) == 1
-    rows = store_audit.list_audit_events(store, DEFAULT_ORG_ID, action_id=pid, activity_type="action_executed")
+    rows = store_audit.list_audit_events(
+        store, DEFAULT_ORG_ID, action_id=pid, activity_type="action_result" if status == 200 else "action_failed",
+    )
     assert len(rows) == 1
     assert rows[0]["outcome"] == expected_outcome
     assert rows[0]["credential_used"] == "orders_sync_internal"
@@ -309,7 +311,7 @@ def test_action_history_groups_by_proposal_id(world):
     assert first["origin"] == "slack"
     assert first["outcome"] == "applied"
     assert [e["activity_type"] for e in first["audit_events"] if e["category"] == "action"] == [
-        "action_proposed", "action_approved", "action_executed",
+        "action_requested", "action_approved", "action_started", "action_result",
     ]
     assert len(first["history_entries"]) == 1
 
