@@ -355,8 +355,15 @@ def run_worker_attempt(
 
     with log_path.open("w", encoding="utf-8") as log_fh:
         try:
-            env = os.environ.copy()
+            env = {
+                key: value
+                for key, value in os.environ.items()
+                if not key.startswith("CURSOR_")
+                and not key.startswith("MCP_")
+                and key not in {"CURSOR_AGENT", "AGENT_TRANSCRIPTS"}
+            }
             env["PYTHONUNBUFFERED"] = "1"
+            env.pop("CURSOR_AGENT", None)
             proc = subprocess.Popen(
                 cmd,
                 cwd=str(worktree_path),

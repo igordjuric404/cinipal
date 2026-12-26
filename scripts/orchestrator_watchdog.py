@@ -187,6 +187,8 @@ def main() -> int:
         "external-writes,live-paging,m01-durable-recovery",
     ]
     cmd += _scope_args()
+    env = {k: v for k, v in os.environ.items() if not k.startswith("CURSOR_") and not k.startswith("MCP_")}
+    env.pop("CURSOR_AGENT", None)
     with RUN_LOG.open("a", encoding="utf-8") as log_fh:
         subprocess.Popen(
             cmd,
@@ -195,7 +197,7 @@ def main() -> int:
             stdout=log_fh,
             stderr=subprocess.STDOUT,
             start_new_session=True,
-            env=dict(os.environ),
+            env=env,
         )
     _notify_macos("Cinipal Orchestrator", "Auto-restarted", "Detected stopped orchestrator with ready tickets.")
     return 0
