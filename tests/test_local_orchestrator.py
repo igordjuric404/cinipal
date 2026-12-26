@@ -290,6 +290,26 @@ def test_scheduler_enforces_epic_and_directory_disjointness(tmp_path):
     assert "M04-01" in skipped and "connector/app/" in skipped["M04-01"]
 
 
+def test_scheduler_allow_shared_core_keeps_epic_cap(tmp_path):
+    cfg = OrchestratorConfig(repo_root=tmp_path, max_workers=3, enforce_shared_core=False)
+    state = StateStore(tmp_path / "state.json")
+    t1 = {"id": "M02-01", "epic": "M02", "priority": "P0", "size": "M", "depends_on": [], "_text": "Touches connector/app/tools.py"}
+    t2 = {"id": "M02-02", "epic": "M02", "priority": "P0", "size": "M", "depends_on": [], "_text": "Touches db/secrets.sql"}
+    t3 = {"id": "M04-01", "epic": "M04", "priority": "P0", "size": "M", "depends_on": [], "_text": "Also touches connector/app/auth.py"}
+    t4 = {"id": "M10-01", "epic": "M10", "priority": "P0", "size": "M", "depends_on": [], "_text": "Touches kb/store.py"}
+    tickets = {t["id"]: t for t in (t1, t2, t3, t4)}
+    batch, skipped = select_batch(
+        tickets=tickets,
+        ready_tickets=[t1, t2, t3, t4],
+        state=state,
+        active_ticket_ids=set(),
+        config=cfg,
+    )
+    selected_ids = [t["id"] for t, _, _ in batch]
+    assert selected_ids == ["M02-01", "M04-01", "M10-01"]
+    assert "M02-02" in skipped and "epic" in skipped["M02-02"]
+
+
 def _sched_tickets():
     t1 = {"id": "M02-01", "epic": "M02", "priority": "P0", "size": "M", "depends_on": [], "_text": "connector/app/x.py"}
     t2 = {"id": "M04-01", "epic": "M04", "priority": "P0", "size": "M", "depends_on": [], "_text": "kb/y.py"}

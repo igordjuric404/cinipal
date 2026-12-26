@@ -1,6 +1,7 @@
 """Git worktree worker lifecycle, prompt generation, and Devin CLI execution."""
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -24,6 +25,29 @@ TRANSIENT_ERROR_RE = re.compile(
     r"|ECONNRESET|ETIMEDOUT|EAI_AGAIN|ConnectionResetError)",
     re.IGNORECASE,
 )
+
+
+def _ensure_isolated_devin_config(repo_root: Path) -> Path | None:
+    """Write a Devin config with no extra MCP servers so workers stay on the ticket.
+
+    The user's global Devin MCP list (Notion, PostHog, Bambu Studio, …) otherwise
+    attaches to `devin -p` and can stall a worker with no repo work.
+    """
+    cfg_dir = repo_root / ".local-orchestrator" / "devin"
+    try:
+        cfg_dir.mkdir(parents=True, exist_ok=True)
+        cfg_path = cfg_dir / "config.json"
+        mcp_path = cfg_dir / "mcp_config.json"
+        payload = {
+            "version": 1,
+            "local_tools_approval_mode": "bypass",
+            "mcpServers": {},
+        }
+        cfg_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        mcp_path.write_text(json.dumps({"mcpServers": {}}, indent=2) + "\n", encoding="utf-8")
+        return cfg_path
+    except OSError:
+        return None
 
 
 def is_transient_error(text: str) -> str | None:
@@ -300,6 +324,7 @@ def run_worker_attempt(
     )
     prompt_path.write_text(prompt_text, encoding="utf-8")
 
+    isolated_cfg = _ensure_isolated_devin_config(config.repo_root)
     cmd = [
         config.devin_bin,
         "-p",
@@ -311,10 +336,16 @@ def run_worker_attempt(
         "bypass",
         "--respect-workspace-trust",
         "false",
+        "--verbosity",
+        "2",
+        "--process-model",
+        "in-process",
         "--export",
         str(export_path),
-        *config.extra_devin_args,
     ]
+    if isolated_cfg is not None:
+        cmd.extend(["--config", str(isolated_cfg)])
+    cmd.extend(config.extra_devin_args)
 
     timed_out = False
     stalled = False
@@ -324,6 +355,8 @@ def run_worker_attempt(
 
     with log_path.open("w", encoding="utf-8") as log_fh:
         try:
+            env = os.environ.copy()
+            env["PYTHONUNBUFFERED"] = "1"
             proc = subprocess.Popen(
                 cmd,
                 cwd=str(worktree_path),
@@ -331,6 +364,8 @@ def run_worker_attempt(
                 stderr=subprocess.STDOUT,
                 start_new_session=True,
                 text=True,
+                bufsize=1,
+                env=env,
             )
         except OSError as exc:
             log_fh.write(f"Failed to start {config.devin_bin}: {exc}\n")

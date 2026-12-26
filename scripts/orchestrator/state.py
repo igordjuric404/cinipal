@@ -282,6 +282,7 @@ class StateStore:
                 "needs_attention_count": len(failed_needs_attention),
                 "needs_attention": list(failed_needs_attention[-10:]),
             }
+            self._write_board_md(snapshot, workers)
             try:
                 live_path.parent.mkdir(parents=True, exist_ok=True)
                 fd, tmp_name = tempfile.mkstemp(prefix=".live-", suffix=".tmp", dir=str(live_path.parent))
@@ -291,6 +292,80 @@ class StateStore:
                 os.replace(tmp_name, live_path)
             except OSError:
                 pass
+
+    def _write_board_md(self, snapshot: dict[str, Any], workers: list[dict[str, Any]]) -> None:
+        """Human-readable board next to live-status.json for the supervising agent."""
+        lines = [
+            f"# Orchestrator board",
+            "",
+            f"- Updated: `{snapshot.get('updated_at', '')}`",
+            f"- Run: `{snapshot.get('run_id', '')}` pid `{snapshot.get('orchestrator_pid', '')}`",
+            f"- Slots: {len(workers)}/{snapshot.get('max_workers', 3)}",
+            f"- Completed this run: {snapshot.get('completed_count', 0)} ({', '.join(snapshot.get('completed') or []) or 'none'})",
+            f"- Needs attention this run: {snapshot.get('needs_attention_count', 0)} ({', '.join(snapshot.get('needs_attention') or []) or 'none'})",
+            "",
+            "## Active workers",
+            "",
+        ]
+        if workers:
+            for w in workers:
+                lines.append(
+                    f"- **{w.get('ticket_id')}** {w.get('model')} attempt {w.get('attempt')} "
+                    f"phase={w.get('phase')} idle={w.get('idle_s')}s pid={w.get('pid')} "
+                    f"{'alive' if w.get('pid_alive') else 'DEAD'} — {w.get('last_log_line') or ''}"
+                )
+        else:
+            lines.append("- (none)")
+        skipped = snapshot.get("skipped") or {}
+        lines += ["", "## Held ready tickets", ""]
+        if skipped:
+            for tid, reason in sorted(skipped.items()):
+                lines.append(f"- `{tid}`: {reason}")
+        else:
+            lines.append("- (none)")
+        blocked = [
+            (tid, rec)
+            for tid, rec in sorted(self.data.get("tickets", {}).items())
+            if rec.get("status") == "needs-attention"
+        ]
+        lines += ["", "## Needs attention (state.json)", ""]
+        if blocked:
+            for tid, rec in blocked:
+                err = str(rec.get("last_error") or "").splitlines()[:1]
+                lines.append(f"- `{tid}` attempts={rec.get('attempts')} {err[0][:160] if err else ''}")
+        else:
+            lines.append("- (none)")
+        board_path = self.path.parent / "BOARD.md"
+        try:
+            board_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        except OSError:
+            pass
+
+    def mark_landed_tickets(self, ticket_ids: list[str], *, commit_sha: str = "") -> list[str]:
+        """Mark tickets already on main as completed so they leave the retry/block queues."""
+        flipped: list[str] = []
+        with self._lock:
+            for tid in ticket_ids:
+                rec = self.data["tickets"].get(tid)
+                if rec is None:
+                    continue
+                if rec.get("status") == "completed":
+                    continue
+                rec["status"] = "completed"
+                rec["pid"] = None
+                rec["last_error"] = ""
+                rec["commit_sha"] = commit_sha or rec.get("commit_sha", "")
+                rec["updated_at"] = utc_now_iso()
+                rec.setdefault("history", []).append({
+                    "attempt": rec.get("attempts", 0),
+                    "outcome": "completed-landed",
+                    "commit_sha": rec.get("commit_sha", ""),
+                    "at": rec["updated_at"],
+                })
+                flipped.append(tid)
+            if flipped:
+                self.save()
+        return flipped
 
     def mark_completed(self, ticket_id: str, *, commit_sha: str, model: str) -> None:
         with self._lock:

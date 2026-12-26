@@ -14,6 +14,7 @@ import datetime as dt
 import json
 import logging
 import os
+import re
 import subprocess
 import sys
 import time
@@ -79,6 +80,8 @@ def _build_config(args: argparse.Namespace) -> OrchestratorConfig:
         push_cadence=getattr(args, "push_cadence", "epic"),
         remote_name=getattr(args, "remote", "origin"),
         main_branch=getattr(args, "main_branch", "main"),
+        enforce_shared_core=not bool(getattr(args, "allow_shared_core", False)),
+        extra_devin_args=list(getattr(args, "devin_arg", None) or []),
     )
 
 
@@ -292,6 +295,28 @@ def cmd_review(args: argparse.Namespace) -> int:
     return 0 if res.outcome != "failed" else 1
 
 
+def cmd_reconcile_landed(args: argparse.Namespace) -> int:
+    """Mark local-state tickets whose ids already have commits on main as completed."""
+    config = _build_config(args)
+    state = StateStore(config.state_file, weekly_cloud_acu_cap=config.weekly_cloud_acu_cap)
+    log = subprocess.run(
+        ["git", "-C", str(config.repo_root), "log", "--format=%s", config.main_branch],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    landed: list[str] = []
+    for line in log.stdout.splitlines():
+        m = re.match(r"^(M\d{2}-\d{2})\b", line)
+        if m:
+            landed.append(m.group(1))
+    flipped = state.mark_landed_tickets(sorted(set(landed)))
+    print(f"Marked {len(flipped)} local-state tickets as completed (already on {config.main_branch}).")
+    if flipped:
+        print("  " + ", ".join(flipped))
+    return 0
+
+
 def cmd_reset_ticket(args: argparse.Namespace) -> int:
     config = _build_config(args)
     state = StateStore(config.state_file, weekly_cloud_acu_cap=config.weekly_cloud_acu_cap)
@@ -425,6 +450,18 @@ def build_parser() -> argparse.ArgumentParser:
             "(repeatable or comma-separated: external-writes, live-paging, m01-durable-recovery)"
         ),
     )
+    p_run.add_argument(
+        "--allow-shared-core",
+        action="store_true",
+        help="Allow parallel workers whose tickets mention the same connector/app, api, db, gateway, or control dirs",
+    )
+    p_run.add_argument(
+        "--devin-arg",
+        action="append",
+        default=None,
+        metavar="ARG",
+        help="Extra argument forwarded to `devin -p` (repeatable)",
+    )
     p_run.add_argument("--max-tickets", type=int, default=None, help="Stop after dispatching N tickets")
     p_run.add_argument("--once", action="store_true", help="Run one parallel batch and exit")
     p_run.add_argument("--dry-run", action="store_true", help="Show which tickets would be scheduled without running")
@@ -457,6 +494,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_rev.add_argument("--review-model", default="swe-2-1-max", help="SWE-2.1 model slug for review pass")
     p_rev.add_argument("--review-timeout", type=int, default=1200, help="Wall-clock timeout in seconds (default: 1200)")
     p_rev.set_defaults(func=cmd_review)
+
+    p_landed = sub.add_parser(
+        "reconcile-landed",
+        help="Mark tickets already committed on main as completed in local orchestrator state",
+    )
+    p_landed.set_defaults(func=cmd_reconcile_landed)
 
     p_reset = sub.add_parser("reset-ticket", help="Reset a needs-attention ticket so it can be retried")
     p_reset.add_argument("ticket_id", help="Ticket ID (e.g. M01-04)")

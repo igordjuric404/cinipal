@@ -85,6 +85,9 @@ class OrchestratorConfig:
     run_plan_check: bool = True
     run_lock_check: bool = True
     extra_devin_args: list[str] = field(default_factory=list)
+    # Remaining tickets all mention connector/app/; the serialized integrator
+    # rebases one at a time, so overlapping worktrees are allowed when True.
+    enforce_shared_core: bool = True
 
     def __post_init__(self) -> None:
         self.repo_root = Path(self.repo_root).resolve()

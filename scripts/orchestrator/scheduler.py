@@ -131,14 +131,15 @@ def select_batch(
 
         t_dirs = extract_shared_core_dirs(t)
         overlap = t_dirs & active_dirs
-        if overlap:
+        if config.enforce_shared_core and overlap:
             skipped[tid] = f"shared core directory overlap: {', '.join(sorted(overlap))}"
             continue
 
         model, ticket_class = select_model(t, config)
         selected.append((t, model, ticket_class))
         active_epics.add(t["epic"])
-        active_dirs |= t_dirs
+        if config.enforce_shared_core:
+            active_dirs |= t_dirs
         if len(selected) >= slots:
             break
 
