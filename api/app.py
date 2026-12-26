@@ -21,6 +21,7 @@ from .auth import (
     require_key,
     revoke_api_key,
 )
+from .chats import InMemoryChatRepository
 from .errors import ApiError, ErrorCode, register_error_handlers
 from .investigations import InMemoryInvestigationRepository
 from .knowledge_files import InMemoryKnowledgeFileStore
@@ -42,12 +43,19 @@ class StartInvestigationRequest(BaseModel):
     labels: dict[str, str] | None = None
 
 
+class CreateChatRequest(BaseModel):
+    owner_type: str = "me"
+    title: str = ""
+    origin: str = "web"
+
+
 def create_app(
     events=None,
     *,
     auth_store=None,
     investigation_repo: InMemoryInvestigationRepository | None = None,
     knowledge_store: InMemoryKnowledgeFileStore | None = None,
+    chat_repo: InMemoryChatRepository | None = None,
     org_id: str = "00000000-0000-0000-0000-000000000001",
     clock: Callable[[], datetime] | None = None,
 ) -> FastAPI:
@@ -201,6 +209,37 @@ def create_app(
         @app.get("/api/v1/investigations/{canvas_id}")
         def get_investigation(canvas_id: str, principal=Depends(rest_dep)):
             return inv_repo.get_investigation(org_id, canvas_id)
+
+        chats = chat_repo or InMemoryChatRepository()
+
+        @app.post("/api/v1/chats", status_code=201)
+        def create_chat(body: CreateChatRequest, principal=Depends(rest_dep)):
+            return chats.create_chat(
+                org_id,
+                owner_type=body.owner_type,
+                owner_user_id=principal.user.id,
+                title=body.title,
+                origin=body.origin,
+                now=clock() if clock else None,
+            )
+
+        @app.get("/api/v1/chats/shared/{share_token}")
+        def get_shared_chat(share_token: str, principal=Depends(rest_dep)):
+            return chats.get_by_share_token(org_id, share_token)
+
+        @app.get("/api/v1/chats/{chat_id}")
+        def get_chat(chat_id: str, principal=Depends(rest_dep)):
+            return chats.get_chat(org_id, chat_id, actor_user_id=principal.user.id)
+
+        @app.post("/api/v1/chats/{chat_id}/escalate")
+        def escalate_chat(chat_id: str, principal=Depends(rest_dep)):
+            return chats.escalate_chat(
+                org_id,
+                chat_id,
+                actor_user_id=principal.user.id,
+                investigation_repo=inv_repo,
+                now=clock() if clock else None,
+            )
 
         @app.get("/mcp/v2/ping")
         def mcp_ping(principal=Depends(mcp_dep)):

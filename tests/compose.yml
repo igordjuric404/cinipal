@@ -27,10 +27,12 @@ services:
       - ../db:/repo/db:ro
       - ../demo:/repo/demo:ro
       - ../kb:/repo/kb:ro
+      - ../slack:/repo/slack:ro
       - ../standin:/repo/standin:ro
       - ../agent:/repo/agent:ro
       - ../gateway:/repo/gateway:ro
       - ../kb:/repo/kb:ro
+      - ../slack:/repo/slack:ro
       - ../evals:/repo/evals:ro
       - ../mocks:/repo/mocks:ro
       - ../e2e:/repo/e2e:ro
