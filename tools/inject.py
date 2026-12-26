@@ -125,6 +125,20 @@ def _resolve(
     return ResolvedHeaders(headers, values)
 
 
+def write_credential_state(repo, org_id: str, connection_id: str, names: Iterable[str]) -> str | None:
+    """State of a connection's write credential, from a secrets repository; no value is read.
+
+    "active", "revoked" or "missing". None when the action names no secret and none was ever stored.
+    """
+    rows = repo.list_for_connection(connection_id, org_id=org_id, purpose="write")
+    active = {row.name for row in rows if row.status == "active"}
+    if any(name not in active for name in names):
+        return "missing"
+    if active:
+        return "active"
+    return "revoked" if rows else None
+
+
 def resolve_read_headers(
     secret_store: SecretStore | None, org_id: str, connection_id: str | None, headers: Mapping[str, str],
 ) -> ResolvedHeaders:

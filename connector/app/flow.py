@@ -22,7 +22,11 @@ from slack_sdk import WebClient
 
 from common.alert_filters import channel_pattern_matches, default_channel_pattern
 from connectors.demo import ensure_builtin_connections_for_store
+from connectors.store import PostgresConnectionStore
+from secrets_store.store import secret_repo_for_store
 from tools.executor import ActionExecutor, ActionNotSentError
+from tools.inject import write_credential_state
+from tools.overrides import overrides_for_store
 from tools.registry import (
     ToolBlockedError,
     ToolKind,
@@ -36,7 +40,7 @@ from . import agent as agent_mod
 from . import agent, audit, budget, calls, caps, causal, kb, limits, metering, parallel_tests
 from . import messages as M
 from .actor import ActorResult
-from .agent import run_turn
+from .agent import run_turn, turn_context
 from .eventlog import EventLog
 from .feedback import FeedbackHandler
 from .issues import Issues
@@ -162,6 +166,7 @@ class Flow:
         self.outbound = OutboundClient(self.store, org_id)
         self.actor_client = actor_client
         self.tool_registry = tool_registry or registry_for_store(self.store)
+        self.tool_overrides = overrides_for_store(self.store)
         if tool_registry is None:
             ensure_builtin_connections_for_store(self.store, org_id)
             seed_builtin_tools(self.tool_registry, org_id)
@@ -169,6 +174,8 @@ class Flow:
         if policy_store is None:
             seed_default_policies(self.policy_store, org_id, registry=self.tool_registry)
         self.connection_store = connection_store
+        if connection_store is None and getattr(self.store, "database_url", None):
+            self.connection_store = PostgresConnectionStore(self.store.database_url)
         self.lock = threading.Lock()
         self.seen_channels: set[str] = set()
         self.investigations: dict[tuple[str, str], str] = {}  # (channel id, thread_ts) -> investigation id
@@ -788,11 +795,12 @@ class Flow:
                     on_line(obj, n)
 
                 try:
-                    if step_run_id is not None:
-                        with store_workflows.step_run_context(step_run_id):
+                    with turn_context(self.org_id, resolved_inv_id):
+                        if step_run_id is not None:
+                            with store_workflows.step_run_context(step_run_id):
+                                res = run_turn(cid, turn, input_obj, _on_line, attempt_name, timeout_s, **volume)
+                        else:
                             res = run_turn(cid, turn, input_obj, _on_line, attempt_name, timeout_s, **volume)
-                    else:
-                        res = run_turn(cid, turn, input_obj, _on_line, attempt_name, timeout_s, **volume)
                 except StaleWorkerError:
                     raise
                 except Exception as exc:
@@ -809,7 +817,6 @@ class Flow:
                         except StaleWorkerError:
                             pass
                     raise
-
                 if meter is not None:
                     try:
                         meter.finish(res)
@@ -1235,6 +1242,8 @@ class Flow:
                 policies=self.policy_store,
                 registry=self.tool_registry,
                 kind=ToolKind.WRITE,
+                override_task_id=cid,
+                override_lookup=self.tool_overrides.get,
             )
         ]
         input_obj = {
@@ -1414,7 +1423,7 @@ class Flow:
                 )
                 if req_check.denied:
                     # GOV-005 / DEP-182: blocked tool -> no proposal, no buttons, no action events,
-                    # only one policy_blocked event.
+                    # record the policy refusal.
                     self.events.add(
                         cid,
                         "policy_blocked",
@@ -1625,6 +1634,24 @@ class Flow:
                 return row
         return action_name
 
+    def _connection_state(self, tool) -> dict | None:
+        """The tool's M02 connection as it is now, with its write credential state, for M03."""
+        connection_id = getattr(tool, "connection_id", None)
+        if self.connection_store is None or not connection_id:
+            return None
+        conn = self.connection_store.get_connection(str(connection_id), org_id=self.org_id)
+        if conn is None:
+            return None  # policy.check looks it up and reports connection_not_found
+        names = self._action_executor().secret_names(conn.plugin, tool.name, {"base_url": ORDERS_SYNC_URL})
+        return {
+            "org_id": conn.org_id,
+            "status": conn.status,
+            "write_enabled": conn.write_enabled,
+            "credential_state": write_credential_state(
+                secret_repo_for_store(self.store), self.org_id, str(connection_id), names
+            ),
+        }
+
     def _check_policy(
         self,
         stage: str,
@@ -1636,6 +1663,7 @@ class Flow:
         actor: Any = None,
         stored_permission: str | ToolPermission | None = None,
         approved: bool | None = None,
+        approval_record: dict | None = None,
         log_event: bool = True,
     ) -> CheckResult:
         """Run the single M03-03 policy.check authority for `stage`."""
@@ -1648,10 +1676,16 @@ class Flow:
             actor=actor,
             policies=self.policy_store,
             registry=self.tool_registry,
+            connection=self._connection_state(tool),
             connection_store=self.connection_store,
             stored_permission=stored_permission,
             approved=approved,
+            action_args={"action": plan.get("action"), "target": plan.get("service"), "params": plan.get("params")},
+            approval_record=approval_record,
+            override_task_id=cid,
+            override_lookup=self.tool_overrides.get,
         )
+        self.events.add(cid, "permission_checked", {**res.to_event_data(), "task_id": cid}, investigation_id=inv_id)
         if log_event:
             self.events.add(cid, "policy_check", res.to_event_data(), investigation_id=inv_id)
         return res
@@ -1667,6 +1701,8 @@ class Flow:
             policies=self.policy_store,
             registry=self.tool_registry,
             connection_store=self.connection_store,
+            override_task_id=task_id,
+            override_lookup=self.tool_overrides.get,
         )
         if res.denied:
             raise ToolBlockedError(res.tool_id or plan.get("action"), self.org_id)
@@ -1718,6 +1754,7 @@ class Flow:
                 task_id=p.get("investigation_id"),
                 actor=actor if actor is not None else user_id,
                 stored_permission=p.get("frozen_permission"),
+                approval_record=row,
                 log_event=False,
             )
             if approve_check.denied:
@@ -1850,6 +1887,18 @@ class Flow:
             org_id=self.org_id, send=self.outbound.request, is_approved=self._is_approved_action,
         )
 
+    def _run_actor(self, user_id: str) -> str | ActorResult:
+        """The approver's identity and role as they are now; unresolved identity grants nothing."""
+        if not user_id:
+            return ActorResult(mapped=False, is_bot=False, reason="missing_actor")
+        if self.actor_client is None:
+            return user_id
+        _user, actor, why = self.resolve_slack_actor(user_id)
+        if actor is None:
+            print(f"approver not resolved before the run: {why}", flush=True)
+            return ActorResult(mapped=False, is_bot=False, reason="actor_unresolved")
+        return actor
+
     def execute(self, cid: str, p: dict, proposal_id: str, user_id: str) -> None:
         """Run the approved fix of a proposal that has no task (it cannot survive a restart)."""
         info = self._send_fix(cid, p, proposal_id, user_id)
@@ -1923,9 +1972,10 @@ class Flow:
             cid=cid,
             inv_id=inv_id,
             task_id=inv_id,
-            actor=user_id or None,
+            actor=self._run_actor(user_id),
             stored_permission=stored_perm,
             approved=is_approved,
+            approval_record=stored_row or {},
             log_event=False,
         )
         if run_check.denied:

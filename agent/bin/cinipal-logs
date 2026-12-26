@@ -1,29 +1,27 @@
 #!/usr/bin/env bash
-# Read-only log query against Loki. GET requests only.
-# Usage: cinipal-logs '<LogQL>' [--since 1h] [--limit 200]
+# Read-only Loki query helper via the Cinipal MCP tool server (M02-05).
+# Usage: cinipal-logs <logql> [--since 30m] [--limit 100]
 set -euo pipefail
 
-usage() { echo "usage: cinipal-logs '<LogQL>' [--since 1h] [--limit 200]" >&2; exit 2; }
+usage() { echo "usage: cinipal-logs <logql> [--since 30m] [--limit 100]" >&2; exit 2; }
+[[ $# -ge 1 ]] || usage
 
-[ $# -ge 1 ] || usage
 query="$1"; shift
-[ -n "$query" ] || usage
-case "$query" in -*) usage ;; esac
-
-since="1h"
-limit="200"
-while [ $# -gt 0 ]; do
+since="30m"
+limit="100"
+while [[ $# -gt 0 ]]; do
   case "$1" in
-    --since) [ $# -ge 2 ] || usage; since="$2"; shift 2 ;;
-    --limit) [ $# -ge 2 ] || usage; limit="$2"; shift 2 ;;
+    --since) since="${2:-}"; shift 2 ;;
+    --limit) limit="${2:-}"; shift 2 ;;
     *) usage ;;
   esac
 done
 
-[[ "$since" =~ ^[0-9]{1,4}[smhd]$ ]] || { echo "refused: --since must look like 30m, 2h or 1d" >&2; exit 2; }
-[[ "$limit" =~ ^[0-9]{1,4}$ ]] && [ "$limit" -ge 1 ] && [ "$limit" -le 1000 ] \
-  || { echo "refused: --limit must be 1 to 1000" >&2; exit 2; }
-[[ "${LOKI_URL:-}" =~ ^https?:// ]] || { echo "refused: LOKI_URL is not set" >&2; exit 2; }
+[[ "$since" =~ ^[0-9]{1,4}[smhd]$ ]] || { echo "error: --since must look like 30m, 2h or 1d" >&2; exit 2; }
+[[ "$limit" =~ ^[0-9]+$ ]] && (( limit >= 1 && limit <= 200 )) || { echo "error: --limit must be 1..200" >&2; exit 2; }
+
+: "${CINIPAL_TOOLS_URL:=http://tools:8075}"
+[[ -n "${CINIPAL_TOOLS_TOKEN:-}" ]] || { echo "error: CINIPAL_TOOLS_TOKEN is not set" >&2; exit 1; }
 
 # tool_read policy (M01-03): per-call timeout and retries from config keys.
 timeout_s="${CALL_TIMEOUT_TOOL_S:-20}"
@@ -42,7 +40,7 @@ max_attempts=$(( max_retries + 1 ))
 
 redact_err() {
   printf '%s' "$1" | tr '\r\n' '  ' | sed -E \
-    -e 's/(xox[abpre]-[A-Za-z0-9-]+|xapp-[A-Za-z0-9-]+|sk-ant-[A-Za-z0-9_-]+|sk-proj-[A-Za-z0-9_-]+|sk-svcacct-[A-Za-z0-9_-]+|sk-[A-Za-z0-9]{20,}|key_[A-Za-z0-9_-]{16,}|crsr_[A-Za-z0-9_-]{16,}|eyJ[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,})/[redacted]/g' \
+    -e 's/(xox[abpre]-[A-Za-z0-9-]+|xapp-[A-Za-z0-9-]+|sk-ant-[A-Za-z0-9_-]+|sk-proj-[A-Za-z0-9_-]+|sk-svcacct-[A-Za-z0-9_-]+|sk-[A-Za-z0-9]{20,}|key_[A-Za-z0-9_-]{16,}|crsr_[A-Za-z0-9_-]{16,}|eyJ[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}|ct1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)/[redacted]/g' \
     -e 's/([Bb]earer[[:space:]]+)[A-Za-z0-9._~+\/-]+=*/\1[redacted]/g'
 }
 
@@ -60,8 +58,30 @@ log_attempt() {
     '{event:"call_attempt",call_kind:$call_kind,tool:$tool,attempt:$attempt,timeout_s:($timeout_s|tonumber),ok:$ok,error:$error}' >&2
 }
 
-url="${LOKI_URL%/}/loki/api/v1/query_range"
+payload="$(jq -nc \
+  --arg query "$query" \
+  --arg since "$since" \
+  --argjson limit "$limit" \
+  '{
+    jsonrpc: "2.0",
+    id: 1,
+    method: "tools/call",
+    params: {
+      name: "read",
+      arguments: {
+        connection: "loki",
+        tool: "loki_query_range",
+        arguments: {
+          query: $query,
+          since: $since,
+          limit: $limit,
+          direction: "backward"
+        }
+      }
+    }
+  }')"
 
+url="${CINIPAL_TOOLS_URL%/}/mcp"
 body_file="$(mktemp)"
 err_file="$(mktemp)"
 trap 'rm -f "$body_file" "$err_file"' EXIT
@@ -72,12 +92,12 @@ for (( attempt = 1; attempt <= max_attempts; attempt++ )); do
   : > "$body_file"
   : > "$err_file"
   rc=0
-  # -G turns the --data-urlencode values into a GET query string.
-  http_code="$(curl -sS -G --max-time "$timeout_s" -o "$body_file" -w '%{http_code}' "$url" \
-    --data-urlencode "query=${query}" \
-    --data-urlencode "since=${since}" \
-    --data-urlencode "limit=${limit}" \
-    --data-urlencode "direction=backward" 2>"$err_file")" || rc=$?
+  http_code="$(curl -sS --max-time "$timeout_s" -o "$body_file" -w '%{http_code}' \
+    -H "Content-Type: application/json" \
+    -H "Accept: application/json, text/event-stream" \
+    -H "Authorization: Bearer ${CINIPAL_TOOLS_TOKEN}" \
+    -d "$payload" \
+    "$url" 2>"$err_file")" || rc=$?
 
   if [ "$rc" -eq 0 ] && [[ "$http_code" =~ ^2[0-9][0-9]$ ]]; then
     log_attempt "$attempt" "true" ""
@@ -121,14 +141,21 @@ if [ "$succeeded" -ne 1 ]; then
   exit 1
 fi
 
-# One line per log entry, oldest first: <UTC time> <service> <log line>
+if jq -e '.error != null' < "$body_file" >/dev/null 2>&1; then
+  printf 'error: %s\n' "$(jq -r '.error.message // "tool server error"' < "$body_file")" >&2
+  exit 1
+fi
+
+if jq -e '.result.isError == true' < "$body_file" >/dev/null 2>&1; then
+  printf '%s\n' "$(jq -r '.result.content[0].text // "tool call failed"' < "$body_file")" >&2
+  exit 1
+fi
+
 jq -r '
-  if .status != "success" then "error: " + (.error // "unknown") else
-  [ .data.result[] | (.stream.service_name // .stream.job // "-") as $svc
-    | .values[] | {ns: .[0], svc: $svc, line: .[1]} ]
-  | sort_by(.ns)
-  | if length == 0 then "no log lines found" else
-      .[] | ((.ns[0:10] | tonumber | strftime("%Y-%m-%dT%H:%M:%S")) + "." + .ns[10:13] + "Z "
-             + .svc + " " + (.line | gsub("\n"; " ")))
-    end
-  end' < "$body_file"
+  if .result.structuredContent.text? != null then
+    .result.structuredContent.text
+  else
+    (.result.content[0].text // "") as $raw
+    | (try ($raw | fromjson | .text) catch $raw)
+  end
+' < "$body_file"

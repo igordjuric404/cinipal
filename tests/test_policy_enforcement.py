@@ -319,8 +319,10 @@ def test_blocked_tool_produces_no_proposal_no_button_only_policy_blocked_and_zer
     assert tx.requests == []
 
     # Only one policy_blocked event and zero action-category audit events (GOV-005, DEP-182).
-    events = [ev for ev in flow.events.get("C_BLK") if ev["type"] != "investigate_input"]
+    events = [ev for ev in flow.events.get("C_BLK") if ev["type"] not in ("investigate_input", "permission_checked")]
     assert [ev["type"] for ev in events] == ["policy_blocked"]
+    [permission_check] = [ev["data"] for ev in flow.events.get("C_BLK") if ev["type"] == "permission_checked"]
+    assert permission_check["decision"] == "deny"
     assert events[0]["data"]["org_id"] == ORG_A
     assert events[0]["data"]["tool"] == "rebuild_price_cache"
     assert events[0]["data"]["stage"] == "request"

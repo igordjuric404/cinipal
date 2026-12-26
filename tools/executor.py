@@ -1,7 +1,7 @@
 """Runs an approved write action: the only place that loads `write` secrets (M02-04, REQ-DEP-094).
 
-The request is built from the connection plugin's write tool. The full policy re-check before a run
-belongs to M02-06.
+The request is built from the connection plugin's write tool. The caller runs the policy check
+(connector/app/policy.py) right before `execute`.
 """
 
 from __future__ import annotations
@@ -52,13 +52,17 @@ class ActionExecutor:
     def _header_templates(tool: ToolDef, config: Mapping[str, Any]) -> dict[str, str]:
         return {**(config.get("headers") or {}), **tool.headers}
 
-    def placeholders(self, plugin_id: str, tool_name: str, config: Mapping[str, Any]) -> list[str]:
-        """The placeholders the action uses, for the event log. Empty when the action cannot run."""
+    def secret_names(self, plugin_id: str, tool_name: str, config: Mapping[str, Any]) -> list[str]:
+        """The secret names the action asks for. Empty when the action cannot run."""
         try:
             tool = self._write_tool(plugin_id, tool_name)
-            return describe_placeholders(placeholder_names(self._header_templates(tool, config)))
+            return placeholder_names(self._header_templates(tool, config))
         except (ActionNotSentError, InjectionError):
             return []
+
+    def placeholders(self, plugin_id: str, tool_name: str, config: Mapping[str, Any]) -> list[str]:
+        """The placeholders the action uses, for the event log."""
+        return describe_placeholders(self.secret_names(plugin_id, tool_name, config))
 
     def execute(
         self,

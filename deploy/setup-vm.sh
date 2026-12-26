@@ -44,7 +44,7 @@ make -C "$DIR" --no-print-directory build
 # ---------------------------------------------------------------- 3. start
 # The normal settings, like `make up`: test hooks off, the person is invited.
 log "step 3/4: start (docker compose up -d --wait)"
-export E2E_TEST_HOOKS=0 STANDIN_INVITE_HUMAN=1
+export E2E_TEST_HOOKS=0 STANDIN_INVITE_HUMAN=1 CINIPAL_DEMO_PROFILE=1
 docker compose --project-directory "$DIR" up -d --wait --wait-timeout 600
 
 # ---------------------------------------------------------------- 4. health

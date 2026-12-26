@@ -1,0 +1,57 @@
+"""Persistence for task overrides."""
+
+import threading
+
+from tools.policy_resolve import TaskOverride
+from tools.registry import ToolPermission, ToolRecord
+
+
+class InMemoryToolOverrides:
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._rows: dict[tuple[str, str, str], TaskOverride] = {}
+
+    def get(self, tool: ToolRecord, task_id: str) -> TaskOverride | None:
+        with self._lock:
+            return self._rows.get((tool.org_id, tool.id, task_id))
+
+    def put(self, tool: ToolRecord, task_id: str, override: TaskOverride) -> None:
+        with self._lock:
+            self._rows[tool.org_id, tool.id, task_id] = override
+
+
+class PostgresToolOverrides:
+    def __init__(self, store):
+        self._store = store
+
+    def get(self, tool: ToolRecord, task_id: str) -> TaskOverride | None:
+        with self._store.connection() as conn:
+            row = conn.execute(
+                """
+                SELECT permission, set_by, set_by_role FROM tool_overrides
+                WHERE org_id = %s AND tool_id = %s AND scope = 'task' AND scope_id = %s
+                """,
+                (tool.org_id, tool.id, task_id),
+            ).fetchone()
+        if row is None:
+            return None
+        return TaskOverride(ToolPermission(row["permission"]), str(row["set_by"]), row["set_by_role"])
+
+    def put(self, tool: ToolRecord, task_id: str, override: TaskOverride) -> None:
+        with self._store.connection() as conn:
+            conn.execute(
+                """
+                INSERT INTO tool_overrides (org_id, tool_id, scope_id, permission, set_by, set_by_role)
+                VALUES (%s, %s, %s, %s, %s, %s)
+                ON CONFLICT (tool_id, scope, scope_id) DO UPDATE SET
+                    permission = EXCLUDED.permission, set_by = EXCLUDED.set_by,
+                    set_by_role = EXCLUDED.set_by_role
+                """,
+                (tool.org_id, tool.id, task_id, override.permission.value, override.set_by, override.set_by_role),
+            )
+
+
+def overrides_for_store(store):
+    if store.is_memory:
+        return store.db.tool_overrides
+    return PostgresToolOverrides(store)

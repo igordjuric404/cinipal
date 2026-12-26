@@ -29,6 +29,8 @@ services:
       # Spec 4.3.1: per-run settings.
       AGENT_MODE: ${AGENT_MODE:-real}
       E2E_TEST_HOOKS: ${E2E_TEST_HOOKS:-0}
+      # D22: 1 (set by the Makefile and deploy/setup-vm.sh) grants the demo connections write access.
+      CINIPAL_DEMO_PROFILE: ${CINIPAL_DEMO_PROFILE:-0}
       E2E_TEST_TOKEN: ${E2E_TEST_TOKEN:-}
       CINIPAL_E2E_SEED_SLACK_USERS: ${CINIPAL_E2E_SEED_SLACK_USERS:-}
       CINIPAL_CONTROL_URL: ${CINIPAL_CONTROL_URL:-}
@@ -36,6 +38,8 @@ services:
       LOKI_URL: ${LOKI_URL:-http://lgtm:3100}
       PROM_URL: ${PROM_URL:-http://lgtm:9090}
       GRAFANA_URL: ${GRAFANA_URL:-http://lgtm:3000}
+      CINIPAL_TOOLS_URL: ${CINIPAL_TOOLS_URL:-http://tools:8075}
+      TOOLS_TOKEN_SECRET: ${TOOLS_TOKEN_SECRET:-cinipal-dev-tool-token-secret}
       # The dashboard link in the root cause message (people open it in a browser).
       GRAFANA_PUBLIC_URL: ${GRAFANA_PUBLIC_URL:-http://localhost:3000}
       # Feature D2: the judge button guards. The tests pass short timers.
