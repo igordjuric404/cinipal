@@ -40,6 +40,7 @@ from tools.registry import (
 from . import agent as agent_mod
 from . import access, agent, audit, budget, calls, caps, causal, kb, limits, metering, parallel_tests
 from . import messages as M
+from . import verify
 from .actor import ActorResult
 from .agent import run_turn, turn_context
 from .eventlog import EventLog
@@ -905,6 +906,8 @@ class Flow:
                         except StaleWorkerError:
                             pass
                     raise
+                if res.get("ok") and turn == "investigate":
+                    res = {**res, "result": verify.redact_result(res.get("result") or {})}
                 if meter is not None:
                     try:
                         meter.finish(res)
@@ -917,7 +920,7 @@ class Flow:
                             self.store,
                             self.org_id,
                             step_run_id,
-                            result=res,
+                            result=verify.redact_result(res) if turn == verify.TURN else res,
                             worker_id=worker_id,
                             lease_epoch=lease_epoch,
                         )
@@ -973,7 +976,7 @@ class Flow:
                 on_attempt=_on_attempt,
                 sleep=self.sleep,
             )
-            if res.get("ok") and res.get("session_id"):
+            if turn != verify.TURN and res.get("ok") and res.get("session_id"):
                 self._remember_session(cid, resolved_inv_id, res["session_id"])
             return res
         except StaleWorkerError:
@@ -1394,6 +1397,8 @@ class Flow:
                     cname,
                     timeout=agent.TIMEOUT,
                     role="investigator",
+                    org_id=self.org_id,
+                    investigation_id=inv_id,
                 )
             exec_runner = _flow_runner
 
@@ -1424,6 +1429,7 @@ class Flow:
         _step_run: dict,
     ) -> dict:
         try:
+            body = verify.redact_result(body)
             body, causal_check = causal.apply_causal_consistency(
                 body,
                 store=self.store,
@@ -1445,7 +1451,32 @@ class Flow:
                     hypotheses=open_hyps,
                     max_parallel=parallel_limit,
                 )
+            status_ts = self.summary_ts.get(cid)
+            if status_ts:
+                self.update_summary(cid, status_ts, "verifying", quiet=True)
+            if os.environ.get("AGENT_MODE") == "replay":
+                verify.seed_replay_evidence(self.store, self.org_id, inv_id)
+
+                def rerun(input_obj):
+                    return verify.replay_turn(self.store, self.org_id, inv_id, input_obj)
+            else:
+                def rerun(input_obj):
+                    return self.run_agent(
+                        cid, verify.TURN, lambda: input_obj, lambda *_: None, investigation_id=inv_id
+                    )
+
+            body, verification = verify.gate(
+                self.store, self.org_id, inv_id, body, recorded, rerun,
+                test_runs=test_round["runs"] if test_round else (),
+            )
+            self.events.add(cid, "findings_verified", {
+                "verified": verification["verified"],
+                "metric_reproduced": any(
+                    item["kind"] == "metric" and item["reproduced"] for item in verification["evidence"]
+                ),
+            }, investigation_id=inv_id)
             ev_row = recorded["summary_evidence"]
+            verified = body["verification"]["verified"]
             # Feature B: "Seen before" is counted by plain code from the KB notes of the cited runbook.
             seen = kb.seen_before((body.get("seen_before") or {}).get("source"))
             rc_message = M.root_cause_message(
@@ -1459,10 +1490,11 @@ class Flow:
                     "message_ts": rc_ts,
                     "seen_before": seen,
                     "fix_action": (body.get("fix") or {}).get("action"),
-                    "evidence_refs": [ev_row["id"]] if ev_row and ev_row.get("id") else [],
+                    "evidence_refs": [ev_row["id"]] if verified and ev_row and ev_row.get("id") else [],
                     "hypothesis_ids": [h["id"] for h in recorded["hypotheses"]],
                     "causal_ok": causal_check.ok,
                     "causal_issues": causal_check.reasons,
+                    "verified": verified,
                     "parallel_test_run_ids": (
                         [r["child_run_id"] for r in test_round["runs"]] if test_round else []
                     ),
@@ -1479,7 +1511,7 @@ class Flow:
                 "rc_ts": rc_ts,
                 "rc_message": list(rc_message),
                 "session_id": session_row_id,
-                "fix_target_mismatch": causal_check.fix_target_mismatch,
+                "fix_target_mismatch": causal_check.fix_target_mismatch if verified else None,
             }
         except Exception as e:
             self.fail(cid, "I could not post the result.", str(e))
@@ -1611,7 +1643,9 @@ class Flow:
                 "target": plan["service"] or fix.get("target"), "params": plan["params"],
                 "allowed": plan["runnable"], "message_ts": ts,
             }, investigation_id=inv_id)
-            if self.is_proactive_posting(cid):
+            if body.get("verification", {}).get("verified") is False:
+                done_line = "Investigation done: no verified root cause."
+            elif self.is_proactive_posting(cid):
                 done_line = "Investigation done. The root cause and the fix proposal are below."
             else:
                 rc_summary = (body.get("root_cause") or {}).get("summary") or ""
