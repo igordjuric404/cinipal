@@ -10,6 +10,7 @@ from pydantic import BaseModel, StrictBool
 
 from api.errors import ApiError, ErrorCode
 from app.actions import ActionState, transition
+from app.messages import redact_all
 from app.store import action_history as store_action_history
 from app.store import proposals as store_proposals
 from app.store import write_access
@@ -19,6 +20,7 @@ from ..authz import require
 from ..store import User
 
 router = APIRouter()
+record_router = APIRouter()
 
 
 class WriteSetting(BaseModel):
@@ -304,3 +306,106 @@ router.add_api_route("/admin/activity", _list_activity, methods=["GET"])
 router.add_api_route("/api/v1/activity.csv", _export_activity_csv, methods=["GET"])
 router.add_api_route("/api/v1/actions/activity.csv", _export_activity_csv, methods=["GET"])
 router.add_api_route("/admin/activity.csv", _export_activity_csv, methods=["GET"])
+
+_RESERVED_ACTION_IDS = frozenset({
+    "activity", "activity.csv", "approvals", "history", "matrix", "policies", "write-settings",
+})
+
+
+def _query_admin_actions(
+    request: Request,
+    user: User,
+    *,
+    status: str | None,
+    requester: str | None,
+    q: str | None,
+    start: str | None,
+    end: str | None,
+    limit: int | None,
+    cursor: str | None,
+) -> dict:
+    now = request.app.state.sessions.clock()
+    try:
+        activity_mod.normalize_status_filter(status)
+        activity_mod.resolve_date_range(start, end, now=now)
+        activity_mod.resolve_action_limit(limit)
+        if cursor:
+            activity_mod.decode_action_cursor(cursor)
+    except ValueError as exc:
+        raise ApiError(ErrorCode.invalid_argument, str(exc)) from exc
+
+    org_id = request.app.state.org_id
+    audit_store = getattr(request.app.state, "audit_store", None)
+    if user.org_id != org_id or audit_store is None:
+        return {"items": [], "total": 0, "next_cursor": None}
+    try:
+        return activity_mod.query_actions(
+            audit_store, org_id, status=status, requester=requester, q=q,
+            start=start, end=end, now=now, limit=limit, cursor=cursor,
+        )
+    except ValueError as exc:
+        raise ApiError(ErrorCode.invalid_argument, str(exc)) from exc
+
+
+@router.get("/api/v1/actions")
+def list_actions(
+    request: Request,
+    status: str | None = None,
+    requester: str | None = None,
+    q: str | None = None,
+    from_: str | None = Query(default=None, alias="from"),
+    to: str | None = None,
+    start: str | None = None,
+    end: str | None = None,
+    limit: int | None = None,
+    cursor: str | None = None,
+    format: str | None = None,
+    user: User = Depends(require("actions.policy")),
+):
+    """Paged action history for the actions view (M03-14)."""
+    range_start = from_ if from_ is not None else start
+    range_end = to if to is not None else end
+    if (format or "").strip().lower() == "csv":
+        page = _query_admin_actions(
+            request, user, status=status, requester=requester, q=q,
+            start=range_start, end=range_end, limit=activity_mod.MAX_ACTION_PAGE, cursor=None,
+        )
+        rows = page["items"]
+        while page["next_cursor"]:
+            page = _query_admin_actions(
+                request, user, status=status, requester=requester, q=q,
+                start=range_start, end=range_end, limit=activity_mod.MAX_ACTION_PAGE,
+                cursor=page["next_cursor"],
+            )
+            rows.extend(page["items"])
+        csv_body = activity_mod.build_activity_csv(rows)
+        return Response(
+            content=csv_body.encode("utf-8"),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": 'attachment; filename="actions.csv"'},
+        )
+    return _query_admin_actions(
+        request, user, status=status, requester=requester, q=q,
+        start=range_start, end=range_end, limit=limit, cursor=cursor,
+    )
+
+
+@record_router.get("/api/v1/actions/{action_id}")
+def get_action_record(
+    action_id: str,
+    request: Request,
+    user: User = Depends(require("actions.policy")),
+) -> dict:
+    if action_id in _RESERVED_ACTION_IDS:
+        raise ApiError(ErrorCode.not_found, "Action not found.")
+    org_id = request.app.state.org_id
+    audit_store = getattr(request.app.state, "audit_store", None)
+    if user.org_id != org_id or audit_store is None:
+        raise ApiError(ErrorCode.not_found, "Action not found.")
+    entry = store_action_history.get_action_history_entry(audit_store, org_id, action_id)
+    if entry is None:
+        raise ApiError(ErrorCode.not_found, "Action not found.")
+    record = activity_mod.action_record(entry)
+    record["what"]["args"] = redact_all(record["what"]["args"])
+    return record
+

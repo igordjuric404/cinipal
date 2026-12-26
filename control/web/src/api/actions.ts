@@ -64,8 +64,37 @@ export const listPolicies = () => api.get<Page<ActionPolicy>>("/api/v1/actions/p
 export const setPolicy = (action: string, policy: PolicyMode) =>
   api.put<ActionPolicy>(`/api/v1/actions/policies/${action}`, { policy });
 
+export async function followPages<T>(
+  fetchPage: (cursor?: string) => Promise<Page<T>>,
+): Promise<T[]> {
+  const items: T[] = [];
+  let cursor: string | undefined;
+  const seen = new Set<string>();
+  while (true) {
+    const page = await fetchPage(cursor);
+    items.push(...page.items);
+    if (!page.next_cursor) return items;
+    if (seen.has(page.next_cursor)) throw new Error("The action page cursor did not advance.");
+    seen.add(page.next_cursor);
+    cursor = page.next_cursor;
+  }
+}
+
 export const listActivity = (query: ActivityQuery = {}) =>
-  api.get<Page<ActionActivity>>("/api/v1/actions/activity", query as Record<string, string | number | undefined>);
+  followPages((cursor) =>
+    api.get<Page<ActionActivity>>("/api/v1/actions/activity", {
+      ...(query as Record<string, string | number | undefined>),
+      cursor,
+    }),
+  ).then((items) => ({ items, next_cursor: null }));
+
+export const listOwnActivity = (query: ActivityQuery = {}) =>
+  followPages((cursor) =>
+    api.get<Page<ActionActivity>>("/api/v1/approvals/activity", {
+      ...(query as Record<string, string | number | undefined>),
+      cursor,
+    }),
+  );
 
 export const dismissApproval = (id: string) =>
   api.post<{ id: string; state: "dismissed" }>(`/api/v1/actions/approvals/${encodeURIComponent(id)}/dismiss`, {});

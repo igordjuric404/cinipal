@@ -6,6 +6,7 @@ const options = { permission: "actions.approve" } as const;
 
 export const handlers = [
   route("get", "/api/v1/approvals", options, () => all(db.approvals)),
+  route("get", "/api/v1/approvals/activity", options, () => all(db.activity)),
   ...(["approve", "reject", "dismiss"] as const).map((action) =>
     route("post", `/api/v1/approvals/:id/${action}`, options, ({ params }) => {
       const index = db.approvals.findIndex((item) => item.id === params.id);

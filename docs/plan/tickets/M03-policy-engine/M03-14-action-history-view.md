@@ -3,7 +3,7 @@ id: M03-14
 title: Action history query API and actions view
 epic: M03
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M03-09, M04-01, M04-02]
 reqs: [REQ-VIS-041, REQ-VIS-044, REQ-VIS-047, REQ-INT-302]
@@ -29,11 +29,11 @@ Give the web app and the API one query over the action history: newest first, pa
 
 ## Acceptance criteria
 
-- [ ] `GET /api/v1/actions` filters by status and requester, searches, and refuses windows over 90 days (VIS-044).
-- [ ] CSV export returns the same rows as the JSON response for the same filter (VIS-044).
-- [ ] The action record shows what, why, who approved or rejected, result and source (VIS-041). A test checks all five fields.
-- [ ] A client following `next_cursor` through short pages reaches the end and does not stop at a short page (VIS-047).
-- [ ] A requester and an approver see the same `action_id` in their Activity view (INT-302).
+- [x] `GET /api/v1/actions` filters by status and requester, searches, and refuses windows over 90 days (VIS-044).
+- [x] CSV export returns the same rows as the JSON response for the same filter (VIS-044).
+- [x] The action record shows what, why, who approved or rejected, result and source (VIS-041). A test checks all five fields.
+- [x] A client following `next_cursor` through short pages reaches the end and does not stop at a short page (VIS-047).
+- [x] A requester and an approver see the same `action_id` in their Activity view (INT-302).
 
 ## Tests
 

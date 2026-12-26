@@ -15,6 +15,7 @@ from app.store import proposals
 
 from control.policy.approval import evaluate_approval
 
+from .. import activity as activity_mod
 from ..authz import require
 from ..store import User
 
@@ -31,6 +32,37 @@ def list_pending(request: Request, user: User = Depends(require("actions.approve
     items = [redact_all({key: row[key] for key in ("id", "tool_id", "action", "params", "target", "reason")})
              for row in rows]
     return {"items": items}
+
+
+@router.get("/activity")
+def list_own_activity(
+    request: Request,
+    status: str | None = None,
+    q: str | None = None,
+    limit: int | None = None,
+    cursor: str | None = None,
+    user: User = Depends(require("actions.approve")),
+) -> dict:
+    """Requester and approver Activity view: own requests and requests they could approve (INT-302)."""
+    now = request.app.state.sessions.clock()
+    try:
+        activity_mod.normalize_status_filter(status)
+        activity_mod.resolve_action_limit(limit)
+        if cursor:
+            activity_mod.decode_action_cursor(cursor)
+    except ValueError as exc:
+        raise ApiError(ErrorCode.invalid_argument, str(exc)) from exc
+    org_id = request.app.state.org_id
+    store = request.app.state.audit_store
+    if store is None or user.org_id != org_id:
+        return {"items": [], "total": 0, "next_cursor": None}
+    try:
+        return activity_mod.query_actions(
+            store, org_id, status=status, q=q, now=now, limit=limit, cursor=cursor,
+            viewer_id=user.id, viewer_email=user.email, viewer_can_approve=True,
+        )
+    except ValueError as exc:
+        raise ApiError(ErrorCode.invalid_argument, str(exc)) from exc
 
 
 def _notify_connector(key: str, request_id: str, action: str, payload: dict) -> dict:

@@ -211,6 +211,7 @@ def create_app(settings: Settings, store: AuthStore, org_id: str, *, oidc: OidcC
     app.include_router(channels_ingest.router)
     for router in routers:
         app.include_router(router)
+    app.include_router(actions.record_router)
     _serve_web(app, settings.web_dist)
     return app
 

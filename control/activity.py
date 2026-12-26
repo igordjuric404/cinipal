@@ -16,10 +16,11 @@ Product decision — status mapping from M03 / M12-01 states to the seven spec s
 
 from __future__ import annotations
 
+import base64
 import csv
 import io
 import re
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from datetime import date, datetime, timedelta, timezone
 
 from app.store import action_history as store_action_history
@@ -27,6 +28,7 @@ from app.store import audit as store_audit
 from app.store.db import now_utc, to_iso
 
 MAX_RANGE_DAYS = 90
+MAX_ACTION_PAGE = 1000
 
 ACTIVITY_STATUSES: tuple[str, ...] = (
     "needs_approval",
@@ -343,6 +345,10 @@ def query_activity(
         if integration_norm is not None and integ.strip().lower() != integration_norm:
             continue
 
+        histories = entry.get("history_entries") or []
+        reason = ""
+        if histories:
+            reason = histories[0].get("reason") or ""
         rows.append({
             "id": entry["proposal_id"],
             "time": _format_utc(ts),
@@ -356,6 +362,7 @@ def query_activity(
             "policy_applied": entry.get("policy_applied") or "none",
             "origin": entry.get("origin"),
             "alert_id": entry.get("alert_id"),
+            "reason": reason,
         })
 
     rows.sort(key=lambda r: (r["time"], r["id"]), reverse=True)
@@ -430,6 +437,159 @@ def query_audit_rows(
 
     rows.sort(key=lambda r: (r["time"], r["event_id"]), reverse=True)
     return rows
+
+
+def encode_action_cursor(time: str, action_id: str) -> str:
+    raw = f"{time}|{action_id}".encode("utf-8")
+    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+
+def decode_action_cursor(cursor: str) -> tuple[str, str]:
+    padded = cursor + ("=" * (-len(cursor) % 4))
+    try:
+        raw = base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8")
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise ValueError("Invalid cursor.") from exc
+    time, sep, action_id = raw.partition("|")
+    if not sep or not time or not action_id:
+        raise ValueError("Invalid cursor.")
+    return time, action_id
+
+
+def resolve_action_limit(limit: int | None) -> int:
+    if limit is None:
+        return MAX_ACTION_PAGE
+    if limit < 1 or limit > MAX_ACTION_PAGE:
+        raise ValueError(f"limit must be between 1 and {MAX_ACTION_PAGE}.")
+    return limit
+
+
+def page_action_rows(rows: list[dict], *, limit: int | None = None, cursor: str | None = None) -> dict:
+    """Slice newest-first rows. `next_cursor` is set whenever more rows remain, even on a short page."""
+    page_size = resolve_action_limit(limit)
+    start = 0
+    if cursor:
+        cursor_time, cursor_id = decode_action_cursor(cursor)
+        start = next(
+            (index + 1 for index, row in enumerate(rows) if row["time"] == cursor_time and row["id"] == cursor_id),
+            None,
+        )
+        if start is None:
+            raise ValueError("Invalid cursor.")
+    page = rows[start:start + page_size]
+    next_cursor = None
+    if start + page_size < len(rows) and page:
+        next_cursor = encode_action_cursor(page[-1]["time"], page[-1]["id"])
+    return {"items": page, "next_cursor": next_cursor, "total": len(rows)}
+
+
+def follow_action_pages(fetch: Callable[[str | None], dict]) -> list[dict]:
+    """Keep requesting pages until `next_cursor` is null, even when a page is shorter than `limit`."""
+    items: list[dict] = []
+    cursor: str | None = None
+    seen: set[str] = set()
+    while True:
+        page = fetch(cursor)
+        items.extend(page.get("items") or [])
+        cursor = page.get("next_cursor")
+        if not cursor:
+            return items
+        if cursor in seen:
+            raise RuntimeError("action page cursor did not advance")
+        seen.add(cursor)
+
+
+def _matches_search(row: dict, query: str | None) -> bool:
+    if not query or not query.strip():
+        return True
+    needle = query.strip().lower()
+    haystack = " ".join(
+        str(row.get(key) or "") for key in ("action", "integration", "reason", "id")
+    ).lower()
+    return needle in haystack
+
+
+def visible_to_actor(row: dict, *, user_id: str, email: str, can_approve: bool) -> bool:
+    identities = {user_id.strip().lower(), email.strip().lower()} - {""}
+    requester = str(row.get("requested_by") or "").strip().lower()
+    approver = str(row.get("approver_id") or "").strip().lower()
+    if requester in identities or approver in identities:
+        return True
+    return can_approve and row.get("status") == "needs_approval"
+
+
+def query_actions(
+    store,
+    org_id: str,
+    *,
+    status: str | None = None,
+    requester: str | None = None,
+    q: str | None = None,
+    start: str | None = None,
+    end: str | None = None,
+    days: int | None = None,
+    now: datetime | None = None,
+    limit: int | None = None,
+    cursor: str | None = None,
+    viewer_id: str | None = None,
+    viewer_email: str | None = None,
+    viewer_can_approve: bool = False,
+) -> dict:
+    """Paged actions query: newest first, 90-day window, status/requester/search filters."""
+    rows = query_activity(
+        store, org_id, status=status, requester=requester, start=start, end=end, days=days, now=now,
+    )
+    rows = [row for row in rows if _matches_search(row, q)]
+    if viewer_id is not None or viewer_email is not None:
+        rows = [
+            row for row in rows
+            if visible_to_actor(
+                row,
+                user_id=viewer_id or "",
+                email=viewer_email or "",
+                can_approve=viewer_can_approve,
+            )
+        ]
+    return page_action_rows(rows, limit=limit, cursor=cursor)
+
+
+def action_record(entry: dict) -> dict:
+    """VIS-041 record: what, why, who, result, and source."""
+    histories = entry.get("history_entries") or []
+    history = histories[0] if histories else {}
+    content = history.get("content") if isinstance(history.get("content"), dict) else {}
+    events = entry.get("audit_events") or []
+    task_id = next((ev.get("task_id") for ev in events if ev.get("task_id")), None)
+    mapped = map_to_activity_status(
+        entry.get("status"),
+        outcome=entry.get("outcome"),
+        policy_applied=entry.get("policy_applied"),
+    )
+    return {
+        "action_id": entry["proposal_id"],
+        "what": {
+            "tool": entry.get("tool"),
+            "args": content.get("args", content),
+            "target": entry.get("integration_key"),
+        },
+        "why": {
+            "reason": history.get("reason") or "",
+            "source": entry.get("origin"),
+        },
+        "who": {
+            "requester": entry.get("requester_id"),
+            "approver": entry.get("approver_id"),
+        },
+        "result": {
+            "outcome": entry.get("outcome"),
+            "status": mapped,
+        },
+        "source": {
+            "investigation_id": entry.get("investigation_id"),
+            "alert_id": entry.get("alert_id"),
+            "task_id": task_id,
+        },
+    }
 
 
 def build_activity_csv(rows: Iterable[dict]) -> str:
