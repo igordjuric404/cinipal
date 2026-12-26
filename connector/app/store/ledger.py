@@ -154,17 +154,20 @@ def _norm_ledger(row: dict, *, crypto=None) -> dict:
     }
 
 
-def _norm_evidence(row: dict, *, crypto=None) -> dict:
+def _evidence_query(row: dict, crypto) -> str:
     ev_id = str(row["id"])
     org_id = str(row["org_id"])
     qt_ct = row.get("query_text_ciphertext")
     if qt_ct is not None:
         if crypto is None:
             raise CryptoConfigError("encrypted evidence row requires an EnvelopeCrypto instance")
-        query_text = crypto.decrypt_text(org_id, PURPOSE_EVIDENCE_QUERY_TEXT, ev_id, bytes(qt_ct))
-    else:
-        query_text = row["query_text"]
+        return crypto.decrypt_text(org_id, PURPOSE_EVIDENCE_QUERY_TEXT, ev_id, bytes(qt_ct))
+    return row["query_text"]
 
+
+def _norm_evidence(row: dict, *, crypto=None) -> dict:
+    ev_id = str(row["id"])
+    org_id = str(row["org_id"])
     res_ct = row.get("result_ciphertext")
     if res_ct is not None:
         if crypto is None:
@@ -191,7 +194,10 @@ def _norm_evidence(row: dict, *, crypto=None) -> dict:
         "connection_id": str_uuid(row.get("connection_id")),
         "tool": row.get("tool") or "",
         "source": row["source"],
-        "query_text": query_text,
+        "query_text": _evidence_query(row, crypto),
+        "turn_id": row.get("turn_id"),
+        "action_id": row.get("action_id"),
+        "result_bytes": row.get("result_bytes") or 0,
         "range_start": row["range_start"],
         "range_end": row["range_end"],
         "result_hash": row.get("result_hash") or result_sha256 or "",
@@ -310,12 +316,15 @@ def add_evidence(
     range_end=None,
     result_hash: str = "",
     result_sha256: str | None = None,
+    result_bytes: int = 0,
     result: dict | None = None,
     result_redacted: str = "",
     refused: bool = False,
     row_count: int = 0,
     connection_id: str | None = None,
     tool: str = "",
+    turn_id: str | None = None,
+    action_id: str | None = None,
     step_run_id: str | None = None,
     crypto=None,
 ) -> dict:
@@ -330,9 +339,12 @@ def add_evidence(
         "source": source,
         "connection_id": connection_id,
         "tool": tool,
+        "turn_id": turn_id,
+        "action_id": action_id,
         "query_text": query_text,
         "result_hash": effective_hash,
         "result_sha256": effective_sha256,
+        "result_bytes": result_bytes,
         "refused": refused,
         "row_count": int(row_count),
     }
@@ -340,7 +352,8 @@ def add_evidence(
     if enc is not None:
         qt_ct = enc.encrypt_text(org_id, PURPOSE_EVIDENCE_QUERY_TEXT, ev_id, query_text)
         res_ct = enc.encrypt_json(org_id, PURPOSE_EVIDENCE_RESULT, ev_id, result_val)
-        red_ct = enc.encrypt_text(org_id, PURPOSE_EVIDENCE_RESULT_REDACTED, ev_id, result_redacted)
+        red_ct = (enc.encrypt_text(org_id, PURPOSE_EVIDENCE_RESULT_REDACTED, ev_id, result_redacted)
+                  if result_redacted else None)
         stored_query_text = ""
         stored_result: dict = {}
         stored_result_redacted = ""
@@ -368,6 +381,9 @@ def add_evidence(
                 "step_run_id": effective_step_run_id,
                 "connection_id": connection_id,
                 "tool": tool,
+                "turn_id": turn_id,
+                "action_id": action_id,
+                "result_bytes": result_bytes,
                 "source": source,
                 "query_text": stored_query_text,
                 "query_text_ciphertext": qt_ct,
@@ -376,14 +392,16 @@ def add_evidence(
                 "result_hash": effective_hash,
                 "result_sha256": effective_sha256,
                 "refused": refused,
-                "result_redacted": stored_result_redacted,
-                "result_redacted_ciphertext": red_ct,
                 "row_count": int(row_count),
                 "result": stored_result,
                 "result_ciphertext": res_ct,
                 "created_at": now,
             }
             store.db.evidence[ev_id] = row
+            if result_redacted:
+                store.db.evidence_replay_payloads[ev_id] = {
+                    "result_redacted": stored_result_redacted, "result_redacted_ciphertext": red_ct,
+                }
             store.db.ledger_entries.append({
                 "id": store.db.next_ledger_id(),
                 "org_id": org_id,
@@ -395,7 +413,7 @@ def add_evidence(
                 "payload_aad_id": ledger_aad_id,
                 "created_at": now,
             })
-            return _norm_evidence(row, crypto=enc)
+            return _norm_evidence({**row, **store.db.evidence_replay_payloads.get(ev_id, {})}, crypto=enc)
 
     with store.connection() as conn:
         with conn.transaction():
@@ -404,13 +422,13 @@ def add_evidence(
                 INSERT INTO evidence (
                     id, org_id, investigation_id, step_run_id, connection_id, tool, source,
                     query_text, query_text_ciphertext, range_start, range_end,
-                    result_hash, result_sha256, refused, result_redacted, result_redacted_ciphertext,
+                    result_hash, result_sha256, refused, turn_id, action_id, result_bytes,
                     row_count, result, result_ciphertext
                 )
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 RETURNING id, org_id, investigation_id, step_run_id, connection_id, tool, source,
                           query_text, query_text_ciphertext, range_start, range_end,
-                          result_hash, result_sha256, refused, result_redacted, result_redacted_ciphertext,
+                          result_hash, result_sha256, refused, turn_id, action_id, result_bytes,
                           row_count, result, result_ciphertext, created_at
                 """,
                 (
@@ -428,13 +446,21 @@ def add_evidence(
                     effective_hash,
                     effective_sha256,
                     refused,
-                    stored_result_redacted,
-                    red_ct,
+                    turn_id,
+                    action_id,
+                    result_bytes,
                     int(row_count),
                     Jsonb(stored_result),
                     res_ct,
                 ),
             ).fetchone()
+            if result_redacted:
+                conn.execute(
+                    "INSERT INTO evidence_replay_payloads (evidence_id, org_id, body, body_ciphertext) "
+                    "VALUES (%s, %s, %s, %s)",
+                    (ev_id, org_id, stored_result_redacted, red_ct),
+                )
+                row.update(result_redacted=stored_result_redacted, result_redacted_ciphertext=red_ct)
             conn.execute(
                 """
                 INSERT INTO ledger_entries (
@@ -460,7 +486,7 @@ def list_evidence_by_investigation(store, org_id: str, investigation_id: str, *,
     if store.is_memory:
         with store.db.lock:
             rows = [
-                _norm_evidence(r, crypto=enc)
+                _norm_evidence({**r, **store.db.evidence_replay_payloads.get(r["id"], {})}, crypto=enc)
                 for r in store.db.evidence.values()
                 if r["org_id"] == org_id and r["investigation_id"] == investigation_id
             ]
@@ -469,12 +495,14 @@ def list_evidence_by_investigation(store, org_id: str, investigation_id: str, *,
     with store.connection() as conn:
         rows = conn.execute(
             """
-            SELECT id, org_id, investigation_id, step_run_id, connection_id, tool, source,
+            SELECT id, evidence.org_id, investigation_id, step_run_id, connection_id, tool, source,
                    query_text, query_text_ciphertext, range_start, range_end,
-                   result_hash, result_sha256, refused, result_redacted, result_redacted_ciphertext,
+                   result_hash, result_sha256, refused, turn_id, action_id, result_bytes,
+                   p.body AS result_redacted, p.body_ciphertext AS result_redacted_ciphertext,
                    row_count, result, result_ciphertext, created_at
-            FROM evidence
-            WHERE org_id = %s AND investigation_id = %s
+            FROM evidence LEFT JOIN evidence_replay_payloads p
+                 ON evidence.org_id = p.org_id AND evidence.id = p.evidence_id
+            WHERE evidence.org_id = %s AND investigation_id = %s
             ORDER BY created_at ASC
             """,
             (org_id, investigation_id),
@@ -487,7 +515,7 @@ def list_evidence_by_source(store, org_id: str, source: str, *, crypto=None) -> 
     if store.is_memory:
         with store.db.lock:
             rows = [
-                _norm_evidence(r, crypto=enc)
+                _norm_evidence({**r, **store.db.evidence_replay_payloads.get(r["id"], {})}, crypto=enc)
                 for r in store.db.evidence.values()
                 if r["org_id"] == org_id and r["source"] == source
             ]
@@ -496,14 +524,54 @@ def list_evidence_by_source(store, org_id: str, source: str, *, crypto=None) -> 
     with store.connection() as conn:
         rows = conn.execute(
             """
-            SELECT id, org_id, investigation_id, step_run_id, connection_id, tool, source,
+            SELECT id, evidence.org_id, investigation_id, step_run_id, connection_id, tool, source,
                    query_text, query_text_ciphertext, range_start, range_end,
-                   result_hash, result_sha256, refused, result_redacted, result_redacted_ciphertext,
+                   result_hash, result_sha256, refused, turn_id, action_id, result_bytes,
+                   p.body AS result_redacted, p.body_ciphertext AS result_redacted_ciphertext,
                    row_count, result, result_ciphertext, created_at
-            FROM evidence
-            WHERE org_id = %s AND source = %s
+            FROM evidence LEFT JOIN evidence_replay_payloads p
+                 ON evidence.org_id = p.org_id AND evidence.id = p.evidence_id
+            WHERE evidence.org_id = %s AND source = %s
             ORDER BY created_at DESC
             """,
             (org_id, source),
         ).fetchall()
     return [_norm_evidence(r, crypto=enc) for r in rows]
+
+
+def list_turn_evidence_metadata(store, org_id: str, turns: set[tuple[str, str]]) -> list[dict]:
+    if not turns:
+        return []
+    if store.is_memory:
+        with store.db.lock:
+            rows = [
+                row for row in store.db.evidence.values()
+                if row["org_id"] == org_id and (row["investigation_id"], row.get("turn_id")) in turns
+            ]
+    else:
+        with store.connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, org_id, investigation_id, turn_id, action_id, tool, query_text, query_text_ciphertext,
+                       range_start, range_end, result_sha256, result_bytes, created_at
+                FROM evidence WHERE org_id = %s AND turn_id = ANY(%s)
+                """,
+                (org_id, list({turn_id for _, turn_id in turns})),
+            ).fetchall()
+        rows = [row for row in rows if (str(row["investigation_id"]), row["turn_id"]) in turns]
+    enc = _resolve_crypto(store, None)
+    return [
+        {
+            "evidence_id": str(row["id"]),
+            "turn_id": row["turn_id"],
+            "action_id": row["action_id"],
+            "tool": row["tool"],
+            "query": _evidence_query(row, enc),
+            "range_start": row["range_start"],
+            "range_end": row["range_end"],
+            "result_sha256": row["result_sha256"],
+            "result_bytes": row["result_bytes"],
+            "time": row["created_at"],
+        }
+        for row in sorted(rows, key=lambda row: (row["created_at"], str(row["id"])))
+    ]

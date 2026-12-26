@@ -14,6 +14,7 @@ from fastapi import APIRouter, Depends, Query, Request
 
 from api.errors import ApiError, ErrorCode
 from app.store import audit as store_audit
+from app.store import trail as store_trail
 
 from ..auth import Principal
 from ..authz import require
@@ -25,6 +26,17 @@ DEFAULT_EVENT_WINDOW = timedelta(hours=24)
 MAX_EVENT_WINDOW = timedelta(days=7)
 
 router = APIRouter()
+
+
+@router.get("/api/v1/events/trails/{incident_id}")
+def get_incident_trail(
+    request: Request, incident_id: str, user: User = Depends(require("events.read")),
+) -> dict:
+    org_id = request.app.state.org_id
+    audit_store = getattr(request.app.state, "audit_store", None)
+    if audit_store is None or user.org_id != org_id:
+        return {"trail": [], "evidence": []}
+    return store_trail.get_investigation_trail(audit_store, org_id, incident_id)
 
 
 def parse_iso_utc(raw: str, param_name: str) -> datetime:

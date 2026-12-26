@@ -210,8 +210,10 @@ def purge_raw(store, org_id: str, investigation_ids: set[str], channel_ids: set[
                         table == "events" and row.get(owner) is None and row.get("incident_id") in channel_ids
                     )
                     changes = _changes(store, org_id, table, row) if due else {}
+                    removed = table == "evidence" and due and store.db.evidence_replay_payloads.pop(row["id"], None)
                     if changes:
                         row.update(changes)
+                    if changes or removed:
                         note(table, row)
             kept = [
                 r for r in store.db.investigation_events
@@ -231,9 +233,19 @@ def purge_raw(store, org_id: str, investigation_ids: set[str], channel_ids: set[
                     where = f"({where} OR ({owner} IS NULL AND incident_id = ANY(%s)))"
                     params.append(channels)
                 rows = conn.execute(f"SELECT * FROM {table} WHERE org_id = %s AND {where}", params).fetchall()
+                replay_ids = set()
+                if table == "evidence":
+                    replay_ids = {row["evidence_id"] for row in conn.execute(
+                        "DELETE FROM evidence_replay_payloads WHERE org_id = %s AND evidence_id IN ("
+                        "SELECT id FROM evidence WHERE org_id = %s AND investigation_id = ANY(%s::uuid[])) "
+                        "RETURNING evidence_id",
+                        (org_id, org_id, ids),
+                    )}
                 for row in rows:
                     changes = _changes(store, org_id, table, row)
                     if not changes:
+                        if row[key] in replay_ids:
+                            note(table, row)
                         continue
                     sets = ", ".join(f"{column} = %s" for column in changes)
                     values = [Jsonb(v) if isinstance(v, (dict, list)) else v for v in changes.values()]

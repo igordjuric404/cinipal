@@ -50,7 +50,7 @@ from . import messages as M
 from . import tool_permissions
 from .actions import ActionState
 from .actor import ActorResult, org_approval_actor, org_user_id
-from .agent import run_turn, turn_context
+from .agent import current_turn_id, run_turn, turn_context
 from .eventlog import EventLog
 from .slack_connection import SlackJoinManager
 from .slack_scopes import slack_auto_join_enabled
@@ -83,6 +83,7 @@ from .store import limits as store_limits
 from .store import proposals as store_proposals
 from .store import sessions as store_sessions
 from .store import tasks as store_tasks
+from .store import trail as store_trail
 from .store import workflows as store_workflows
 from .tasks import TaskManager
 from .workflow import WorkflowRuntime, dispatch_external_write, turn_container_name
@@ -953,6 +954,8 @@ class Flow:
                         clear_prior_failed=True,
                     )
                     step_run_id = step_run["id"]
+                turn_id = step_run_id or str(uuid.uuid4())
+                started_session = None
 
                 meter = None
                 try:
@@ -979,6 +982,9 @@ class Flow:
                             print(f"skill invocation event failed for {skill}: {M.redact(e)}", flush=True)
 
                 def _on_line(obj: dict, n: str = attempt_name, m: metering.TurnMeter | None = meter) -> None:
+                    nonlocal started_session
+                    if turn == "investigate" and obj.get("type") == "system" and obj.get("subtype") == "init":
+                        started_session = obj.get("session_id") or started_session
                     if obj.get("type") == "cinipal_helper_call":
                         if resolved_inv_id:
                             self._record_helper_call(resolved_inv_id, turn, obj)
@@ -995,8 +1001,9 @@ class Flow:
                             print(f"metering line update failed: {M.redact(e)}", flush=True)
                     on_line(obj, n)
 
+                res = None
                 try:
-                    with turn_context(self.org_id, resolved_inv_id):
+                    with turn_context(self.org_id, resolved_inv_id, turn_id):
                         if step_run_id is not None:
                             with store_workflows.step_run_context(step_run_id):
                                 res = run_turn(cid, turn, input_obj, _on_line, attempt_name, timeout_s, **volume)
@@ -1018,6 +1025,14 @@ class Flow:
                         except StaleWorkerError:
                             pass
                     raise
+                finally:
+                    if started_session:
+                        self.events.add_audit(
+                            cid, "agent_finished",
+                            {"session_id": started_session, "turn_id": turn_id, "ok": bool(res and res.get("ok"))},
+                            investigation_id=resolved_inv_id,
+                        )
+                res = {**res, "turn_id": turn_id}
                 if res.get("ok") and turn == "investigate":
                     res = {**res, "result": verify.redact_result(res.get("result") or {})}
                 if skill_names:
@@ -1526,7 +1541,7 @@ class Flow:
         body = result.get("result") or {}
         if result.get("invoked_skills"):
             body = {**body, "invoked_skills": result["invoked_skills"]}
-        return {"ok": True, "body": body, "turn_id": step_run.get("id")}
+        return {"ok": True, "body": body, "turn_id": result.get("turn_id") or step_run.get("id")}
 
     def run_hypothesis_tests(
         self,
@@ -1632,6 +1647,7 @@ class Flow:
         body: dict,
         session_row_id: str,
         _step_run: dict,
+        turn_id: str | None = None,
     ) -> dict:
         try:
             skill_names = body.get("invoked_skills", ())
@@ -1642,9 +1658,10 @@ class Flow:
                 org_id=self.org_id,
                 investigation_id=inv_id,
             )
+            turn_id = turn_id or _step_run.get("id") or str(uuid.uuid4())
             evidence = body.get("evidence") or []
             if os.environ.get("AGENT_MODE") == "replay":
-                verify.seed_replay_evidence(self.store, self.org_id, inv_id)
+                verify.seed_replay_evidence(self.store, self.org_id, inv_id, turn_id=turn_id)
             recorded = store_hypotheses.record_investigate_result(
                 self.store, self.org_id, inv_id, body, citation_sources=self._citation_sources(inv_id, evidence)
             )
@@ -1681,6 +1698,7 @@ class Flow:
                         cid, verify.TURN, lambda: input_obj, lambda *_: None, investigation_id=inv_id
                     )
 
+            reasoning = body
             body, verification = verify.gate(
                 self.store, self.org_id, inv_id, body, recorded, rerun,
                 test_runs=test_round["runs"] if test_round else (),
@@ -1693,6 +1711,11 @@ class Flow:
             }, investigation_id=inv_id)
             ev_row = recorded["summary_evidence"]
             verified = body["verification"]["verified"]
+            trail_id, evidence_ids = store_trail.record_investigation_trail(
+                self.store, self.org_id, turn_id, cid, inv_id, reasoning,
+                citation_ids=[item["evidence_id"] for item in verification["evidence"]],
+                verified=verified,
+            )
             # Feature B: "Seen before" is counted by plain code from the KB notes of the cited runbook.
             seen = kb.seen_before((body.get("seen_before") or {}).get("source"))
             rc_message = M.root_cause_message(
@@ -1709,6 +1732,9 @@ class Flow:
                     "analysis": body,
                     "seen_before": seen,
                     "fix_action": (body.get("fix") or {}).get("action"),
+                    "turn_id": turn_id,
+                    "trail_id": trail_id,
+                    "evidence_ids": evidence_ids,
                     "evidence": evidence,
                     "evidence_refs": [ev_row["id"]] if verified and ev_row and ev_row.get("id") else [],
                     "hypothesis_ids": [h["id"] for h in recorded["hypotheses"]],
@@ -1952,6 +1978,7 @@ class Flow:
                 "session_id": session_id, "container": container,
                 "host": socket.gethostname(), "auth": auth, "api_key_source": key_source,
                 "origin": "slack",
+                "turn_id": current_turn_id(),
             }
             owner_uid: str | None = None
             started_by = "alert"

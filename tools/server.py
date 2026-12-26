@@ -576,6 +576,7 @@ class ToolServer:
         result = self._read(
             claims.org_id, connection, tool_record, args,
             investigation_id=claims.investigation_id, task_id=self._task_id(claims),
+            turn_id=claims.turn_id, action_id=claims.action_id,
             original=original, set_trail_args=set_trail_args,
         )
         assert isinstance(result, (ReadResult, RefusedRead))
@@ -629,6 +630,7 @@ class ToolServer:
         self, org_id: str, connection: str, tool_record: ToolRecord,
         arguments: Mapping[str, Any] | None,
         *, investigation_id: str | None = None, task_id: str | None = None,
+        turn_id: str | None = None, action_id: str | None = None,
         setup_url: str | None = None, setup_headers: Mapping[str, str] | None = None,
         original: dict | None = None,
         set_trail_args=None,
@@ -671,6 +673,7 @@ class ToolServer:
             row = add_evidence(
                 self._store, org_id, investigation_id, source=connection,
                 connection_id=connection_id, tool=tool, range_start=start, range_end=now, refused=True,
+                turn_id=turn_id, action_id=action_id,
             )
             return RefusedRead(reason, row["id"])
 
@@ -754,7 +757,8 @@ class ToolServer:
             return refuse(str(exc), range_start)
         if investigation_id is None:
             return ConnectorReadOutput(text=redacted, row_count=output.row_count)
-        result_sha256 = hashlib.sha256(redacted.encode("utf-8")).hexdigest()
+        result_body = redacted.encode("utf-8")
+        result_sha256 = hashlib.sha256(result_body).hexdigest()
 
         # 7. Write the evidence row BEFORE returning the result.
         evidence = add_evidence(
@@ -764,15 +768,17 @@ class ToolServer:
             source=connection,
             connection_id=connection_id,
             tool=tool,
+            turn_id=turn_id,
+            action_id=action_id,
             query_text=redacted_query,
             range_start=range_start,
             range_end=range_end,
             result_hash=result_sha256,
             result_sha256=result_sha256,
+            result_bytes=len(result_body),
             result={
                 "connection": connection,
                 "tool": tool,
-                "text": redacted,
                 "row_count": output.row_count,
                 **({"query_options": {
                     key: args_dict[key] for key in ("limit", "direction", "step") if key in args_dict

@@ -326,6 +326,7 @@ def _clear_rows_in_memory(db, org_id: str, step_run_ids: set[str]) -> dict[str, 
     ]
     for eid in evid_ids:
         del db.evidence[eid]
+        db.evidence_replay_payloads.pop(eid, None)
 
     return {
         "events": ev_deleted,

@@ -492,6 +492,7 @@ def dbos_post_root_cause_step(
     session_row_id: str,
     workflow_id: str,
     lease_epoch: int | None,
+    turn_id: str | None = None,
 ) -> dict:
     runtime = get_runtime(runtime_id)
     return runtime._step_post_root_cause(
@@ -499,6 +500,7 @@ def dbos_post_root_cause_step(
         investigation_id=investigation_id,
         cid=cid,
         body=body,
+        turn_id=turn_id,
         session_row_id=session_row_id,
         workflow_id=workflow_id,
         lease_epoch=lease_epoch,
@@ -556,7 +558,8 @@ def investigate_workflow(
                 return inv_res
             body = inv_res.get("body") or {}
             rc_info = dbos_post_root_cause_step(
-                runtime_id, org_id, investigation_id, cid, body, session_row_id, wf_id, lease_epoch
+                runtime_id, org_id, investigation_id, cid, body, session_row_id, wf_id, lease_epoch,
+                inv_res.get("turn_id"),
             )
             prop_info = dbos_propose_fix_step(
                 runtime_id, org_id, investigation_id, cid, rc_info.get("body") or body, status_ts,
@@ -1007,6 +1010,7 @@ class WorkflowRuntime:
                     investigation_id=investigation_id,
                     cid=cid,
                     body=body,
+                    turn_id=inv_res.get("turn_id"),
                     session_row_id=session_row_id,
                     workflow_id=wf_id,
                     lease_epoch=lease_epoch,
@@ -1098,6 +1102,7 @@ class WorkflowRuntime:
         session_row_id: str,
         workflow_id: str,
         lease_epoch: int | None,
+        turn_id: str | None = None,
     ) -> dict:
         if self.flow is None:
             raise RuntimeError("WorkflowRuntime has no Flow bound")
@@ -1108,7 +1113,7 @@ class WorkflowRuntime:
             workflow_id=workflow_id,
             step_name="post_root_cause",
             fn=lambda sr: self.flow._run_post_root_cause_step(
-                cid, investigation_id, body, session_row_id, sr
+                cid, investigation_id, body, session_row_id, sr, turn_id=turn_id
             ),
             worker_id=self.worker_id,
             is_safe=True,

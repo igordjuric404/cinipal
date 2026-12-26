@@ -57,6 +57,7 @@ HEADER_FIELD_NAMES = frozenset({"headers", "request_headers", "response_headers"
 # forms in URLs/logs, and long hex secrets (32+ hex).
 _AUTH_SCHEME_RE = re.compile(r"\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}\b", re.IGNORECASE)
 _CINIPAL_KEY_RE = re.compile(r"\bnk_(?:personal|mcp|admin|service_account)_[A-Za-z0-9_-]{20,}\b")
+_TURN_TOKEN_RE = re.compile(r"\bct1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+")
 _KV_SECRET_RE = re.compile(
     r"""(?i)(\b[A-Za-z0-9_.-]*(?:api_?key|token|secret|password|passwd|pwd)\s*=\s*)(?:"[^"]*"|'[^']*'|[^\s&;,"']+)"""
 )
@@ -126,17 +127,20 @@ ACTIVITY_ALLOWLIST: dict[str, frozenset[str]] = {
     "investigate_input": frozenset({"type", "filter_id", "filter_level", "deep_path"}),
     "agent_started": frozenset({
         "type", "session_id", "container", "auth", "api_key_source",
-        "origin", "trigger_class", "trigger_source", "owner_user_id", "started_by",
+        "origin", "trigger_class", "trigger_source", "owner_user_id", "started_by", "turn_id",
     }),
     "agent_resumed": frozenset({"type", "session_id", "container", "turn"}),
     "agent_retried": frozenset({"type", "turn", "container", "retry", "delay_s"}),
-    "agent_finished": frozenset({"type", "session_id", "ok"}),
+    "agent_finished": frozenset({"type", "session_id", "ok", "turn_id"}),
     "investigation_started": frozenset({
         "type", "ts", "thread_ts", "source", "trigger_class", "trigger_source", "origin",
     }),
     "investigation_failed": frozenset({"type", "ts", "thread_ts"}),
     "investigation_finished": frozenset({"type", "thread_ts"}),
-    "root_cause_posted": frozenset({"type", "message_ts", "seen_before", "fix_action", "evidence_refs"}),
+    "root_cause_posted": frozenset({
+        "type", "message_ts", "seen_before", "fix_action", "evidence_refs",
+        "trail_id", "evidence_ids", "turn_id",
+    }),
     "issue_linked": frozenset({"type", "issue_id", "match_reason", "linked_by"}),
     "issue_proposed": frozenset({"type", "issue_proposal_id", "component", "message_ts"}),
     "issue_created": frozenset({"type", "issue_id", "issue_proposal_id", "linked_by"}),
@@ -261,6 +265,7 @@ _USAGE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$")
 _TIMESTAMP_OR_ID_KEYS = frozenset({
     "message_ts", "reply_ts", "ts", "thread_ts", "session_id", "draft_id",
     "runbook_id", "cited_runbook_id", "body_hash", "target_user_id", "principal_id", "approver", "filter_id",
+    "turn_id", "trail_id",
 })
 
 
@@ -427,6 +432,7 @@ def redact_secrets(text: str) -> str:
     cleaned = M.redact(text)
     cleaned = _AUTH_SCHEME_RE.sub(REDACTED_SECRET, cleaned)
     cleaned = _CINIPAL_KEY_RE.sub(REDACTED_SECRET, cleaned)
+    cleaned = _TURN_TOKEN_RE.sub(REDACTED_SECRET, cleaned)
     cleaned = _KV_SECRET_RE.sub(rf"\1{REDACTED_SECRET}", cleaned)
     cleaned = _LONG_HEX_RE.sub(REDACTED_SECRET, cleaned)
     return cleaned
@@ -570,6 +576,15 @@ def _redact_string_list(value: Any, *, patterns: dict[str, bool]) -> list[str]:
     ]
 
 
+def _is_uuid(value: Any) -> bool:
+    if not isinstance(value, str):
+        return False
+    try:
+        return str(uuid.UUID(value)) == value
+    except ValueError:
+        return False
+
+
 def _redact_permission_changes(value: Any, *, patterns: dict[str, bool]) -> list[dict[str, Any]]:
     if not isinstance(value, (list, tuple)):
         return []
@@ -647,6 +662,9 @@ def redact_payload(
                 continue
             if key in ("evidence_refs", "param_names"):
                 cleaned[key] = _redact_string_list(value, patterns=active_patterns)
+                continue
+            if key == "evidence_ids":
+                cleaned[key] = [item for item in value if _is_uuid(item)] if isinstance(value, list) else []
                 continue
             if key in ("request_body_sha256", "response_hash"):
                 # The long-hex rule would redact a digest. Anything else under this key is dropped.
