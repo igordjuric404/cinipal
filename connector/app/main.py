@@ -24,6 +24,7 @@ from tools.registry import registry_for_store, seed_builtin_tools
 
 from . import kb, legacy_import, metering, retention_schedule, workflow
 from .actor import actor_client_from_env
+from .approvals_api import router as approvals_router
 from .eventlog import EventLog
 from .flow import Flow
 from .judge import START_ACTION, JudgeButton
@@ -256,6 +257,7 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
     kb.knowledge_search_token()
     handler = SocketModeHandler(app, os.environ["SLACK_APP_TOKEN"])
     api = FastAPI()
+    api.include_router(approvals_router(flow))
     api.include_router(skills_router(SkillStore(store, org_id)))
 
     @api.get("/healthz")

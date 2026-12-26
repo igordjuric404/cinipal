@@ -2,14 +2,16 @@ import { useSearchParams } from "react-router";
 import type { PageModule } from "../../app/pages";
 import { PageHeader } from "../../ui/PageHeader";
 import { ActivityTab } from "./ActivityTab";
+import { ApprovalsTab } from "./ApprovalsTab";
 import { PoliciesTab } from "./PoliciesTab";
 import "./actions.css";
 
-type ActionsTab = "policies" | "activity";
+type ActionsTab = "policies" | "activity" | "approvals";
 
 function ActionsPage() {
   const [searchParams, setSearchParams] = useSearchParams();
-  const activeTab: ActionsTab = searchParams.get("tab") === "activity" ? "activity" : "policies";
+  const tab = searchParams.get("tab");
+  const activeTab: ActionsTab = tab === "activity" || tab === "approvals" ? tab : "policies";
 
   const selectTab = (tab: ActionsTab) => {
     const next = new URLSearchParams(searchParams);
@@ -54,15 +56,30 @@ function ActionsPage() {
         >
           Activity
         </button>
+        <button
+          id="actions-tab-approvals"
+          type="button"
+          role="tab"
+          className="actions-tab"
+          aria-selected={activeTab === "approvals"}
+          aria-controls="actions-panel-approvals"
+          onClick={() => selectTab("approvals")}
+        >
+          Approvals
+        </button>
       </div>
 
       {activeTab === "policies" ? (
         <div id="actions-panel-policies" role="tabpanel" aria-labelledby="actions-tab-policies">
           <PoliciesTab />
         </div>
-      ) : (
+      ) : activeTab === "activity" ? (
         <div id="actions-panel-activity" role="tabpanel" aria-labelledby="actions-tab-activity">
           <ActivityTab />
+        </div>
+      ) : (
+        <div id="actions-panel-approvals" role="tabpanel" aria-labelledby="actions-tab-approvals">
+          <ApprovalsTab />
         </div>
       )}
     </>
