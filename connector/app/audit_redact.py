@@ -59,7 +59,7 @@ _AUTH_SCHEME_RE = re.compile(r"\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}\b", r
 _CINIPAL_KEY_RE = re.compile(r"\bnk_(?:personal|mcp|admin|service_account)_[A-Za-z0-9_-]{20,}\b")
 _TURN_TOKEN_RE = re.compile(r"\bct1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+")
 _KV_SECRET_RE = re.compile(
-    r"(?i)(\b[A-Za-z0-9_.-]*(?:api_?key|token|secret|password|passwd|pwd)\s*=\s*)([^\s&;,\"']+)"
+    r"""(?i)(\b[A-Za-z0-9_.-]*(?:api_?key|token|secret|password|passwd|pwd)\s*=\s*)(?:"[^"]*"|'[^']*'|[^\s&;,"']+)"""
 )
 _SHA256_RE = re.compile(r"[0-9a-f]{64}")
 _LONG_HEX_RE = re.compile(r"(?<![A-Fa-f0-9])[A-Fa-f0-9]{32,}(?![A-Fa-f0-9])")
@@ -110,6 +110,7 @@ ACTIVITY_ALLOWLIST: dict[str, frozenset[str]] = {
     }),
     # Tool permission policy changes (M12-01, REQ-ADM-018)
     "tool_permissions_updated": frozenset({"type", "changes", "tool", "integration_key"}),
+    "write_setting_changed": frozenset({"setting", "enabled"}),
     "permission_checked": frozenset({"type", "stage", "decision", "permission", "tool", "source"}),
     "write_refused": frozenset({"type", "reason", "stage", "identity"}),
     # Investigation events
@@ -481,6 +482,24 @@ def redact_headers(headers: dict[str, Any], *, patterns: dict[str, bool] | None 
         elif isinstance(v, (int, float, bool)):
             out[name] = v
     return out
+
+
+def redact_tool_args(value: Any, *, scrub=lambda text: text, patterns=None) -> Any:
+    if patterns is None:
+        patterns = load_redaction_patterns(required=True)
+    if isinstance(value, dict):
+        return {
+            redact_text(scrub(key), patterns=patterns): (
+                REDACTED_SECRET if is_sensitive_header(key) or key.lower() in {"api_key", "apikey", "pwd", "passwd"}
+                else redact_tool_args(item, scrub=scrub, patterns=patterns)
+            )
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [redact_tool_args(item, scrub=scrub, patterns=patterns) for item in value]
+    if isinstance(value, str):
+        return redact_text(scrub(value), patterns=patterns)
+    return value
 
 
 def _is_valid_usage_string(key: str, value: str) -> bool:

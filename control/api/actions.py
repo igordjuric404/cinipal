@@ -6,17 +6,86 @@ and REQ-GEN-005 (exportable audit log with approver identity and outcome).
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import Response
+from pydantic import BaseModel, StrictBool
 
 from api.errors import ApiError, ErrorCode
 from app.actions import ActionState, transition
 from app.store import action_history as store_action_history
 from app.store import proposals as store_proposals
+from app.store import write_access
 
 from .. import activity as activity_mod
 from ..authz import require
 from ..store import User
 
 router = APIRouter()
+
+
+class WriteSetting(BaseModel):
+    enabled: StrictBool
+
+
+def _settings_store(request: Request, user: User):
+    if user.org_id != request.app.state.org_id:
+        raise ApiError(ErrorCode.not_found, "Organization not found.")
+    store = request.app.state.audit_store
+    if store is None:
+        raise ApiError(ErrorCode.unavailable, "The write settings store is not configured.")
+    return store
+
+
+@router.get("/api/v1/actions/write-settings")
+def get_write_settings(request: Request, action: str = "", alert_connection_id: str | None = None,
+                       user: User = Depends(require("actions.policy"))):
+    store = _settings_store(request, user)
+    if alert_connection_id is not None and request.app.state.alert_store.get_connection(
+        user.org_id, alert_connection_id,
+    ) is None:
+        raise ApiError(ErrorCode.not_found, "Alert connection not found.")
+    return write_access.get_settings(store, user.org_id, action, alert_connection_id)
+
+
+@router.put("/api/v1/actions/write-settings/org")
+def set_org_write_access(body: WriteSetting, request: Request, user: User = Depends(require("actions.policy"))):
+    store = _settings_store(request, user)
+    write_access.set_write_access(store, user.org_id, body.enabled, actor_id=user.id)
+    return {"write_access": body.enabled}
+
+
+@router.put("/api/v1/actions/write-settings/alert-connections/{connection_id}")
+def set_alert_write_access(connection_id: str, body: WriteSetting, request: Request,
+                           user: User = Depends(require("actions.policy"))):
+    store = _settings_store(request, user)
+    connection = request.app.state.alert_store.get_connection(user.org_id, connection_id)
+    if connection is None:
+        raise ApiError(ErrorCode.not_found, "Alert connection not found.")
+    try:
+        write_access.set_alert_write_enabled(store, user.org_id, connection.id, body.enabled, actor_id=user.id)
+    except KeyError:
+        raise ApiError(ErrorCode.not_found, "Alert connection not found.") from None
+    return {"write_enabled": body.enabled}
+
+
+@router.put("/api/v1/actions/write-settings/allowlist/{action}")
+def set_action_allowed(action: str, body: WriteSetting, request: Request,
+                       user: User = Depends(require("actions.policy"))):
+    store = _settings_store(request, user)
+    try:
+        write_access.set_action_allowed(store, user.org_id, action, body.enabled, actor_id=user.id)
+    except ValueError as exc:
+        raise ApiError(ErrorCode.invalid_argument, str(exc)) from exc
+    return {"allowed": body.enabled}
+
+
+@router.put("/api/v1/actions/write-settings/guardrails/{action}")
+def set_action_blocked(action: str, body: WriteSetting, request: Request,
+                       user: User = Depends(require("actions.policy"))):
+    store = _settings_store(request, user)
+    try:
+        write_access.set_action_blocked(store, user.org_id, action, body.enabled, actor_id=user.id)
+    except ValueError as exc:
+        raise ApiError(ErrorCode.invalid_argument, str(exc)) from exc
+    return {"blocked": body.enabled}
 
 
 @router.post("/api/v1/actions/approvals/{proposal_id}/dismiss")

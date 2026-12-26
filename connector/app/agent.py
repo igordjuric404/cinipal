@@ -99,7 +99,7 @@ def docker_command(
     blocked_reads: Collection[str] = (),
 ) -> list[str]:
     cmd = [
-        "docker", "run", "--rm", "-i",
+        "docker", "run", "--rm", "-i", "--log-driver=none",
         "--name", name,
         "--network", NETWORK,
         "--cap-drop=ALL",
@@ -202,7 +202,19 @@ def run_turn(incident_id: str, turn: str, input_obj: dict, on_line: Callable[[di
     timer.start()
 
     stderr_tail: deque = deque(maxlen=20)
-    err_thread = threading.Thread(target=lambda: [stderr_tail.append(l) for l in proc.stderr], daemon=True)
+    helper_calls = []
+
+    def read_stderr():
+        for raw in proc.stderr:
+            if raw.startswith('{"type":"cinipal_helper_call",'):
+                try:
+                    helper_calls.append(json.loads(raw))
+                except json.JSONDecodeError:
+                    pass
+            else:
+                stderr_tail.append(raw)
+
+    err_thread = threading.Thread(target=read_stderr, daemon=True)
     err_thread.start()
 
     result = None
@@ -232,6 +244,11 @@ def run_turn(incident_id: str, turn: str, input_obj: dict, on_line: Callable[[di
     finally:
         timer.cancel()
         err_thread.join(timeout=2)
+        for call in helper_calls:
+            try:
+                on_line(call)
+            except Exception as e:
+                print(f"helper trail callback failed: {redact(e)}", flush=True)
 
     if timed_out.is_set():
         return {"type": "cinipal_result", "ok": False, "timed_out": True,

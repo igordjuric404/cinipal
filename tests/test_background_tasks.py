@@ -25,6 +25,7 @@ from connector.app.store import (
     tasks as store_tasks,
 )
 from connector.app.workflow import WorkflowRuntime
+from conftest import enable_fix_writes
 
 pytestmark = pytest.mark.usefixtures("approvers")
 
@@ -96,6 +97,7 @@ def parked(db, tmp_path, monkeypatch):
     """A connector that proposed a fix; its verify task is in standby."""
     monkeypatch.setattr(kb, "KB_DIR", str(tmp_path / "kb"))
     first = Connector(db, tmp_path)
+    enable_fix_writes(first.store)
     inv_id = first.flow.ensure_investigation(CID)
     store_investigations.assign_sandbox(first.store, ORG, inv_id, VOLUME)
     first.flow.sessions[CID] = SESSION

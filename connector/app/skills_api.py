@@ -65,6 +65,14 @@ def skills_router(skills: SkillStore) -> APIRouter:
             "skills": [{"name": name, "description": description}
                        for name, description in skills.published_commands()]})
 
+    @router.get("/skill-templates")
+    async def list_templates(request: Request):
+        return await answer(request, lambda _: {"templates": skills.list_templates()})
+
+    @router.post("/skill-templates/{name}")
+    async def create_from_template(name: str, request: Request):
+        return await answer(request, lambda _: skills.create_from_template(name, CREATED_BY), 201)
+
     @router.get("/skills/{name}")
     async def get_skill(name: str, request: Request):
         def call(_):

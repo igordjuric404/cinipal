@@ -457,7 +457,12 @@ def root_cause_message(
         tail.append(f"*Seen before*: {seen['count']} {word} (`{seen.get('source', '?')}`)")
     tail.append(f"*Confidence*: {esc(str(result.get('confidence', '?')).capitalize())}")
     tail.append(f"*Dashboard*: <{GRAFANA_PUBLIC_URL}{DASHBOARD_PATH}|Acme dashboard in Grafana>")
-    blocks = _skill_sections("cinipal_root_cause", "\n".join(head), skill_names, tail="\n".join(tail))
+    web_app_url = (os.environ.get("WEB_APP_URL") or "").strip().rstrip("/")
+    if web_app_url and investigation_id:
+        tail.append(f"*Investigation*: <{_slack_escape(web_app_url)}/investigations/{_slack_escape(investigation_id)}|Open in Cinipal>")
+    tail_text = "\n".join(tail)
+    head_text = _cut("\n".join(head), MAX_SECTION - len(tail_text) - 1)
+    blocks = _skill_sections("cinipal_root_cause", head_text, skill_names, tail=tail_text)
 
     raw_chain = [c for c in (result.get("causal_chain") or []) if isinstance(c, dict)]
     if raw_chain:
@@ -492,17 +497,32 @@ def root_cause_message(
         chain_lines.append(f":warning: *Fix target mismatch*: {esc(mismatch)}")
     blocks += [DIVIDER, _section("cinipal_root_cause_chain", "\n".join(chain_lines))]
 
-    ev_lines = ["*Evidence*"]
+    ev_lines = []
     for ev in result.get("evidence", []):
-        if ev.get("kind") == "log":
+        kind = ev.get("kind")
+        label = "Loki query" if kind == "log" else "Prometheus query" if kind == "metric" else "Source"
+        link = f"  <{_slack_escape(ev['source_url'])}|{label}>" if ev.get("source_url") else ""
+        if kind == "log":
             excerpt = _slack_escape(_cut(str(ev.get("excerpt", "")), 300).replace("`", "'"))
-            ev_lines.append(f"• {_time(ev.get('ts'))}  `{excerpt}`")
+            ev_lines.append(f"• {_time(ev.get('ts'))}  `{excerpt}`{link}")
+        elif kind == "metric":
+            query = _slack_escape(_cut(str(ev.get("query", "")), 300).replace("`", "'"))
+            ev_lines.append(f"• {_time(ev.get('ts'))}  metric `{query}` = *{_num(ev.get('value'))}*{link}")
         else:
-            query = _slack_escape(str(ev.get("query", "")).replace("`", "'"))
-            ev_lines.append(f"• {_time(ev.get('ts'))}  metric `{query}` = *{_num(ev.get('value'))}*")
-    if len(ev_lines) > 1:
+            excerpt = _slack_escape(_cut(str(ev.get("excerpt", "")), 300))
+            unavailable = " (unavailable)" if ev.get("status") == "unavailable" else ""
+            ev_lines.append(f"• {_slack_escape(kind or 'citation')}: {excerpt}{unavailable}{link}")
+    if ev_lines:
         # verbatim: Slack keeps the log lines exact (no auto links), so they still match Loki.
-        blocks += [DIVIDER, _section("cinipal_root_cause_evidence", "\n".join(ev_lines), verbatim=True)]
+        blocks.append(DIVIDER)
+        chunk = "*Evidence*"
+        block_id = "cinipal_root_cause_evidence"
+        for line in ev_lines:
+            if len(chunk) + len(line) + 1 > MAX_SECTION:
+                blocks.append(_section(block_id, chunk, verbatim=True))
+                chunk, block_id = "", f"cinipal_root_cause_evidence_{len(blocks)}"
+            chunk = f"{chunk}\n{line}" if chunk else line
+        blocks.append(_section(block_id, chunk, verbatim=True))
 
     ruled = _ruled_out_entries(result)
     if ruled:
@@ -567,6 +587,18 @@ def issue_proposal_message(proposal: dict, decision: str | None = None) -> tuple
     return f"New issue proposed: {title}", blocks
 
 
+_WRITE_REFUSALS = {
+    "action_guardrail_blocked": "Routed to normal review: an organization guardrail blocks this action.",
+    "action_not_allowlisted": "Routed to normal review: this action is not on the organization allowlist.",
+    "org_write_disabled": "Write access is off for this organization. This is a recommendation only.",
+    "connection_write_disabled": "Write access is off for this connection. This is a recommendation only.",
+}
+
+
+def write_refusal_text(reason: str) -> str | None:
+    return _WRITE_REFUSALS.get(reason)
+
+
 def fix_proposal_message(
     fix: dict,
     proposal_id: str,
@@ -574,6 +606,7 @@ def fix_proposal_message(
     *,
     target_warning: str | None = None,
     signin_url: str | None = None,
+    write_refusal: str | None = None,
 ) -> tuple[str, list]:
     """The fix proposal. `decision` is None (show buttons), or a line like
     'Approved by <@U123>' that replaces the buttons. A proposal that is not runnable
@@ -600,8 +633,13 @@ def fix_proposal_message(
         lines.append(f"*Expected outcome*: {_esc(fix['expected_outcome'])}")
     if target_warning:
         lines.append(f":warning: *Target mismatch*: {_esc(target_warning)}")
+    if write_refusal and (refusal := write_refusal_text(write_refusal)):
+        lines.append(refusal)
+        return f"Proposed fix: {action} (recommendation only)", [
+            _section("cinipal_fix_proposal", "\n".join(lines)),
+        ]
     if not plan["runnable"]:
-        lines.append(f"_{_esc(plan['why_not'])} This is a suggestion only and needs a person: "
+        lines.append(f"_Routed to normal review: {_esc(plan['why_not'])} This is a suggestion only and needs a person: "
                      f"I will not run anything. A person must decide what to do._")
         return f"Proposed fix: {action} (needs a person)", [_section("cinipal_fix_proposal", "\n".join(lines))]
     lines.append("*Runs as*: the person who clicks Approve. Nothing runs before that.")

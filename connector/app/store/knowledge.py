@@ -149,6 +149,7 @@ def put_document_version(
     skip_if_same: bool = False,
     memory_proposal_id: str | None = None,
     conn=None,
+    memory_locked: bool = False,
 ) -> dict:
     """Append one version of a document and update its current metadata.
 
@@ -180,7 +181,7 @@ def put_document_version(
     content_type = content_type or content_type_for_path(rel)
 
     if store.is_memory:
-        with store.db.lock:
+        with (nullcontext() if memory_locked else store.db.lock):
             key = (org_id, rel)
             doc = store.db.knowledge_documents.get(key)
             created_document = doc is None

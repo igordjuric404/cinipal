@@ -25,6 +25,9 @@ class MemoryDatabase:
             }
         }
         self.investigations: dict[str, dict] = {}
+        self.action_allowlist: dict[tuple[str, str], bool] = {}
+        self.action_guardrails: dict[tuple[str, str], bool] = {}
+        self.alert_write_enabled: dict[tuple[str, str], bool] = {}
         self.alerts: dict[str, dict] = {}
         self.alert_filters: dict[str, dict] = {}
         self.tool_overrides = InMemoryToolOverrides()
@@ -36,6 +39,7 @@ class MemoryDatabase:
         self.evidence: dict[str, dict] = {}
         self.evidence_replay_payloads: dict[str, dict] = {}
         self.investigation_trail: list[dict] = []
+        self.tool_calls: dict[tuple[str, str, str], dict] = {}
         self.sandboxes: dict[tuple[str, str], dict] = {}
         self.usage_events: dict[str, dict] = {}
         self.investigation_units: dict[str, dict] = {}

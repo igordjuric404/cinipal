@@ -61,6 +61,37 @@ choice). When the model chooses a matching description, `cinipal-knowledge skill
 body of `SKILL.md`, capped at 20,000 characters with a truncation marker. It can never address `scripts/`, references
 or assets. The connector records each activation as `skill_invoked` with the skill, investigation, alert, turn and time.
 
+### Authoring skills
+
+Start with a deployment monitoring, triage flow, or postmortem generation template.
+List templates with `GET /skill-templates` and publish one with
+`POST /skill-templates/{name}` using the skills API bearer key.
+
+- Write the description for the trigger, not a summary of the contents. Start with
+  "When ..." and say which alert, situation, or request should activate the skill.
+- Keep one procedure per skill. Give separate procedures their own skills.
+- Use prescriptive numbered steps for fragile operations. Say what to check,
+  in which order, and when to stop or ask for human approval.
+
+Authoring warnings are advisory; they do not block saving a valid skill.
+
+To import an existing GitHub directory, use the scoped GitHub reader and the
+skill authoring check. With the repository's Python dependencies available and
+`GITHUB_READ_TOKEN` set for the test repository, run
+`python -m scripts.skill_authoring_check OWNER/REPO DIRECTORY`. The check expects
+a skill and a `notes.md` runbook and uses an isolated in-memory store by default.
+To persist the import in a test database, set `DATABASE_URL` and pass `--org-id`
+for the destination test org.
+In an application with a configured reader, use `import_github_directory` from
+`connector/app/skill_git_import.py` with the org's `SkillStore`. The import walks
+subdirectories, saves each `SKILL.md` as a skill and other Markdown under
+`runbooks/`, and skips non-Markdown files. It does not create alert links.
+
+A correction in an investigation thread can produce a skill proposal. Review the
+one-off correction before approving it. After it is published, use **Generalise**
+to draft a broader trigger for the same skill. The broader trigger takes effect
+only after separate approval, and both versions remain in the skill's history.
+
 ## Rules
 
 - The connector and the agent prompts must not name the 7 test incident kinds

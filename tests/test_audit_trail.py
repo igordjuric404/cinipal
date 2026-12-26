@@ -15,6 +15,7 @@ from app.eventlog import EventLog
 from app.flow import Flow
 from app.store import DEFAULT_ORG_ID, MemoryStore, create_org, investigations, sessions
 from app.store.audit import list_audit_events
+from app.store.ledger import list_tool_calls
 from app.store.trail import get_investigation_trail, record_investigation_trail
 from control.app import create_app
 from control.settings import Settings
@@ -74,7 +75,7 @@ def test_worker_audit_links_turn_evidence_and_redacted_reasoning(monkeypatch, ok
                 }],
                 "evidence": [{
                     "id": "ev-1", "kind": "log", "query": query,
-                    "ts": END.isoformat(), "excerpt": RESULT_BODY,
+                    "ts": END.isoformat(), "excerpt": "one returned telemetry line",
                 }],
                 "ruled_out": [{"component": "database", "why": "Database is healthy", "evidence_refs": ["ev-1"]}],
                 "root_cause": {"summary": "The cache stopped looking up prices", "component": "price-cache",
@@ -98,6 +99,10 @@ def test_worker_audit_links_turn_evidence_and_redacted_reasoning(monkeypatch, ok
     assert [row["turn_id"] for row in store.db.evidence.values()] == [turn_id, turn_id]
     assert planted_tokens[0] not in str(store.db.evidence)
     assert RESULT_BODY not in str(store.db.evidence)
+    tool_calls = list_tool_calls(store, ORG, inv_id, turn="investigate")
+    assert [row["tool"] for row in tool_calls] == ["loki_query_range", "prom_query_range"]
+    assert [row["result_hash"] for row in tool_calls] == [read.result_sha256 for read in reads]
+    assert planted_tokens[0] not in str(tool_calls)
     if not ok:
         assert result is None
         assert get_investigation_trail(store, ORG, INCIDENT) == {"trail": [], "evidence": []}
