@@ -13,6 +13,8 @@ from typing import Protocol
 
 from app.store import MemoryStore
 
+from .service_account_store import MemoryServiceAccountStore, PostgresServiceAccountStore, ServiceAccountStore
+
 DEFAULT_ORG_ID = "00000000-0000-4000-8000-000000000001"
 VALID_ROLES = frozenset({"admin", "member"})
 VALID_STATUSES = frozenset({"active", "disabled"})
@@ -151,6 +153,9 @@ class InvestigationRecord:
 
 
 class AuthStore(Protocol):
+    @property
+    def service_accounts(self) -> ServiceAccountStore: ...
+
     def get_org(self, org_id: str) -> Org | None: ...
 
     def upsert_org(self, org_id: str, name: str, *, local_sign_in_enabled: bool = False,
@@ -263,6 +268,7 @@ class AuthStore(Protocol):
 
 class MemoryAuthStore:
     def __init__(self) -> None:
+        self.service_accounts = MemoryServiceAccountStore()
         self.lock = threading.RLock()
         self.db = MemoryStore()
         self.orgs: dict[str, Org] = {
@@ -838,6 +844,7 @@ class PostgresAuthStore:
 
     def __init__(self, db) -> None:
         self.db = db
+        self.service_accounts = PostgresServiceAccountStore(db)
 
     def get_org(self, org_id: str) -> Org | None:
         with self.db.connection() as conn:

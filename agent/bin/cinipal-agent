@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Entry script of the agent image. One incident turn per container.
-# Usage: cinipal-agent investigate|test|verify|ask|runbook|review|verifier|communicator   (input JSON on stdin)
+# Usage: cinipal-agent investigate|test|verify|verify-findings|ask|runbook|review|verifier|communicator
 # verify, ask and runbook resume the investigate session (`session_id` in the input).
 # Output: the stream-json lines of `claude -p`, then ONE `cinipal_result` line.
 set -uo pipefail
@@ -35,11 +35,12 @@ trap on_exit EXIT
 case "$turn" in
   investigate|verify) limit=300 ;;
   test|verifier) limit=180 ;;  # parallel hypothesis test / verifier check (M07-02)
+  verify-findings) limit=180 ;;
   communicator) limit=60 ;;  # stakeholder status line only (no query tools)
   ask) limit=150 ;;  # a person waits in the channel
   runbook) limit=200 ;;  # the draft after "Recovered" (feature B)
   review) limit=120 ;;  # post-incident self-assessment (M13-05)
-  *) fail "turn must be investigate, test, verify, ask, runbook, review, verifier or communicator" ;;
+  *) fail "turn must be investigate, test, verify, verify-findings, ask, runbook, review, verifier or communicator" ;;
 esac
 
 input="$(cat)"
@@ -156,6 +157,42 @@ $(printf '%s' "$input" | jq .)"
   printf '%s' "$prompt"
 }
 
+fetch_verification_queries() {
+  local query payload response results='[]'
+  jq -e '.queries | type == "array"' <<< "$input" >/dev/null || fail "verifier input has no queries"
+  while IFS= read -r query; do
+    payload="$(jq -c '{
+      jsonrpc: "2.0", id: 1, method: "tools/call",
+      params: {name: "read", arguments: {
+        connection, tool, arguments: {replay_evidence_id: .evidence_id}
+      }}
+    }' <<< "$query")"
+    response="$(curl -fsS --max-time 20 \
+      -H "Content-Type: application/json" \
+      -H "Accept: application/json, text/event-stream" \
+      -H "Authorization: Bearer ${CINIPAL_TOOLS_TOKEN:?}" \
+      -d "$payload" "${CINIPAL_TOOLS_URL%/}/mcp")" || fail "verifier read tool request failed"
+    response="$(jq -ce '
+      select(.error == null and .result.isError != true)
+      | .result.structuredContent
+      | {text, new_evidence_id: .evidence_id, result_sha256}
+    ' <<< "$response")" || fail "verifier read tool refused the retained query"
+    results="$(jq -cn --argjson results "$results" --argjson query "$query" --argjson response "$response" \
+      '$results + [$query + $response]')"
+  done < <(jq -c '.queries[]' <<< "$input")
+  input="$(jq -cn --argjson queries "$results" '{queries: $queries}')"
+  unset CINIPAL_TOOLS_TOKEN
+}
+
+if [ "$turn" = verify-findings ]; then
+  fetch_verification_queries
+  if jq -e '.queries | length == 0' <<< "$input" >/dev/null; then
+    done_printed=1
+    printf '%s\n' '{"type":"cinipal_result","ok":true,"turn":"verify-findings","result":{"queries":[]}}'
+    exit 0
+  fi
+fi
+
 run_claude() {
   # Real mode: subscription token only. No API key, never --bare.
   unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_USE_FOUNDRY
@@ -169,7 +206,7 @@ run_claude() {
   local uuid_re sid prompt rc
   uuid_re='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
   local session_args=()
-  if [ "$turn" = investigate ] || [ "$turn" = test ] || [ "$turn" = communicator ]; then
+  if [ "$turn" = investigate ] || [ "$turn" = test ] || [ "$turn" = communicator ] || [ "$turn" = verify-findings ]; then
     sid="$(cat /proc/sys/kernel/random/uuid)"
     session_args=(--session-id "$sid")
   else
@@ -206,7 +243,7 @@ run_claude() {
     --model "${AGENT_MODEL:-sonnet}"
     --permission-mode dontAsk
   )
-  if [ "$turn" = communicator ] || [ "$role" = communicator ]; then
+  if [ "$turn" = communicator ] || [ "$role" = communicator ] || [ "$turn" = verify-findings ]; then
     args+=(
       --tools ""
       --disallowedTools "Bash(*)" "Read(*)" "Grep(*)" "Glob(*)"
@@ -260,7 +297,7 @@ run_cursor() {
   local model="${AGENT_MODEL:-composer-1}"
   local sid=""
   local session_args=()
-  if [ "$turn" != investigate ] && [ "$turn" != test ] && [ "$turn" != communicator ]; then
+  if [ "$turn" != investigate ] && [ "$turn" != test ] && [ "$turn" != communicator ] && [ "$turn" != verify-findings ]; then
     sid="$(printf '%s' "$input" | jq -r '.session_id // empty')"
     [ -n "$sid" ] || fail "$turn input has no session_id"
     session_args=(--resume "$sid")

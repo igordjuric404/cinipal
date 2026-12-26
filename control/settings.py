@@ -3,7 +3,7 @@
 import base64
 import os
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import timedelta
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -26,6 +26,7 @@ class Settings:
     kek: bytes | None = None
     web_dist: Path = DEFAULT_WEB_DIST
     connector_service_key: str = ""
+    service_account_key_pepper: str = field(default="", repr=False)
 
     def __post_init__(self) -> None:
         parts = urlsplit(self.public_url)
@@ -57,6 +58,7 @@ class Settings:
             kek=read_kek(get("CINIPAL_KEK_PATH")),
             web_dist=Path(get("CINIPAL_WEB_DIST", str(DEFAULT_WEB_DIST))),
             connector_service_key=get("CINIPAL_CONNECTOR_SERVICE_KEY"),
+            service_account_key_pepper=get("CINIPAL_SERVICE_ACCOUNT_KEY_PEPPER"),
         )
 
     @property

@@ -185,7 +185,7 @@ def test_mapped_user_can_deny_proposal(tmp_path):
 
     flow.on_click({"actions": [{"value": "prop-1"}], "user": {"id": "U_ALICE"}, "team": {"id": "T1"}}, approve=False)
 
-    assert proposals.get_proposal(store, DEFAULT_ORG_ID, "prop-1")["state"] == "denied"
+    assert proposals.get_proposal(store, DEFAULT_ORG_ID, "prop-1")["state"] == "rejected"
     assert client.ephemerals == []
 
 

@@ -15,15 +15,22 @@ from starlette.routing import Match
 
 from api.errors import ApiError, ErrorCode, error_response, register_error_handlers
 
-from .api import actions, alert_connections, analytics, auth, connections, keys, mcp, slack_actor, users
+from .api import actions, alert_connections, analytics, approvals, auth, connections, keys, mcp, slack_actor, users
 from .api import events as events_api
 from .api import limits as limits_api
+from .api import service_accounts
 from .api import sessions as sessions_api
 from .api import retention as retention_api
 from .api import usage as usage_api
 from .api import usage_settings as usage_settings_api
 from .audit import is_v1_api_path, record_api_request
-from .auth import allowed_methods_for_request, enforce_request_auth, is_public_api_path
+from .auth import (
+    ServiceAccountAuth,
+    allowed_methods_for_request,
+    enforce_request_auth,
+    is_public_api_path,
+    is_service_account_path,
+)
 from .ingest import alerts as alerts_ingest
 from .ingest import channels as channels_ingest
 from .ingest.store import AlertStore, MemoryAlertStore, PostgresAlertStore
@@ -37,7 +44,7 @@ from .store import AuthStore
 log = logging.getLogger("cinipal.control")
 REFRESH_EVERY_S = 30
 # Unknown paths here are API errors, never the web app's index page.
-API_PREFIXES = ("api", "admin", "auth", "assets", "connections", "hooks", "mcp", ".well-known")
+API_PREFIXES = ("api", "admin", "auth", "assets", "connections", "hooks", "mcp", "service-accounts", ".well-known")
 
 
 async def _refresh_loop(sessions: SessionService) -> None:
@@ -89,6 +96,7 @@ def create_app(settings: Settings, store: AuthStore, org_id: str, *, oidc: OidcC
     app = FastAPI(title="cinipal-control", openapi_url=None, docs_url=None, redoc_url=None, lifespan=lifespan)
     app.state.settings = settings
     app.state.store = store
+    app.state.service_account_auth = ServiceAccountAuth(store.service_accounts, org_id, settings.service_account_key_pepper)
     app.state.org_id = org_id
     app.state.oidc = oidc
     app.state.sessions = sessions
@@ -135,6 +143,7 @@ def create_app(settings: Settings, store: AuthStore, org_id: str, *, oidc: OidcC
         add_security_headers(response, settings)
         if (
             request.url.path in ("/mcp", "/settings/usage")
+            or is_service_account_path(request.url.path)
             or request.url.path.startswith(("/auth/", "/api/", "/admin/", "/connections/", "/hooks/", "/mcp/"))
         ):
             response.headers["Cache-Control"] = "no-store"
@@ -157,10 +166,12 @@ def create_app(settings: Settings, store: AuthStore, org_id: str, *, oidc: OidcC
         return {"ok": True}
 
     app.include_router(auth.router)
+    app.include_router(approvals.router)
     app.include_router(connections.router)
     app.include_router(connections.router, prefix="/api/v1")
     app.include_router(connections.internal_router)
     app.include_router(keys.router)
+    app.include_router(service_accounts.router)
     app.include_router(users.router)
     app.include_router(limits_api.router)
     app.include_router(slack_actor.router)

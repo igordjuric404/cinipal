@@ -1,4 +1,5 @@
 import type { ActionActivity, ActionPolicy } from "../api/actions";
+import type { ApprovalRequest } from "../api/approvals";
 import type { Chat } from "../api/chats";
 import type { Connection } from "../api/connections";
 import type { Alert, Citation, InvestigationDetail } from "../api/investigations";
@@ -17,6 +18,7 @@ export interface MockDb {
   chats: (Chat & { owner: string })[];
   policies: ActionPolicy[];
   activity: ActionActivity[];
+  approvals: ApprovalRequest[];
   connections: Connection[];
   keys: (ApiKey & { owner: string })[];
   files: KnowledgeFile[];
@@ -192,6 +194,14 @@ export function createDb(now = Date.now()): MockDb {
       { action: "reload_signing_key", title: "Reload the signing key", connection: "payment-webhook", access: "write", policy: "needs_approval", required_permissions: ["actions.policy"] },
       { action: "disable_flag", title: "Turn off a feature flag", connection: "orders-sync", access: "write", policy: "blocked", required_permissions: ["actions.policy"] },
     ],
+    approvals: [{
+      id: "prop-1",
+      action: "restart_worker_pool",
+      tool_id: "restart_worker_pool",
+      params: { pool: "orders-main" },
+      target: "orders-sync",
+      reason: "Workers are stalled.",
+    }],
     activity: [
       { id: "prop-7", time: ago(1), integration: "orders-sync", action: "restart_consumer", investigation_id: "inv-1007", requested_by: member.email, status: "needs_approval", approver_id: null, outcome: null, denial_reason: null },
       { id: "prop-6", time: ago(3), integration: "orders-sync", action: "rebuild_price_cache", investigation_id: "inv-1007", requested_by: member.email, status: "running", approver_id: admin.email, outcome: null, denial_reason: null },

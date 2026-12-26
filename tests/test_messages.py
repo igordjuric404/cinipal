@@ -23,6 +23,24 @@ def test_fix_approval_card_shows_missing_values():
         assert f"*{label}*: not given" in card
 
 
+def test_fix_approval_card_shows_exact_change_buttons_and_optional_signin():
+    fix = {"action": "restart_worker_pool", "params": {"pool": "orders-main"},
+           "target": "orders-sync", "reason": "Workers are stalled"}
+    _, blocks = M.fix_proposal_message(fix, "prop-1", signin_url="https://cinipal.example/sign-in")
+    card = blocks[0]["text"]["text"]
+    for field in ("restart_worker_pool", "pool", "orders-main", "orders-sync", "Workers are stalled"):
+        assert field in card
+    elements = next(block["elements"] for block in blocks if block["type"] == "actions")
+    assert [(b["action_id"], b["text"]["text"], b["value"]) for b in elements] == [
+        ("approve_fix", "Approve", "prop-1"), ("deny_fix", "Deny", "prop-1"),
+    ]
+    assert any(block.get("text", {}).get("text") == "<https://cinipal.example/sign-in|Sign in to approve>"
+               for block in blocks)
+    for kwargs in ({}, {"decision": "Rejected", "signin_url": "https://cinipal.example/sign-in"}):
+        _, blocks = M.fix_proposal_message(fix, "prop-1", **kwargs)
+        assert all(block.get("block_id") != "cinipal_fix_signin" for block in blocks)
+
+
 def test_unknown_action_is_not_runnable():
     plan = M.fix_plan({"action": "drop_database"})
     assert not plan["runnable"]

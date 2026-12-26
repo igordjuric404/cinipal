@@ -53,6 +53,10 @@ class ToolBlockedError(PermissionError):
 BlockedToolError = ToolBlockedError
 
 
+class DestructiveToolError(ValueError):
+    """Raised when an admin tries to classify a destructiveHint=true tool as read."""
+
+
 @dataclass(frozen=True)
 class ToolSpec:
     """Input record for registering one tool.
@@ -74,6 +78,7 @@ class ToolSpec:
     metadata: Mapping[str, Any] = field(default_factory=dict)
     is_mcp: bool = False
     mcp_confirmed_read_only: bool = False
+    destructive_hint: bool = False
 
     @property
     def default_permission(self) -> ToolPermission:
@@ -95,6 +100,7 @@ class ToolRecord:
     input_schema_sha256: str | None = None
     metadata: Mapping[str, Any] = field(default_factory=dict)
     created_at: datetime | None = None
+    destructive_hint: bool = False
 
     @property
     def default_permission(self) -> ToolPermission:
@@ -122,6 +128,7 @@ class ToolRecord:
             "classified_at": self.classified_at,
             "created_at": self.created_at,
             "input_schema_sha256": self.input_schema_sha256,
+            "destructive_hint": self.destructive_hint,
             "metadata": dict(self.metadata),
         }
 
@@ -165,6 +172,8 @@ def default_permission(kind: ToolKind) -> ToolPermission:
 
 def classify_spec(spec: ToolSpec) -> ToolKind:
     """The classification rule. Only a literal True confirms that an MCP tool is read-only."""
+    if spec.destructive_hint is True:
+        return ToolKind.WRITE
     if spec.is_mcp or coerce_classified_by(spec.classified_by) is ClassifiedBy.MCP_HINT:
         if spec.mcp_confirmed_read_only is not True:
             return ToolKind.WRITE
@@ -194,6 +203,7 @@ def normalize_tool(tool) -> ToolSpec:
             metadata=_field(tool, "metadata", {}) or {},
             is_mcp=bool(_field(tool, "is_mcp", False)),
             mcp_confirmed_read_only=_field(tool, "mcp_confirmed_read_only", False),
+            destructive_hint=_field(tool, "destructive_hint", False),
         )
     org_id = str(raw.org_id or "").strip()
     connection_id = str(raw.connection_id or "").strip()
@@ -216,6 +226,7 @@ def normalize_tool(tool) -> ToolSpec:
         metadata=dict(raw.metadata or {}),
         is_mcp=raw.is_mcp,
         mcp_confirmed_read_only=raw.mcp_confirmed_read_only is True,
+        destructive_hint=raw.destructive_hint is True,
     )
 
 
@@ -228,6 +239,11 @@ class ToolRegistryBase:
     def classify(self, tool, kind) -> ToolRecord:
         spec = normalize_tool(tool)
         return self.register(replace(spec, kind=coerce_kind(kind)))
+
+    def override_classification(
+        self, tool_id: str, kind: ToolKind | str, org_id: str | None = None
+    ) -> ToolRecord:
+        raise NotImplementedError
 
     def permission_for(self, tool_id: str | None, org_id: str | None = None) -> ToolPermission:
         raise NotImplementedError
@@ -300,10 +316,23 @@ class InMemoryToolRegistry(ToolRegistryBase):
                     input_schema_sha256=spec.input_schema_sha256,
                     metadata=dict(spec.metadata),
                     created_at=now,
+                    destructive_hint=spec.destructive_hint,
                 )
             else:
+                if (
+                    spec.classified_by is ClassifiedBy.ADMIN
+                    and spec.kind is ToolKind.READ
+                    and (spec.destructive_hint or existing.destructive_hint)
+                ):
+                    raise DestructiveToolError(
+                        f"tool {existing.name} cannot be classified as read because destructiveHint is true"
+                    )
+                schema_changed = existing.input_schema_sha256 != spec.input_schema_sha256
                 permission = existing.permission
-                if permission == default_permission(existing.kind):
+                if schema_changed:
+                    if permission is not ToolPermission.BLOCKED:
+                        permission = ToolPermission.NEEDS_APPROVAL
+                elif permission == default_permission(existing.kind):
                     # No org-level override is visible: a changed classification gets that kind's
                     # default. A non-default value is preserved as the admin's decision.
                     permission = default_permission(spec.kind)
@@ -315,6 +344,7 @@ class InMemoryToolRegistry(ToolRegistryBase):
                     classified_at=now,
                     input_schema_sha256=spec.input_schema_sha256,
                     metadata={**existing.metadata, **spec.metadata},
+                    destructive_hint=spec.destructive_hint,
                 )
             self._by_key[key] = row
             self._by_id[row.id] = row
@@ -349,6 +379,33 @@ class InMemoryToolRegistry(ToolRegistryBase):
             and (connection_id is None or row.connection_id == connection_id)
             and (wanted_kind is None or row.kind is wanted_kind)
         ]
+
+    def override_classification(
+        self, tool_id: str, kind: ToolKind | str, org_id: str | None = None
+    ) -> ToolRecord:
+        new_kind = kind if isinstance(kind, ToolKind) else ToolKind(str(kind).strip().lower())
+        now = datetime.now(timezone.utc)
+        with self.lock:
+            row = self._by_id.get(str(tool_id))
+            if row is None or (org_id is not None and row.org_id != org_id):
+                raise KeyError(f"unknown tool: {tool_id}")
+            if new_kind is ToolKind.READ and row.destructive_hint:
+                raise DestructiveToolError(
+                    f"tool {row.name} cannot be classified as read because destructiveHint is true"
+                )
+            permission = row.permission
+            if permission == default_permission(row.kind):
+                permission = default_permission(new_kind)
+            updated = replace(
+                row,
+                kind=new_kind,
+                permission=permission,
+                classified_by=ClassifiedBy.ADMIN,
+                classified_at=now,
+            )
+            self._by_id[updated.id] = updated
+            self._by_key[(updated.org_id, updated.connection_id, updated.name)] = updated
+            return updated
 
     def set_permission(self, tool_id: str, permission, org_id: str | None = None) -> ToolRecord:
         value = coerce_permission(permission)
@@ -386,21 +443,36 @@ class PostgresToolRegistry(ToolRegistryBase):
             input_schema_sha256=row["input_schema_sha256"],
             metadata={},
             created_at=row["created_at"],
+            destructive_hint=bool(row.get("destructive_hint", False)),
         )
 
     def register(self, tool, *, if_absent: bool = False) -> ToolRecord:
         spec = normalize_tool(tool)
         with self.store.connection() as conn:
+            if spec.classified_by is ClassifiedBy.ADMIN and spec.kind is ToolKind.READ:
+                existing = conn.execute(
+                    "SELECT name, destructive_hint FROM tools WHERE org_id = %s AND connection_id = %s AND name = %s",
+                    (spec.org_id, spec.connection_id, spec.name),
+                ).fetchone()
+                if spec.destructive_hint or (existing is not None and existing["destructive_hint"]):
+                    raise DestructiveToolError(
+                        f"tool {spec.name} cannot be classified as read because destructiveHint is true"
+                    )
             row = conn.execute(
                 """
                 INSERT INTO tools (
                     org_id, connection_id, name, kind, permission,
-                    classified_by, input_schema_sha256
+                    classified_by, input_schema_sha256, destructive_hint
                 )
-                VALUES (%s, %s, %s, %s, %s, %s, %s)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
                 ON CONFLICT (org_id, connection_id, name) DO UPDATE SET
                     kind = EXCLUDED.kind,
                     permission = CASE
+                        WHEN tools.input_schema_sha256 IS DISTINCT FROM EXCLUDED.input_schema_sha256
+                            THEN CASE
+                                WHEN tools.permission = 'blocked' THEN 'blocked'
+                                ELSE 'needs_approval'
+                            END
                         WHEN tools.permission <> CASE tools.kind
                             WHEN 'read' THEN 'always_allow'
                             ELSE 'needs_approval'
@@ -412,10 +484,12 @@ class PostgresToolRegistry(ToolRegistryBase):
                     END,
                     classified_by = EXCLUDED.classified_by,
                     classified_at = now(),
-                    input_schema_sha256 = EXCLUDED.input_schema_sha256
+                    input_schema_sha256 = EXCLUDED.input_schema_sha256,
+                    destructive_hint = EXCLUDED.destructive_hint
                 WHERE NOT %s
                 RETURNING id, org_id, connection_id, name, kind, permission,
-                          classified_by, classified_at, input_schema_sha256, created_at
+                          classified_by, classified_at, input_schema_sha256, created_at,
+                          destructive_hint
                 """,
                 (
                     spec.org_id,
@@ -425,13 +499,15 @@ class PostgresToolRegistry(ToolRegistryBase):
                     default_permission(spec.kind).value,
                     spec.classified_by.value,
                     spec.input_schema_sha256,
+                    spec.destructive_hint,
                     if_absent,
                 ),
             ).fetchone()
             if row is None:
                 row = conn.execute(
                     """SELECT id, org_id, connection_id, name, kind, permission,
-                              classified_by, classified_at, input_schema_sha256, created_at
+                              classified_by, classified_at, input_schema_sha256, created_at,
+                              destructive_hint
                        FROM tools WHERE org_id = %s AND connection_id = %s AND name = %s""",
                     (spec.org_id, spec.connection_id, spec.name),
                 ).fetchone()
@@ -449,7 +525,8 @@ class PostgresToolRegistry(ToolRegistryBase):
             row = conn.execute(
                 """
                 SELECT id, org_id, connection_id, name, kind, permission,
-                       classified_by, classified_at, input_schema_sha256, created_at
+                       classified_by, classified_at, input_schema_sha256, created_at,
+                       destructive_hint
                 FROM tools
                 """
                 + " WHERE " + " AND ".join(clauses),
@@ -462,7 +539,8 @@ class PostgresToolRegistry(ToolRegistryBase):
             row = conn.execute(
                 """
                 SELECT id, org_id, connection_id, name, kind, permission,
-                       classified_by, classified_at, input_schema_sha256, created_at
+                       classified_by, classified_at, input_schema_sha256, created_at,
+                       destructive_hint
                 FROM tools
                 WHERE org_id = %s AND connection_id = %s AND name = %s
                 """,
@@ -490,13 +568,60 @@ class PostgresToolRegistry(ToolRegistryBase):
             params.append(coerce_kind(kind).value)
         sql = (
             "SELECT id, org_id, connection_id, name, kind, permission, "
-            "classified_by, classified_at, input_schema_sha256, created_at FROM tools WHERE "
+            "classified_by, classified_at, input_schema_sha256, created_at, destructive_hint "
+            "FROM tools WHERE "
             + " AND ".join(clauses)
             + " ORDER BY connection_id, name"
         )
         with self.store.connection() as conn:
             rows = conn.execute(sql, params).fetchall()
         return [self._record(row) for row in rows]
+
+    def override_classification(
+        self, tool_id: str, kind: ToolKind | str, org_id: str | None = None
+    ) -> ToolRecord:
+        new_kind = kind if isinstance(kind, ToolKind) else ToolKind(str(kind).strip().lower())
+        clauses = ["id = %s"]
+        where_params: list[Any] = [str(tool_id)]
+        if org_id is not None:
+            clauses.append("org_id = %s")
+            where_params.append(org_id)
+        where_sql = " AND ".join(clauses)
+        with self.store.connection() as conn:
+            existing = conn.execute(
+                f"SELECT name, destructive_hint FROM tools WHERE {where_sql}",
+                where_params,
+            ).fetchone()
+            if existing is None:
+                raise KeyError(f"unknown tool: {tool_id}")
+            if new_kind is ToolKind.READ and existing["destructive_hint"]:
+                raise DestructiveToolError(
+                    f"tool {existing['name']} cannot be classified as read because destructiveHint is true"
+                )
+            row = conn.execute(
+                f"""
+                UPDATE tools
+                SET kind = %s,
+                    permission = CASE
+                        WHEN permission <> CASE kind
+                            WHEN 'read' THEN 'always_allow'
+                            ELSE 'needs_approval'
+                        END THEN permission
+                        ELSE CASE %s
+                            WHEN 'read' THEN 'always_allow'
+                            ELSE 'needs_approval'
+                        END
+                    END,
+                    classified_by = 'admin',
+                    classified_at = now()
+                WHERE {where_sql}
+                RETURNING id, org_id, connection_id, name, kind, permission,
+                          classified_by, classified_at, input_schema_sha256, created_at,
+                          destructive_hint
+                """,
+                [new_kind.value, new_kind.value, *where_params],
+            ).fetchone()
+        return self._record(row)
 
     def set_permission(self, tool_id: str, permission, org_id: str | None = None) -> ToolRecord:
         value = coerce_permission(permission)
@@ -514,7 +639,8 @@ class PostgresToolRegistry(ToolRegistryBase):
                 + " WHERE " + " AND ".join(clauses)
                 + """
                 RETURNING id, org_id, connection_id, name, kind, permission,
-                          classified_by, classified_at, input_schema_sha256, created_at
+                          classified_by, classified_at, input_schema_sha256, created_at,
+                          destructive_hint
                 """,
                 params,
             ).fetchone()
@@ -670,6 +796,12 @@ def register(tool, registry=None) -> ToolRecord:
 
 def classify(tool, kind, registry=None) -> ToolRecord:
     return (registry or _default_registry).classify(tool, kind)
+
+
+def override_classification(
+    tool_id: str, kind: ToolKind | str, org_id: str | None = None, registry=None
+) -> ToolRecord:
+    return (registry or _default_registry).override_classification(tool_id, kind, org_id=org_id)
 
 
 def permission_for(tool_id: str | None, org_id: str | None = None, registry=None) -> ToolPermission:
