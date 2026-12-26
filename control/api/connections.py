@@ -191,6 +191,19 @@ def create_connection(body: ConnectionCreateRequest, request: Request,
     return _serialize_connection(result.connection, health)
 
 
+@router.delete("/{connection_id}")
+def delete_connection(connection_id: str, request: Request,
+                      user: User = Depends(require("connections.manage"))):
+    """Delete a connection and record the integration.deleted audit event."""
+    _store, service = _connection_parts(request)
+    row = _get_connection(_store, user.org_id, connection_id)
+    try:
+        service.delete(user.org_id, row.id, actor_id=user.id)
+    except ConnectionNotFoundError:
+        raise ApiError(ErrorCode.not_found, "Connection not found.") from None
+    return Response(status_code=204)
+
+
 @router.get("")
 def list_connections(request: Request, user: User = Depends(require("connections.manage"))):
     """List every org connection with status and latest health metadata; never credentials."""
@@ -323,6 +336,8 @@ def rotate_connection(connection_id: str, body: RotateConnectionRequest, request
             config=dict(existing.config) if body.config is None else body.config,
             credentials=credentials,
             connection_id=connection_id,
+            actor_id=user.id,
+            actor_role=user.role,
         )
     except ConnectionValidationError as exc:
         raise ApiError(ErrorCode.invalid_argument, str(exc)) from None

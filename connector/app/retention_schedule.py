@@ -7,7 +7,7 @@ from dbos import DBOS
 
 from control.jobs import retention
 
-from . import agent, workflow
+from . import agent, audit_retention, workflow
 
 SCHEDULE_NAME = "cinipal-retention"
 CRON = "*/15 * * * *"
@@ -25,7 +25,8 @@ def retention_workflow(scheduled_at: datetime, context: Any) -> None:
     counts = retention.run_retention(
         store, org_id, remove_volume=agent.remove_state_volume, forget_workflow=_forget_workflow
     )
-    print(f"retention run: {counts}", flush=True)
+    purged = audit_retention.run_retention_job(store)
+    print(f"retention run: {counts} audit_purged={purged.deleted_rows}", flush=True)
 
 
 def start(store, org_id: str) -> None:

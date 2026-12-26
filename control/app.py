@@ -118,6 +118,8 @@ def create_app(settings: Settings, store: AuthStore, org_id: str, *, oidc: OidcC
     app.state.policy_store = policy_store or (policy_store_for_store(audit) if audit is not None else None)
     app.state.tool_overrides = overrides_for_store(audit) if audit is not None else None
     app.state.connection_store = connection_store
+    if connection_service is not None and getattr(connection_service, "audit_store", None) is None:
+        connection_service.audit_store = app.state.audit_store
     app.state.connection_service = connection_service
     app.state.mcp_oauth_flows = PendingFlows()
     app.state.connection_test_query = connection_test_query

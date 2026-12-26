@@ -13,7 +13,8 @@ from pathlib import Path
 import tempfile
 import threading
 
-from .store import PostgresStore, database_url_from_env
+from .audit import from_legacy
+from .store import DEFAULT_ORG_ID, PostgresStore, database_url_from_env
 from .store import audit as store_audit
 from .store.db import now_utc
 
@@ -106,13 +107,53 @@ def run_retention_job(
     """Drop expired audit partitions (Postgres, as `audit_retention`) or rows (MemoryStore). Idempotent."""
     days = resolve_retention_days(retention_days, config=config, env=env)
     cutoff = retention_cutoff(now, retention_days=days)
+    org_counts = _expired_counts_by_org(store, cutoff)
     outcome = store_audit.prune_audit_events(store, cutoff)
+    stamp = now or now_utc()
+    events = [
+        from_legacy(
+            org_id,
+            "",
+            "audit_purged",
+            {"count": count, "retention_days": days, "cutoff": cutoff.isoformat()},
+            time=stamp,
+        ).to_row()
+        for org_id, count in org_counts.items()
+    ]
+    store_audit.insert_audit_events(store, events)
     return RetentionResult(
         cutoff=cutoff,
         retention_days=days,
         dropped_partitions=outcome["dropped_partitions"],
         deleted_rows=outcome["deleted_rows"],
     )
+
+
+def _expired_counts_by_org(store, cutoff: datetime) -> dict[str, int]:
+    """Org ids that currently hold audit rows, with how many of those rows are older than `cutoff`."""
+    cutoff_utc = cutoff.astimezone(timezone.utc)
+    counts: dict[str, int] = {}
+    if store.is_memory:
+        with store.db.lock:
+            for row in store.db.audit_events.values():
+                org_id = str(row["org_id"])
+                counts.setdefault(org_id, 0)
+                if store_audit._utc_datetime(row["time"]) < cutoff_utc:
+                    counts[org_id] += 1
+    else:
+        with store.connection() as conn:
+            present = conn.execute("SELECT DISTINCT org_id FROM audit_events").fetchall()
+            expired = conn.execute(
+                "SELECT org_id, count(*) AS n FROM audit_events WHERE time < %s GROUP BY org_id",
+                (cutoff_utc,),
+            ).fetchall()
+        for row in present:
+            counts[str(row["org_id"])] = 0
+        for row in expired:
+            counts[str(row["org_id"])] = int(row["n"])
+    if not counts:
+        counts[DEFAULT_ORG_ID] = 0
+    return counts
 
 
 def _line_timestamp(line: str) -> datetime | None:

@@ -283,6 +283,9 @@ class ConnectionStoreBase:
     def mark_credentials_revoked(self, org_id: str, connection_id: str) -> ConnectionRecord | None:
         raise NotImplementedError
 
+    def delete_connection(self, org_id: str, connection_id: str) -> ConnectionRecord | None:
+        raise NotImplementedError
+
     def add_destination(self, org_id: str, connection_id: str, *, host: str, port: int | None,
                         scheme: str, approved_by: str) -> DestinationRecord:
         raise NotImplementedError
@@ -458,6 +461,22 @@ class InMemoryConnectionStore(ConnectionStoreBase):
             updated = replace(row, status="credentials_revoked", updated_at=utc_now())
             self.connections[row.id] = updated
             return updated
+
+    def delete_connection(self, org_id: str, connection_id: str) -> ConnectionRecord | None:
+        with self.lock:
+            row = self.get_connection(connection_id, org_id=org_id)
+            if row is None:
+                return None
+            self.connections.pop(row.id, None)
+            self.health_rows = {
+                hid: health for hid, health in self.health_rows.items()
+                if not (health.org_id == org_id and health.connection_id == row.id)
+            }
+            self.destinations = {
+                did: dest for did, dest in self.destinations.items()
+                if not (dest.org_id == org_id and dest.connection_id == row.id)
+            }
+            return row
 
     def add_destination(self, org_id: str, connection_id: str, *, host: str, port: int | None,
                         scheme: str, approved_by: str) -> DestinationRecord:
@@ -711,6 +730,36 @@ class PostgresConnectionStore(ConnectionStoreBase):
                 (connection_id, org_id),
             ).fetchone()
         return self._connection(row) if row else None
+
+    def delete_connection(self, org_id: str, connection_id: str) -> ConnectionRecord | None:
+        with self._connect() as conn, conn.transaction():
+            row = conn.execute(
+                "SELECT * FROM connections WHERE id = %s AND org_id = %s",
+                (connection_id, org_id),
+            ).fetchone()
+            if row is None:
+                return None
+            conn.execute(
+                "DELETE FROM destinations WHERE org_id = %s AND connection_id = %s",
+                (org_id, connection_id),
+            )
+            conn.execute(
+                "DELETE FROM connection_health WHERE org_id = %s AND connection_id = %s",
+                (org_id, connection_id),
+            )
+            conn.execute(
+                "DELETE FROM secrets WHERE org_id = %s AND connection_id = %s",
+                (org_id, connection_id),
+            )
+            conn.execute(
+                "DELETE FROM tools WHERE org_id = %s AND connection_id = %s",
+                (org_id, connection_id),
+            )
+            conn.execute(
+                "DELETE FROM connections WHERE id = %s AND org_id = %s",
+                (connection_id, org_id),
+            )
+        return self._connection(row)
 
     def add_destination(self, org_id: str, connection_id: str, *, host: str, port: int | None,
                         scheme: str, approved_by: str) -> DestinationRecord:

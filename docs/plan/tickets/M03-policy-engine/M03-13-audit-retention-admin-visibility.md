@@ -3,7 +3,7 @@ id: M03-13
 title: Audit retention, admin visibility and integration events
 epic: M03
 priority: P1
-status: todo
+status: done
 size: S
 depends_on: [M03-09, M04-02, M06-07, M02-03]
 reqs: [REQ-INT-285, REQ-DEP-200, REQ-INT-287]
@@ -27,11 +27,11 @@ Keep audit records for 30 days, show Action History only to administrators, and 
 
 ## Acceptance criteria
 
-- [ ] An audit row older than 30 days is removed by the retention job; newer rows remain; the purge writes a summary event (INT-285).
-- [ ] A non-admin request to the action history or the event endpoint is refused with 403 (DEP-200).
-- [ ] An admin request returns the history (DEP-200).
-- [ ] Creating, updating and deleting a connection writes one event each with `integration_id`, `name`, `type` and `created_by` (INT-287).
-- [ ] The events endpoint is not bound to a public address (a check in the compose file or a test on the bind address).
+- [x] An audit row older than 30 days is removed by the retention job; newer rows remain; the purge writes a summary event (INT-285).
+- [x] A non-admin request to the action history or the event endpoint is refused with 403 (DEP-200).
+- [x] An admin request returns the history (DEP-200).
+- [x] Creating, updating and deleting a connection writes one event each with `integration_id`, `name`, `type` and `created_by` (INT-287).
+- [x] The events endpoint is not bound to a public address (a check in the compose file or a test on the bind address).
 
 ## Tests
 

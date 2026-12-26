@@ -114,6 +114,10 @@ ACTIVITY_ALLOWLIST: dict[str, frozenset[str]] = {
         "type", "events", "ledger_entries", "evidence", "step_runs", "hypothesis_test_runs",
         "investigation_events", "volumes",
     }),
+    "audit_purged": frozenset({"type", "count", "retention_days", "cutoff"}),
+    "integration.created": frozenset({"type", "integration_id", "name", "plugin", "created_by"}),
+    "integration.updated": frozenset({"type", "integration_id", "name", "plugin", "created_by"}),
+    "integration.deleted": frozenset({"type", "integration_id", "name", "plugin", "created_by"}),
     # Tool permission policy changes (M12-01, REQ-ADM-018)
     "tool_permissions_updated": frozenset({"type", "changes", "tool", "integration_key", "scope", "from", "to"}),
     "write_setting_changed": frozenset({"setting", "enabled"}),

@@ -105,11 +105,26 @@ class ConnectionService:
         plugins: Mapping[str, ConnectorPlugin] | None = None,
         *,
         secret_repo=None,
+        audit_store=None,
     ):
         self.connections = connections
         self.secret_store = secret_store
         self.secret_repo = secret_store.repo if secret_store is not None else secret_repo
         self.plugins = built_in_plugins() if plugins is None else register_plugins(plugins)
+        self.audit_store = audit_store
+
+    def _record_integration(self, org_id: str, connection: ConnectionRecord, operation: str, actor_id: str | None) -> None:
+        if self.audit_store is None:
+            return
+        from app.audit import integration_lifecycle_event
+        from app.store.audit import insert_audit_events
+
+        event = integration_lifecycle_event(
+            org_id, operation,
+            integration_id=connection.id, name=connection.name, plugin=connection.plugin,
+            created_by=actor_id or connection.created_by,
+        )
+        insert_audit_events(self.audit_store, [event.to_row()])
 
     def plugin_for(self, plugin_id: str) -> ConnectorPlugin:
         key = str(plugin_id or "").strip()
@@ -204,6 +219,7 @@ class ConnectionService:
             )
         if level is not None and level != previous_level and audit_access_change is not None:
             audit_access_change(connection.id, previous_level, level)
+        self._record_integration(org_id, connection, "created" if created else "updated", actor_id)
 
         previous_active = {
             purpose: self.secret_store.active_secret(connection.id, purpose, org=org_id)
@@ -270,7 +286,18 @@ class ConnectionService:
         updated = self.connections.set_access_level(org_id, connection_id, access_level)
         if audit_access_change is not None:
             audit_access_change(connection_id, row.access_level, access_level)
+        self._record_integration(org_id, updated, "updated", None)
         return updated
+
+    def delete(self, org_id: str, connection_id: str, *, actor_id: str | None = None) -> ConnectionRecord:
+        row = self.connections.get_connection(connection_id, org_id=org_id)
+        if row is None:
+            raise ConnectionNotFoundError(connection_id)
+        deleted = self.connections.delete_connection(org_id, connection_id)
+        if deleted is None:
+            raise ConnectionNotFoundError(connection_id)
+        self._record_integration(org_id, deleted, "deleted", actor_id)
+        return deleted
 
     def check_health(self, org_id: str, connection_id: str) -> ConnectionSaveResult:
         """Re-run health using the active read credential and store healthy/unhealthy status.

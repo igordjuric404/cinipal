@@ -1,15 +1,26 @@
-"""M06-07: 30-day retention of audit events (cutoff math, partition pruning, role isolation, JSONL pruner)."""
+"""M06-07 / M03-13: 30-day retention of audit events, purge summary, admin-only history, local bind."""
 
 import json
 import os
 import uuid
 from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
 
 import psycopg
 import pytest
-from app import audit, audit_retention
+from fastapi.testclient import TestClient
+from slack_sdk import WebClient
+
+from app import audit, audit_retention, legacy_events
+from app.eventlog import EventLog
+from app.main import build
+from app.retention import RetentionManager
 from app.store import DEFAULT_ORG_ID, MemoryStore, PostgresStore, create_org, migrate
 from app.store import audit as store_audit
+from control.app import create_app
+from control.security import SESSION_COOKIE
+from control.settings import Settings
+from control.store import MemoryAuthStore
 
 FAKE_NOW = datetime(2026, 12, 25, 14, 30, 0, tzinfo=timezone.utc)
 
@@ -94,7 +105,9 @@ def test_retention_removes_31d_keeps_29d_including_tool_permissions_and_is_idemp
     assert first.retention_days == 30
     assert first.cutoff == FAKE_NOW - timedelta(days=30)
 
-    remaining = store_audit.list_audit_events(store, org_id)
+    remaining = [
+        r for r in store_audit.list_audit_events(store, org_id) if r["activity_type"] != "audit_purged"
+    ]
     remaining_ids = {r["event_id"] for r in remaining}
     assert remaining_ids == {fresh_action["event_id"], fresh_perm["event_id"]}
     assert {r["category"] for r in remaining} == {"action", "tool_permissions"}
@@ -104,7 +117,11 @@ def test_retention_removes_31d_keeps_29d_including_tool_permissions_and_is_idemp
     assert second.dropped_partitions == []
     if store.is_memory:
         assert second.deleted_rows == 0
-    assert {r["event_id"] for r in store_audit.list_audit_events(store, org_id)} == remaining_ids
+    assert {
+        r["event_id"]
+        for r in store_audit.list_audit_events(store, org_id)
+        if r["activity_type"] != "audit_purged"
+    } == remaining_ids
 
 
 def test_retention_respects_longer_configured_window():
@@ -120,7 +137,11 @@ def test_retention_respects_longer_configured_window():
         now=FAKE_NOW,
     )
     assert result.retention_days == 45
-    assert [r["event_id"] for r in store_audit.list_audit_events(store, org_id)] == [ev_31d["event_id"]]
+    assert [
+        r["event_id"]
+        for r in store_audit.list_audit_events(store, org_id)
+        if r["activity_type"] != "audit_purged"
+    ] == [ev_31d["event_id"]]
 
 
 def test_interim_jsonl_pruner_with_fake_clock_and_hourly_throttle(tmp_path):
@@ -209,3 +230,117 @@ def test_postgres_partitioned_and_app_role_cannot_drop_detach_or_delete():
             conn.execute("SET ROLE cinipal_app")
             with pytest.raises(psycopg.errors.InsufficientPrivilege):
                 conn.execute(stmt)
+
+
+ADMIN_TOKEN = "nk_personal_" + "a" * 43
+MEMBER_TOKEN = "nk_personal_" + "m" * 43
+
+
+def test_retention_boundary_29_30_31_days_and_purge_summary():
+    store = MemoryStore()
+    org_id = DEFAULT_ORG_ID
+    ev_29 = _make_event(org_id, FAKE_NOW - timedelta(days=29), activity_type="action_executed")
+    ev_30 = _make_event(org_id, FAKE_NOW - timedelta(days=30), activity_type="action_executed")
+    ev_31 = _make_event(org_id, FAKE_NOW - timedelta(days=31), activity_type="action_executed")
+    store_audit.insert_audit_events(store, [ev_29, ev_30, ev_31])
+
+    result = audit_retention.run_retention_job(store, now=FAKE_NOW)
+    assert result.retention_days == 30
+    assert result.cutoff == FAKE_NOW - timedelta(days=30)
+    assert result.deleted_rows == 1
+
+    remaining = store_audit.list_audit_events(store, org_id)
+    kept_ids = {row["event_id"] for row in remaining if row["activity_type"] != "audit_purged"}
+    assert kept_ids == {ev_29["event_id"], ev_30["event_id"]}
+
+    summaries = [row for row in remaining if row["activity_type"] == "audit_purged"]
+    assert len(summaries) == 1
+    payload = summaries[0]["payload"]
+    assert payload["count"] == 1
+    assert payload["retention_days"] == 30
+    assert payload["cutoff"] == result.cutoff.isoformat()
+
+
+def _session_client(app, user) -> TestClient:
+    client = TestClient(app, base_url="http://localhost:3100")
+    client.cookies.set(SESSION_COOKIE, app.state.sessions.start(user, auth_method="local"))
+    return client
+
+
+@pytest.fixture
+def control_world():
+    auth = MemoryAuthStore()
+    admin = auth.create_local_user(DEFAULT_ORG_ID, "admin@example.test", "unused", role="admin")
+    member = auth.create_local_user(DEFAULT_ORG_ID, "member@example.test", "unused", role="member")
+    app = create_app(
+        Settings(public_url="http://localhost:3100", dev_insecure_cookies=True),
+        auth,
+        DEFAULT_ORG_ID,
+        clock=lambda: FAKE_NOW,
+        audit_store=MemoryStore(),
+    )
+    return app, admin, member
+
+
+@pytest.mark.parametrize("path", [
+    "/api/v1/actions/history",
+    "/admin/actions/history",
+    "/api/v1/audit",
+])
+def test_action_history_and_audit_require_admin(control_world, path):
+    app, admin, member = control_world
+    anonymous = TestClient(app, base_url="http://localhost:3100")
+    assert anonymous.get(path).status_code == 401
+    refused = _session_client(app, member).get(path)
+    assert refused.status_code == 403
+    allowed = _session_client(app, admin).get(path)
+    assert allowed.status_code == 200
+
+
+@pytest.fixture
+def connector_api(monkeypatch, tmp_path):
+    monkeypatch.setenv("SLACK_BOT_TOKEN", "xoxb-unit-test")
+    monkeypatch.setenv("SLACK_APP_TOKEN", "xapp-unit-test")
+    monkeypatch.setenv("EVENT_LOG_PATH", str(tmp_path / "events.jsonl"))
+    monkeypatch.delenv("E2E_TEST_HOOKS", raising=False)
+    monkeypatch.delenv(legacy_events.LEGACY_EVENTS_OPEN_ENV, raising=False)
+    monkeypatch.setattr(WebClient, "auth_test", lambda self, **kwargs: {"ok": True, "user_id": "UBOT"})
+    monkeypatch.setattr(RetentionManager, "start_background", lambda self: None)
+    store = MemoryStore()
+    _, api, _ = build({"user_id": "UBOT"}, store=store)
+    return api, store
+
+
+def test_events_endpoint_refuses_non_admin_and_returns_history_for_admin(connector_api, monkeypatch):
+    api, store = connector_api
+    row = EventLog(store=store).add("C1", "incident_opened", {"step": 1}, time=FAKE_NOW)
+    client = TestClient(api)
+
+    missing = client.get("/events", params={"channel": "C1"})
+    assert missing.status_code == 401
+
+    def fake_resolver(_store, org_id, token):
+        assert org_id == DEFAULT_ORG_ID
+        if token == ADMIN_TOKEN:
+            return legacy_events.LegacyEventsPrincipal(user_id="u-admin", role="admin")
+        if token == MEMBER_TOKEN:
+            return legacy_events.LegacyEventsPrincipal(user_id="u-member", role="member")
+        return None
+
+    monkeypatch.setattr(legacy_events, "resolve_api_key_principal", fake_resolver)
+    member = client.get(
+        "/events", params={"channel": "C1"}, headers={"Authorization": f"Bearer {MEMBER_TOKEN}"},
+    )
+    assert member.status_code == 403
+    admin = client.get(
+        "/events", params={"channel": "C1"}, headers={"Authorization": f"Bearer {ADMIN_TOKEN}"},
+    )
+    assert admin.status_code == 200
+    assert admin.json() == [row]
+
+
+def test_connector_events_port_is_bound_to_localhost():
+    compose = Path("connector/compose.yml").read_text(encoding="utf-8")
+    assert '"127.0.0.1:8070:8070"' in compose
+    assert '"8070:8070"' not in compose.replace("127.0.0.1:8070:8070", "")
+

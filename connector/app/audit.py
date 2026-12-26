@@ -155,6 +155,11 @@ EVENT_MAP: dict[str, tuple[str, str, str]] = {
     "triage_refused": ("investigation", "triage_refused", "system"),
     "triage_escalation_started": ("investigation", "triage_escalation_started", "user"),
     "triage_escalation_refused": ("investigation", "triage_escalation_refused", "system"),
+    # Audit retention summary and integration lifecycle (M03-13)
+    "audit_purged": ("system", "audit_purged", "system"),
+    "integration.created": ("system", "integration.created", "user"),
+    "integration.updated": ("system", "integration.updated", "user"),
+    "integration.deleted": ("system", "integration.deleted", "user"),
 }
 
 # Audit rows cannot be scrubbed later, so the payload takes only references and codes. Results,
@@ -463,6 +468,43 @@ def tool_permissions_updated_event(
         credential_used=_text(credential_used),
         outcome="applied",
         payload=payload,
+    )
+
+
+def integration_lifecycle_event(
+    org_id: str,
+    operation: str,
+    *,
+    integration_id: str,
+    name: str,
+    plugin: str,
+    created_by: str | None,
+    time: datetime | None = None,
+) -> AuditEvent:
+    """One create, update, or delete record for a connection (REQ-INT-287)."""
+    if operation not in ("created", "updated", "deleted"):
+        raise ValueError(f"unknown integration operation: {operation!r}")
+    type_ = f"integration.{operation}"
+    actor = _text(created_by)
+    return AuditEvent(
+        org_id=org_id,
+        time=time or now_utc(),
+        category="system",
+        activity_type=type_,
+        actor_type="user" if actor else "system",
+        actor_id=actor,
+        actor_surface="web" if actor else None,
+        integration_key=_text(integration_id),
+        tool=_text(plugin),
+        origin="web",
+        outcome="applied",
+        payload={
+            "type": _text(plugin),
+            "integration_id": _text(integration_id),
+            "name": _text(name),
+            "plugin": _text(plugin),
+            "created_by": actor,
+        },
     )
 
 

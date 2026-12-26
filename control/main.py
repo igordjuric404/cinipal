@@ -49,7 +49,9 @@ def main() -> None:
         logging.getLogger("cinipal.control").warning("credential store is off: %s", redact_text(str(exc)))
         secret_store = None
     connection_store = PostgresConnectionStore(database_url)
-    connection_service = ConnectionService(connection_store, secret_store, secret_repo=secret_repo_for_store(pg_store))
+    connection_service = ConnectionService(
+        connection_store, secret_store, secret_repo=secret_repo_for_store(pg_store), audit_store=pg_store,
+    )
     domains = tuple(part.strip() for part in os.environ.get(
         "TOOLS_EGRESS_ALLOW_LIST", "lgtm,orders-sync,localhost,127.0.0.1",
     ).split(",") if part.strip())
