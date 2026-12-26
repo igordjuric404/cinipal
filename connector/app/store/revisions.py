@@ -7,7 +7,7 @@ import uuid
 
 from psycopg.types.json import Jsonb
 
-from .db import now_utc
+from .db import now_utc, to_iso
 
 REVISION_REASONS: tuple[str, ...] = (
     "initial",
@@ -16,6 +16,17 @@ REVISION_REASONS: tuple[str, ...] = (
     "revised",
     "final_findings",
 )
+
+
+MILESTONE_KINDS: tuple[str, ...] = (
+    "first_hypothesis",
+    "converged_root_cause",
+    "investigation_end",
+)
+
+
+class RevisionValidationError(ValueError):
+    """Raised when a report revision cannot be stored."""
 
 
 def _norm_revision(row: dict) -> dict:
@@ -43,21 +54,24 @@ def _norm_followup(row: dict) -> dict:
     }
 
 
-def write_revision(
+def insert_revision(
     store,
     org_id: str,
     investigation_id: str,
     *,
-    section: str,
     content: dict,
     reason: str,
+    section: str = "report",
+    created_at=None,
 ) -> dict:
     if reason not in REVISION_REASONS:
-        raise ValueError(f"invalid revision reason: {reason!r}")
+        raise RevisionValidationError(f"invalid revision reason: {reason!r}")
+    if not isinstance(content, dict):
+        raise RevisionValidationError("revision content must be an object")
     rev_id = str(uuid.uuid4())
     payload = copy.deepcopy(content) if content is not None else {}
+    now = created_at or now_utc()
     if store.is_memory:
-        now = now_utc()
         with store.db.lock:
             existing = [
                 r for r in store.db.report_revisions
@@ -78,26 +92,36 @@ def write_revision(
             return _norm_revision(row)
 
     with store.connection() as conn:
+        conn.execute(
+            "SELECT id FROM investigations WHERE id = %s AND org_id = %s FOR UPDATE",
+            (investigation_id, org_id),
+        )
         row = conn.execute(
             """
             INSERT INTO report_revisions
-                (id, org_id, investigation_id, version, section, content, reason)
+                (id, org_id, investigation_id, version, created_at, section, content, reason)
             VALUES (
                 %s, %s, %s,
                 COALESCE((
                     SELECT MAX(version) FROM report_revisions
                     WHERE org_id = %s AND investigation_id = %s
                 ), 0) + 1,
-                %s, %s, %s
+                %s, %s, %s, %s
             )
             RETURNING id, org_id, investigation_id, version, created_at, section, content, reason
             """,
             (
                 rev_id, org_id, investigation_id, org_id, investigation_id,
-                section, Jsonb(payload), reason,
+                now, section, Jsonb(payload), reason,
             ),
         ).fetchone()
     return _norm_revision(row)
+
+
+def write_revision(store, org_id: str, investigation_id: str, *, section: str, content: dict, reason: str) -> dict:
+    return insert_revision(
+        store, org_id, investigation_id, section=section, content={} if content is None else content, reason=reason,
+    )
 
 
 def list_revisions(store, org_id: str, investigation_id: str) -> list[dict]:
@@ -209,3 +233,102 @@ def set_followup_answer(store, org_id: str, followup_id: str, answer: str) -> di
             (answer, org_id, followup_id),
         ).fetchone()
     return _norm_followup(row) if row else None
+
+
+def _norm_milestone(row: dict) -> dict:
+    return {
+        "org_id": str(row["org_id"]),
+        "investigation_id": str(row["investigation_id"]),
+        "kind": row["kind"],
+        "at": row["at"],
+        "elapsed_seconds": int(row["elapsed_seconds"]),
+        "excluded_wait_seconds": int(row.get("excluded_wait_seconds") or 0),
+        "measured": bool(row["measured"]),
+    }
+
+
+def replace_milestones(store, org_id: str, investigation_id: str, rows: list[dict]) -> list[dict]:
+    """Replace derived milestone rows for one investigation. Revisions themselves stay append-only."""
+    stored: list[dict] = []
+    if store.is_memory:
+        with store.db.lock:
+            stale = [
+                key for key in store.db.milestones
+                if key[0] == org_id and key[1] == investigation_id
+            ]
+            for key in stale:
+                del store.db.milestones[key]
+            for item in rows:
+                kind = item["kind"]
+                if kind not in MILESTONE_KINDS:
+                    raise RevisionValidationError(f"invalid milestone kind: {kind!r}")
+                row = {
+                    "org_id": org_id,
+                    "investigation_id": investigation_id,
+                    "kind": kind,
+                    "at": item["at"],
+                    "elapsed_seconds": int(item["elapsed_seconds"]),
+                    "excluded_wait_seconds": int(item.get("excluded_wait_seconds") or 0),
+                    "measured": bool(item["measured"]),
+                }
+                store.db.milestones[(org_id, investigation_id, kind)] = row
+                stored.append(_norm_milestone(row))
+            return stored
+
+    with store.connection() as conn:
+        conn.execute(
+            "DELETE FROM milestones WHERE org_id = %s AND investigation_id = %s",
+            (org_id, investigation_id),
+        )
+        for item in rows:
+            kind = item["kind"]
+            if kind not in MILESTONE_KINDS:
+                raise RevisionValidationError(f"invalid milestone kind: {kind!r}")
+            row = conn.execute(
+                """
+                INSERT INTO milestones
+                    (org_id, investigation_id, kind, at, elapsed_seconds, excluded_wait_seconds, measured)
+                VALUES (%s, %s, %s, %s, %s, %s, %s)
+                RETURNING org_id, investigation_id, kind, at, elapsed_seconds, excluded_wait_seconds, measured
+                """,
+                (
+                    org_id, investigation_id, kind, item["at"], int(item["elapsed_seconds"]),
+                    int(item.get("excluded_wait_seconds") or 0), bool(item["measured"]),
+                ),
+            ).fetchone()
+            stored.append(_norm_milestone(row))
+    return stored
+
+
+def list_milestones(store, org_id: str, investigation_id: str) -> list[dict]:
+    if store.is_memory:
+        with store.db.lock:
+            rows = [
+                _norm_milestone(row)
+                for key, row in store.db.milestones.items()
+                if key[0] == org_id and key[1] == investigation_id
+            ]
+            rows.sort(key=lambda row: row["kind"])
+            return rows
+    with store.connection() as conn:
+        rows = conn.execute(
+            """
+            SELECT org_id, investigation_id, kind, at, elapsed_seconds, excluded_wait_seconds, measured
+            FROM milestones
+            WHERE org_id = %s AND investigation_id = %s
+            ORDER BY kind ASC
+            """,
+            (org_id, investigation_id),
+        ).fetchall()
+    return [_norm_milestone(row) for row in rows]
+
+
+def milestone_payload(row: dict) -> dict:
+    at = row["at"]
+    return {
+        "kind": row["kind"],
+        "at": to_iso(at) if not isinstance(at, str) else at,
+        "elapsed_seconds": int(row["elapsed_seconds"]),
+        "excluded_wait_seconds": int(row.get("excluded_wait_seconds") or 0),
+        "measured": bool(row["measured"]),
+    }

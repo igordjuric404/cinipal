@@ -45,6 +45,8 @@ interface InvestigationExtras {
   timezone: string | null;
   tracked_issue: TrackedIssue | null;
   parent_investigation_id: string | null;
+  parent_id: string | null;
+  reinvestigation_of: string | null;
   triage: TriageResult;
   escalation: EscalationDecision;
   agents: SubAgentActivity[];
@@ -336,6 +338,8 @@ function ensureExtras(row: InvestigationDetail): InvestigationExtras {
     timezone: "UTC",
     tracked_issue: null,
     parent_investigation_id: null,
+    parent_id: null,
+    reinvestigation_of: null,
     triage,
     escalation,
     agents,
@@ -461,6 +465,8 @@ function toListItem(row: InvestigationDetail): EnrichedInvestigation {
     timezone: extras.timezone,
     tracked_issue: extras.tracked_issue,
     parent_investigation_id: extras.parent_investigation_id,
+    parent_id: extras.parent_id,
+    reinvestigation_of: extras.reinvestigation_of,
   };
 }
 
@@ -499,6 +505,8 @@ function toDetailItem(row: InvestigationDetail): EnrichedInvestigationDetail {
     timezone: extras.timezone,
     tracked_issue: extras.tracked_issue,
     parent_investigation_id: extras.parent_investigation_id,
+    parent_id: extras.parent_id,
+    reinvestigation_of: extras.reinvestigation_of,
     triage: extras.triage,
     escalation: extras.escalation,
     agents: extras.agents,
@@ -538,7 +546,7 @@ export function startMockInvestigation(
   title: string,
   source: InvestigationSource,
   extra: Partial<InvestigationDetail> = {},
-  parityExtra: Partial<Pick<InvestigationExtras, "depth_mode" | "skills" | "reference_time" | "timezone" | "parent_investigation_id">> = {},
+  parityExtra: Partial<Pick<InvestigationExtras, "depth_mode" | "skills" | "reference_time" | "timezone" | "parent_investigation_id" | "parent_id" | "reinvestigation_of">> = {},
 ): EnrichedInvestigation {
   const row: InvestigationDetail = {
     id: nextId("inv"),
@@ -564,6 +572,12 @@ export function startMockInvestigation(
   if (parityExtra.timezone !== undefined) extras.timezone = parityExtra.timezone;
   if (parityExtra.parent_investigation_id !== undefined) {
     extras.parent_investigation_id = parityExtra.parent_investigation_id;
+  }
+  if (parityExtra.parent_id !== undefined) {
+    extras.parent_id = parityExtra.parent_id;
+  }
+  if (parityExtra.reinvestigation_of !== undefined) {
+    extras.reinvestigation_of = parityExtra.reinvestigation_of;
   }
   return toListItem(row);
 }
@@ -689,6 +703,10 @@ export const handlers = [
     const row = findVisible(me, params.id);
     db.views.add(`${me.id}:${row.id}`);
     return toDetailItem(row);
+  }),
+  route("get", `${BASE}/:id/milestones`, {}, ({ me, params }) => {
+    const row = ensureExtras(findVisible(me, params.id));
+    return { parent_id: row.parent_id ?? null, reinvestigation_of: row.reinvestigation_of ?? null };
   }),
   route("post", `${BASE}/:id/steer`, { ...RUN, status: 202 }, async ({ me, params, body }) => {
     const row = findVisible(me, params.id);
@@ -868,7 +886,7 @@ export const handlers = [
         evidence: row.evidence.map((e) => ({ ...e })),
         report: row.report ? { ...row.report, citations: [...row.report.citations] } : null,
       },
-      { parent_investigation_id: row.id },
+      { parent_investigation_id: row.id, parent_id: row.id, reinvestigation_of: row.id },
     );
   }),
   route("post", `${BASE}/:id/feedback`, RUN, async ({ me, params, body }) => {

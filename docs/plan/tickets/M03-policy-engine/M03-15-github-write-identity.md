@@ -3,7 +3,7 @@ id: M03-15
 title: GitHub write identity
 epic: M03
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M03-04, M04-01, M04-02]
 reqs: [REQ-ADM-017, REQ-WF-090, REQ-WF-091, REQ-WF-133]

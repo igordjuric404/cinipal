@@ -285,6 +285,9 @@ def stop_investigation(
     except Exception:
         pass
 
+    from .milestones import refresh_milestones
+
+    refresh_milestones(flow.store, flow.org_id, inv_id)
     return {
         "ok": True,
         "changed": True,

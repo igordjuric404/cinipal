@@ -47,20 +47,20 @@ then run `make plan`. Tickets that wait on an open decision are not listed as re
 
 ## Board
 
-**167 live tickets in 18 epics** (10 dropped). Requirements done: 572 of 632. todo: 15 · in-progress: 0 · review: 0 · blocked: 0 · needs-attention: 0 · done: 152 · dropped: 10
+**167 live tickets in 18 epics** (10 dropped). Requirements done: 585 of 632. todo: 10 · in-progress: 0 · review: 2 · blocked: 0 · needs-attention: 0 · done: 155 · dropped: 10
 
 | Epic | Title | Phase | Status | Tickets | todo | in progress | review | blocked | attention | done |
 |---|---|---|---|---|---|---|---|---|---|---|
 | [M01](tickets/M01-state-store/EPIC.md) | State store and durable runs | 1 | todo | 6 | 0 | 0 | 0 | 0 | 0 | 6 |
 | [M02](tickets/M02-tool-layer/EPIC.md) | Tool layer and connector framework | 1 | todo | 15 | 0 | 0 | 0 | 0 | 0 | 14 |
-| [M03](tickets/M03-policy-engine/EPIC.md) | Policy engine and approval lifecycle | 1 | todo | 15 | 1 | 0 | 0 | 0 | 0 | 14 |
+| [M03](tickets/M03-policy-engine/EPIC.md) | Policy engine and approval lifecycle | 1 | todo | 15 | 0 | 0 | 0 | 0 | 0 | 15 |
 | [M04](tickets/M04-web-app/EPIC.md) | Web app shell, sign-in, roles | 1 | todo | 15 | 0 | 0 | 0 | 0 | 0 | 14 |
 | [M05](tickets/M05-alert-ingestion/EPIC.md) | Alert ingestion and triggers | 1 | todo | 5 | 0 | 0 | 0 | 0 | 0 | 5 |
 | [M06](tickets/M06-audit-redaction/EPIC.md) | Audit log and redaction before storage | 1 | todo | 9 | 0 | 0 | 0 | 0 | 0 | 9 |
-| [M07](tickets/M07-investigation-core/EPIC.md) | Investigation core v2 | 2 | todo | 10 | 3 | 0 | 0 | 0 | 0 | 7 |
+| [M07](tickets/M07-investigation-core/EPIC.md) | Investigation core v2 | 2 | todo | 10 | 1 | 0 | 0 | 0 | 0 | 9 |
 | [M08](tickets/M08-triage-on-call/EPIC.md) | Triage and primary on-call | 2 | todo | 12 | 7 | 0 | 0 | 0 | 0 | 5 |
 | [M09](tickets/M09-core-integrations/EPIC.md) | Core integrations | 2 | todo | 15 | 0 | 0 | 0 | 0 | 0 | 14 |
-| [M10](tickets/M10-knowledge/EPIC.md) | Knowledge v2 | 2 | todo | 17 | 2 | 0 | 0 | 0 | 0 | 15 |
+| [M10](tickets/M10-knowledge/EPIC.md) | Knowledge v2 | 2 | todo | 17 | 0 | 0 | 2 | 0 | 0 | 15 |
 | [M11](tickets/M11-surfaces/EPIC.md) | Surfaces: REST, SSE, MCP, Slack v2 | 2 | todo | 14 | 1 | 0 | 0 | 0 | 0 | 13 |
 | [M12](tickets/M12-metering-analytics/EPIC.md) | Metering, limits and analytics v1 | 2 | todo | 14 | 1 | 0 | 0 | 0 | 0 | 13 |
 | [M13](tickets/M13-evals-models/EPIC.md) | Evals and models | 2 | todo | 8 | 0 | 0 | 0 | 0 | 0 | 7 |
@@ -80,14 +80,10 @@ See "Needs your attention" above and [DECISIONS.md](DECISIONS.md).
 
 - none
 
-### Ready to start (7: todo, every dependency done)
+### Ready to start (3: todo, every dependency done)
 
-- [M03-15](tickets/M03-policy-engine/M03-15-github-write-identity.md) P1 GitHub write identity
-- [M07-07](tickets/M07-investigation-core/M07-07-revisions-milestones.md) P1 Report revisions and milestones
-- [M07-10](tickets/M07-investigation-core/M07-10-feedback.md) P1 Feedback on each investigation and report
+- [M07-08](tickets/M07-investigation-core/M07-08-record-list-decision.md) P1 Investigation list and escalation decision record
 - [M08-05](tickets/M08-triage-on-call/M08-05-triage-turn.md) P1 Triage turn, outcomes and alert context
-- [M10-16](tickets/M10-knowledge/M10-16-knowledge-bank-web-memories-feedback.md) P1 Knowledge Bank web views for memories and feedback
-- [M10-17](tickets/M10-knowledge/M10-17-skills-page-new-skill-editor.md) P1 Skills page with new-skill editor
 - [M11-12](tickets/M11-surfaces/M11-12-mcp-client-tool-exposure.md) P1 MCP client: tool exposure limits, description rules and Blocked list
 
 ### M01 State store and durable runs
@@ -139,7 +135,7 @@ See "Needs your attention" above and [DECISIONS.md](DECISIONS.md).
 | [M03-12](tickets/M03-policy-engine/M03-12-requester-identity.md) | Requester identity | P1 | S | done | M03-09, M04-02, M04-03, M04-06 | 2 |
 | [M03-13](tickets/M03-policy-engine/M03-13-audit-retention-admin-visibility.md) | Audit retention, admin visibility and integration events | P1 | S | done | M03-09, M04-02, M06-07, M02-03 | 3 |
 | [M03-14](tickets/M03-policy-engine/M03-14-action-history-view.md) | Action history query API and actions view | P1 | M | done | M03-09, M04-01, M04-02 | 4 |
-| [M03-15](tickets/M03-policy-engine/M03-15-github-write-identity.md) | GitHub write identity | P1 | M | todo | M03-04, M04-01, M04-02 | 4 |
+| [M03-15](tickets/M03-policy-engine/M03-15-github-write-identity.md) | GitHub write identity | P1 | M | done | M03-04, M04-01, M04-02 | 4 |
 
 ### M04 Web app shell, sign-in, roles
 
@@ -195,10 +191,10 @@ See "Needs your attention" above and [DECISIONS.md](DECISIONS.md).
 | [M07-04](tickets/M07-investigation-core/M07-04-causal-chain.md) | Causal chain and originating failure | P1 | M | done | M07-01 | 3 |
 | [M07-05](tickets/M07-investigation-core/M07-05-citations-evidence-trail.md) | Typed citations and queryable evidence trail | P1 | M | done | M02-05, M07-01 | 5 |
 | [M07-06](tickets/M07-investigation-core/M07-06-report-sections-confidence.md) | Report sections, confidence and low-confidence flag | P1 | M | done | M07-03, M07-04, M07-05 | 5 |
-| [M07-07](tickets/M07-investigation-core/M07-07-revisions-milestones.md) | Report revisions and milestones | P1 | M | todo | M01-01, M07-06 | 6 |
+| [M07-07](tickets/M07-investigation-core/M07-07-revisions-milestones.md) | Report revisions and milestones | P1 | M | done | M01-01, M07-06 | 6 |
 | [M07-08](tickets/M07-investigation-core/M07-08-record-list-decision.md) | Investigation list and escalation decision record | P1 | S | todo | M07-07 | 2 |
 | [M07-09](tickets/M07-investigation-core/M07-09-follow-up-stop.md) | Follow-up on a thread and stop with findings | P1 | M | done | M07-02, M01-04 | 2 |
-| [M07-10](tickets/M07-investigation-core/M07-10-feedback.md) | Feedback on each investigation and report | P1 | S | todo | M01-01, M07-06 | 3 |
+| [M07-10](tickets/M07-investigation-core/M07-10-feedback.md) | Feedback on each investigation and report | P1 | S | done | M01-01, M07-06 | 3 |
 
 ### M08 Triage and primary on-call
 
@@ -256,8 +252,8 @@ See "Needs your attention" above and [DECISIONS.md](DECISIONS.md).
 | [M10-13](tickets/M10-knowledge/M10-13-feedback-capture-thumbs.md) | Thumbs feedback capture on investigations | P1 | M | done | M01-01 | 7 |
 | [M10-14](tickets/M10-knowledge/M10-14-feedback-analytics-reinvestigate.md) | Feedback analytics and Reinvestigate action | P1 | S | done | M10-13, M07-07 | 3 |
 | [M10-15](tickets/M10-knowledge/M10-15-setup-checklist-connection-health.md) | Setup checklist gate and per-integration connection health | P1 | S | done | M02-03 | 2 |
-| [M10-16](tickets/M10-knowledge/M10-16-knowledge-bank-web-memories-feedback.md) | Knowledge Bank web views for memories and feedback | P1 | M | todo | M04-02, M10-04, M10-14 | 3 |
-| [M10-17](tickets/M10-knowledge/M10-17-skills-page-new-skill-editor.md) | Skills page with new-skill editor | P1 | S | todo | M04-01, M10-06, M10-09 | 2 |
+| [M10-16](tickets/M10-knowledge/M10-16-knowledge-bank-web-memories-feedback.md) | Knowledge Bank web views for memories and feedback | P1 | M | review | M04-02, M10-04, M10-14 | 3 |
+| [M10-17](tickets/M10-knowledge/M10-17-skills-page-new-skill-editor.md) | Skills page with new-skill editor | P1 | S | review | M04-01, M10-06, M10-09 | 2 |
 
 ### M11 Surfaces: REST, SSE, MCP, Slack v2
 
@@ -396,3 +392,4 @@ Newest last. One line per change: date, who, what. Never delete lines.
 | 2026-12-26 | Cursor | M11-11 done (MCP client: connect, tools/list health, timeouts and auth methods) |
 | 2026-12-26 | Cursor | M08-04 done (Depth modes per filter level) |
 | 2026-12-26 | Cursor | M07-09 done (Follow-up on a thread and stop with findings) |
+| 2026-12-26 | Cursor | M07-07 done (Report revisions and milestones) |

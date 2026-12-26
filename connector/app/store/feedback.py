@@ -1,14 +1,17 @@
-"""Repository functions for investigation thumbs feedback and re-investigation lineage (M10-13)."""
+"""Repository functions for investigation thumbs feedback and re-investigation lineage (M10-13, M07-10)."""
 
 from collections import deque
 from datetime import datetime, timezone
 import uuid
 
+from ..messages import redact_all
 from . import events as store_events
 from .db import now_utc, str_uuid, to_iso
 
 FEEDBACK_DIRECTIONS: tuple[str, ...] = ("up", "down")
 FEEDBACK_SOURCES: tuple[str, ...] = ("slack_button", "slack_reaction", "web", "mcp")
+FEEDBACK_COMMENT_MAX = 2000
+_SLACK_SOURCES = frozenset({"slack_button", "slack_reaction"})
 
 
 class FeedbackValidationError(ValueError):
@@ -61,8 +64,11 @@ def validate_feedback_input(
         if not isinstance(description, str):
             raise FeedbackValidationError("description must be a string or None")
         stripped = description.strip()
-        clean_desc = stripped if stripped else None
-    if direction == "down" and not clean_desc:
+        if stripped:
+            redacted = str(redact_all(stripped)).strip()
+            clean_desc = redacted[:FEEDBACK_COMMENT_MAX] if redacted else None
+    # Slack thumbs-down requires a written description (M10-13). Web and MCP may omit it (M07-10).
+    if direction == "down" and source in _SLACK_SOURCES and not clean_desc:
         raise FeedbackValidationError("a non-empty description is required for thumbs down feedback")
     return clean_desc
 
@@ -141,12 +147,30 @@ def record_feedback(
             if current is not None:
                 current["superseded_by"] = new_id
             store.db.feedback[new_id] = new_row
+            _append_feedback_event(
+                store,
+                org_id=org_id,
+                investigation_id=clean_inv,
+                feedback_id=new_id,
+                user_id=clean_user,
+                vote=direction,
+                comment=clean_desc,
+                previous_vote=current["direction"] if current is not None else None,
+                previous_comment=current["description"] if current is not None else None,
+                source=source,
+                created_at=now,
+            )
             return _norm_feedback(new_row)
 
     new_id = str(uuid.uuid4())
     now = now_utc()
     with store.connection() as conn:
         with conn.transaction():
+            # Lock the investigation even for a user's first vote, when no vote row exists.
+            conn.execute(
+                "SELECT id FROM investigations WHERE org_id = %s AND id = %s FOR NO KEY UPDATE",
+                (org_id, clean_inv),
+            )
             current = conn.execute(
                 """
                 SELECT id, org_id, investigation_id, session_id, direction,
@@ -227,7 +251,130 @@ def record_feedback(
                         now,
                     ),
                 ).fetchone()
+            _insert_feedback_event_pg(
+                conn,
+                org_id=org_id,
+                investigation_id=clean_inv,
+                feedback_id=new_id,
+                user_id=clean_user,
+                vote=direction,
+                comment=clean_desc,
+                previous_vote=current["direction"] if current is not None else None,
+                previous_comment=current["description"] if current is not None else None,
+                source=source,
+                created_at=now,
+            )
     return _norm_feedback(row)
+
+
+def _norm_feedback_event(row: dict) -> dict:
+    return {
+        "id": str(row["id"]),
+        "org_id": str(row["org_id"]),
+        "investigation_id": str(row["investigation_id"]),
+        "feedback_id": str_uuid(row.get("feedback_id")),
+        "user_id": row["user_id"],
+        "vote": row["vote"],
+        "comment": row.get("comment"),
+        "previous_vote": row.get("previous_vote"),
+        "previous_comment": row.get("previous_comment"),
+        "source": row.get("source"),
+        "created_at": to_iso(row["created_at"]) if row.get("created_at") is not None else None,
+    }
+
+
+def _append_feedback_event(
+    store,
+    *,
+    org_id: str,
+    investigation_id: str,
+    feedback_id: str,
+    user_id: str,
+    vote: str,
+    comment: str | None,
+    previous_vote: str | None,
+    previous_comment: str | None,
+    source: str,
+    created_at,
+) -> dict:
+    event = {
+        "id": str(uuid.uuid4()),
+        "org_id": org_id,
+        "investigation_id": investigation_id,
+        "feedback_id": feedback_id,
+        "user_id": user_id,
+        "vote": vote,
+        "comment": comment,
+        "previous_vote": previous_vote,
+        "previous_comment": previous_comment,
+        "source": source,
+        "created_at": created_at,
+    }
+    store.db.feedback_events.append(event)
+    return _norm_feedback_event(event)
+
+
+def _insert_feedback_event_pg(
+    conn,
+    *,
+    org_id: str,
+    investigation_id: str,
+    feedback_id: str,
+    user_id: str,
+    vote: str,
+    comment: str | None,
+    previous_vote: str | None,
+    previous_comment: str | None,
+    source: str,
+    created_at,
+) -> None:
+    conn.execute(
+        """
+        INSERT INTO feedback_events (
+            org_id, investigation_id, feedback_id, user_id, vote, comment,
+            previous_vote, previous_comment, source, created_at
+        )
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        """,
+        (
+            org_id,
+            investigation_id,
+            feedback_id,
+            user_id,
+            vote,
+            comment,
+            previous_vote,
+            previous_comment,
+            source,
+            created_at,
+        ),
+    )
+
+
+def list_feedback_events(store, org_id: str, investigation_id: str) -> list[dict]:
+    """List append-only feedback vote events for one investigation, oldest first."""
+    if store.is_memory:
+        with store.db.lock:
+            rows = [
+                row
+                for row in store.db.feedback_events
+                if row["org_id"] == org_id and row["investigation_id"] == investigation_id
+            ]
+        rows.sort(key=lambda r: (r["created_at"], r["id"]))
+        return [_norm_feedback_event(r) for r in rows]
+
+    with store.connection() as conn:
+        rows = conn.execute(
+            """
+            SELECT id, org_id, investigation_id, feedback_id, user_id, vote, comment,
+                   previous_vote, previous_comment, source, created_at
+            FROM feedback_events
+            WHERE org_id = %s AND investigation_id = %s
+            ORDER BY created_at ASC, id ASC
+            """,
+            (org_id, investigation_id),
+        ).fetchall()
+    return [_norm_feedback_event(r) for r in rows]
 
 
 def get_feedback(store, org_id: str, feedback_id: str) -> dict | None:

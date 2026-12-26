@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import errno
 import json
+import re
 import socket
 import urllib.error
 from collections.abc import Callable, Mapping
@@ -17,7 +18,7 @@ from connectors.base import ConnectorPlugin, ToolDef
 from connectors.plugins import UnknownPluginError, built_in_plugins, get_plugin
 from secrets_store import SecretStore, SecretStoreError
 
-from .inject import InjectionError, describe_placeholders, placeholder_names, resolve_write_headers
+from .inject import InjectionError, ResolvedHeaders, describe_placeholders, placeholder_names, resolve_write_headers
 
 
 class ActionNotSentError(Exception):
@@ -123,6 +124,8 @@ class ActionExecutor:
         investigation_id: str | None = None,
         result_limit: int | None = None,
         before_send: Callable[[], None] | None = None,
+        user_token: str | None = None,
+        require_user_token: bool = False,
     ) -> Any:
         """Send the action once. Raises ActionNotSentError when it was refused; a transport error passes."""
         if not action_id or not self._is_approved(action_id):
@@ -132,10 +135,23 @@ class ActionExecutor:
             raise ActionNotSentError("the connection has no base URL")
         tool = self._write_tool(plugin_id, tool_name)
         templates = self._header_templates(tool, config)
-        try:
-            injection = resolve_write_headers(self._secret_store, self.org_id, connection_id, templates)
-        except (InjectionError, SecretStoreError) as exc:
-            raise ActionNotSentError(str(exc)) from None
+        github_write = require_user_token or plugin_id == "github" or str(tool_name).startswith("github_")
+        if github_write:
+            if not user_token:
+                raise ActionNotSentError("Connect GitHub to approve this action")
+            if not re.fullmatch(r"[A-Za-z0-9_-]+", user_token):
+                raise ActionNotSentError("The approver's GitHub token is invalid")
+            templates = {
+                name: value for name, value in templates.items()
+                if name.lower() != "authorization" and "$.load." not in str(value)
+            }
+            templates["Authorization"] = "Bearer $.load.APPROVER_GITHUB_TOKEN"
+            injection = ResolvedHeaders(templates, {"APPROVER_GITHUB_TOKEN": user_token})
+        else:
+            try:
+                injection = resolve_write_headers(self._secret_store, self.org_id, connection_id, templates)
+            except (InjectionError, SecretStoreError) as exc:
+                raise ActionNotSentError(str(exc)) from None
         body = json.dumps(dict(params)).encode()
         if before_send is not None:
             before_send()

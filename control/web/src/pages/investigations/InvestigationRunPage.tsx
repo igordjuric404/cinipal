@@ -4,6 +4,7 @@ import { Link, useLocation, useNavigate, useParams } from "react-router";
 import { ApiError } from "../../api/client";
 import {
   getInvestigation,
+  getInvestigationMilestones,
   type InvestigationSource,
   type InvestigationStatus,
   listInvestigations,
@@ -152,6 +153,13 @@ export function InvestigationRunPage() {
     queryKey: ["investigation", id],
     queryFn: () => getInvestigation(id!) as Promise<EnrichedInvestigationDetail>,
     enabled: Boolean(id),
+  });
+
+  const milestonesQuery = useQuery({
+    queryKey: ["investigation-milestones", id],
+    queryFn: () => getInvestigationMilestones(id!),
+    enabled: Boolean(id && query.data),
+    retry: false,
   });
 
   const compareListQuery = useQuery({
@@ -368,6 +376,8 @@ export function InvestigationRunPage() {
   }
 
   const inv = query.data;
+  const parentId = milestonesQuery.data?.parent_id ?? inv.parent_id;
+  const reinvestigationOf = milestonesQuery.data?.reinvestigation_of ?? inv.reinvestigation_of;
   const isRunning = inv.status === "running";
 
   const persistedFollowUps = (inv.followups ?? []).filter(
@@ -573,6 +583,22 @@ export function InvestigationRunPage() {
                 <time dateTime={inv.closed_at} title={formatExactTime(inv.closed_at)}>
                   {formatAge(inv.closed_at)}
                 </time>
+              </dd>
+            </div>
+          )}
+          {parentId && (
+            <div>
+              <dt>Parent investigation</dt>
+              <dd>
+                <Link to={`/investigations/${parentId}`}>{parentId}</Link>
+              </dd>
+            </div>
+          )}
+          {reinvestigationOf && (
+            <div>
+              <dt>Reinvestigation of</dt>
+              <dd>
+                <Link to={`/investigations/${reinvestigationOf}`}>{reinvestigationOf}</Link>
               </dd>
             </div>
           )}

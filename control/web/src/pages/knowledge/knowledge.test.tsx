@@ -25,22 +25,26 @@ describe("knowledgeRights (M04-08)", () => {
 });
 
 describe("Knowledge page (M04-08 + Wave 1C parity)", () => {
-  it("is accessible to a Member with Write rights and shows all six tabs", async () => {
+  it("is accessible to a Member with Write rights and opens on the Wiki tab", async () => {
     renderApp("/knowledge", "member");
     expect(await screen.findByRole("heading", { name: "Knowledge" })).toBeVisible();
     expect(screen.getByText("Knowledge rights: Write")).toBeVisible();
 
     const tabs = screen.getAllByRole("tab");
     expect(tabs.map((tab) => tab.textContent)).toEqual([
+      "Wiki",
+      "Memories",
+      "Uploaded docs",
+      "Skills",
       "Files",
       "Guidance",
       "Proposals",
       "World Model",
-      "Skills",
       "Sources",
     ]);
     expect(tabs[0]).toHaveAttribute("aria-selected", "true");
-    expect(await screen.findByLabelText("1 pending")).toBeVisible();
+    expect(await screen.findByLabelText("Wiki")).toBeVisible();
+    expect((await screen.findAllByLabelText("1 pending")).length).toBeGreaterThanOrEqual(1);
     expect(screen.getByRole("heading", { name: "Request a postmortem" })).toBeVisible();
 
     const nav = within(screen.getByRole("navigation", { name: "Main" }));
@@ -70,7 +74,7 @@ describe("Knowledge page (M04-08 + Wave 1C parity)", () => {
   });
 
   it("lists knowledge files, filters via folder tree/kind/search, edits markdown, creates, uploads .md, and links alert rules", async () => {
-    const { user } = renderApp("/knowledge", "member");
+    const { user } = renderApp("/knowledge?tab=files", "member");
     const table = await screen.findByRole("table");
     expect(within(table).getAllByRole("row").slice(1)).toHaveLength(db.files.length);
 
@@ -155,7 +159,9 @@ describe("Knowledge page (M04-08 + Wave 1C parity)", () => {
     const acceptButtons = screen.getAllByRole("button", { name: "Accept diff" });
     await user.click(acceptButtons[0]!);
     await waitFor(() =>
-      expect(screen.getByText(/On StalePrices alerts within 30m of a deploy|inspect.*cache warm-up logs/)).toBeVisible(),
+      expect(
+        screen.getAllByText(/On StalePrices alerts within 30m of a deploy|inspect.*cache warm-up logs/).length,
+      ).toBeGreaterThan(0),
     );
 
     // Edit Cinipal.md directly
@@ -233,7 +239,7 @@ describe("Knowledge page (M04-08 + Wave 1C parity)", () => {
   });
 
   it("renders Production World Model Wiki with topology map, Auto-created chip, comments, and Quote in comment", async () => {
-    const { user } = renderApp("/knowledge?tab=wiki", "member");
+    const { user } = renderApp("/knowledge?tab=world", "member");
     expect(await screen.findByText("Service Dependency Topology Map")).toBeVisible();
     expect(screen.getByText("+1 added")).toBeVisible();
     expect(screen.getByText("~4 updated")).toBeVisible();
@@ -270,30 +276,47 @@ describe("Knowledge page (M04-08 + Wave 1C parity)", () => {
     expect(await screen.findByText("Key rotation now runs via Vault agent.")).toBeVisible();
   });
 
-  it("renders Skills tab with heatmap, templates, GitHub URL import, and custom skill create/edit", async () => {
-    const { user } = renderApp("/knowledge?tab=skills", "member");
-    expect(await screen.findByRole("heading", { name: "Skill usage heatmap" })).toBeVisible();
-    expect(screen.getByLabelText("Price Cache Staleness Triage Thu: 9 runs")).toBeVisible();
+  it("renders the Skills page with the + Add menu, description limit, and invocation counts", async () => {
+    const { user } = renderApp("/knowledge/skills", "member");
+    expect(await screen.findByRole("heading", { name: "Skills (3)" })).toBeVisible();
+    expect(screen.getByText("price-cache-staleness-triage")).toBeVisible();
+    expect(screen.getByText("34")).toBeVisible();
 
-    // Use template
-    const useTemplateButtons = screen.getAllByRole("button", { name: "Use template" });
-    await user.click(useTemplateButtons[0]!);
-    expect(await screen.findByText('Added skill "Prometheus Spike Triage"')).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "+ Add" }));
+    const menu = screen.getByRole("menu", { name: "Add skill" });
+    expect(within(menu).getByRole("menuitem", { name: "Import from template" })).toBeVisible();
+    expect(within(menu).getByRole("menuitem", { name: "Import from GitHub" })).toBeVisible();
+    expect(within(menu).getByRole("menuitem", { name: "New Skill" })).toBeVisible();
 
-    // Import from GitHub URL
-    await user.type(
-      screen.getByLabelText("GitHub skill URL"),
-      "https://github.com/cinipal/skills/blob/main/redis-oom-check.md",
+    await user.click(within(menu).getByRole("menuitem", { name: "Import from template" }));
+    await user.click(screen.getByRole("button", { name: "Import deployment-monitoring" }));
+    expect(await screen.findByText('Imported template "deployment-monitoring"')).toBeVisible();
+
+    await user.click(screen.getByRole("button", { name: "+ Add" }));
+    await user.click(screen.getByRole("menuitem", { name: "New Skill" }));
+    expect(screen.getByText(/Describe when to use it, not what it contains/)).toBeVisible();
+    const description = screen.getByLabelText("Skill description");
+    await user.click(description);
+    await user.paste("x".repeat(1024));
+    expect(description).toHaveValue("x".repeat(1024));
+    await user.paste("y");
+    expect(description).toHaveValue("x".repeat(1024));
+    expect(screen.getByText("Descriptions are limited to 1024 characters")).toBeVisible();
+
+    await user.type(screen.getByLabelText("Skill name"), "envoy-503-triage");
+    await user.clear(description);
+    await user.type(description, "When Envoy returns 503.");
+    await user.click(screen.getByRole("button", { name: "Save skill" }));
+    expect(await screen.findByText('Saved skill "envoy-503-triage"')).toBeVisible();
+
+    await user.click(screen.getByRole("button", { name: "+ Add" }));
+    await user.click(screen.getByRole("menuitem", { name: "New Skill" }));
+    await user.type(screen.getByLabelText("Skill name"), "price-cache-staleness-triage");
+    await user.type(screen.getByLabelText("Skill description"), "When prices go stale.");
+    await user.click(screen.getByRole("button", { name: "Save skill" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "the skill name price-cache-staleness-triage is already taken",
     );
-    await user.click(screen.getByRole("button", { name: "Import skill" }));
-    expect(await screen.findByText('Imported "Redis Oom Check" from GitHub')).toBeVisible();
-
-    // Create custom skill
-    await user.click(screen.getByRole("button", { name: "New custom skill" }));
-    await user.type(screen.getByLabelText("Skill name"), "Envoy 503 Triage");
-    await user.type(screen.getByLabelText("Skill description"), "Diagnoses upstream reset spikes.");
-    await user.click(screen.getByRole("button", { name: "Create skill" }));
-    expect(await screen.findByText('Added skill "Envoy 503 Triage"')).toBeVisible();
   });
 
   it("lets an Admin toggle org-wide external sources, filter folders, sync now, and view sync error details", async () => {
@@ -346,7 +369,7 @@ describe("Knowledge page (M04-08 + Wave 1C parity)", () => {
         HttpResponse.json({ error: { code: "internal", message: "Knowledge store unavailable." } }, { status: 500 }),
       ),
     );
-    const { user } = renderApp("/knowledge", "member");
+    const { user } = renderApp("/knowledge?tab=files", "member");
     const retry = await screen.findByRole("button", { name: "Try again" }, { timeout: 4000 });
     expect(screen.getByRole("alert")).toHaveTextContent("Knowledge store unavailable.");
 
@@ -364,5 +387,14 @@ describe("Knowledge page (M04-08 + Wave 1C parity)", () => {
     await user.type(screen.getByLabelText("Postmortem edit instruction"), "Explain the Timeline");
     await user.click(screen.getByRole("button", { name: "Save edit as draft" }));
     expect(await screen.findByText(/is proposed, version 2/)).toBeVisible();
+  });
+
+  it("lets a Member approve a pending memory and shows the related investigation link", async () => {
+    const { user } = renderApp("/knowledge?tab=memories", "member");
+    expect(await screen.findByLabelText("Memories")).toBeVisible();
+    expect(await screen.findByRole("link", { name: "inv-1002" })).toHaveAttribute("href", "/investigations/inv-1002");
+    await user.click(screen.getAllByRole("button", { name: "Approve" })[0]!);
+    await waitFor(() => expect(db.proposals[0]?.status).toBe("approved"));
+    expect(await screen.findByRole("link", { name: "inv-1006" })).toHaveAttribute("href", "/investigations/inv-1006");
   });
 });

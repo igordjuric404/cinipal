@@ -8,7 +8,6 @@ import type {
   KnowledgeSourceDetail,
   MemoryProposalWithDiff,
   ProposalDiff,
-  SkillHeatmapCell,
   SkillItem,
   SkillTemplate,
   SkillsPayload,
@@ -18,6 +17,8 @@ import type {
 } from "../../pages/knowledge/api";
 import { ACCOUNTS, person } from "../accounts";
 import { db, type MockDb, nextId } from "../db";
+import { http, HttpResponse } from "msw";
+import { ApiError } from "../../api/client";
 import { all, find, invalid, notFound, route } from "../http";
 
 const BASE = "/api/v1/knowledge";
@@ -502,133 +503,69 @@ function buildExtraState(): ExtraKnowledgeState {
     ],
   };
 
-  const heatmapDays = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
   const skillsList: SkillItem[] = [
     {
       id: "sk-1",
-      name: "Price Cache Staleness Triage",
-      slug: "price-cache-staleness-triage",
-      description: "Correlates StalePrices alerts with recent deploys, Redis TTLs, and supplier feed HTTP codes.",
+      name: "price-cache-staleness-triage",
+      description: "When StalePrices alerts fire on orders-sync.",
       source: "custom",
-      source_url: null,
-      tags: ["orders-sync", "redis", "prometheus"],
-      instructions: [
+      last_used_at: ago(60 * 5),
+      invocations: 34,
+      body: [
         "# Price Cache Staleness Triage",
         "",
         "1. Query `max(price_age_seconds) by (supplier)` over the last 60m.",
         "2. Check deployment timestamps for `orders-sync`.",
         "3. Verify supplier feed responses in Loki before recommending `rebuild_price_cache`.",
       ].join("\n"),
-      invocations_30d: 34,
-      success_rate: 97,
       updated_at: ago(60 * 5),
-      updated_by: admin.email,
     },
     {
       id: "sk-2",
-      name: "Kafka Consumer Lag Forensics",
-      slug: "kafka-consumer-lag-forensics",
-      description: "Diagnoses stalled partition consumers, rebalance storms, and poison-pill messages.",
+      name: "triage-flow",
+      description: "When an alert fires and the affected service or failure mode is unclear.",
       source: "template",
-      source_url: null,
-      tags: ["kafka", "orders-sync", "loki"],
-      instructions: [
-        "# Kafka Consumer Lag Forensics",
+      last_used_at: ago(60 * 24 * 3),
+      invocations: 28,
+      body: [
+        "## Procedure",
         "",
-        "1. Compare `rate(orders_received_total[5m])` against consumer commit rate.",
-        "2. Search Loki for consumer heartbeat gaps > 60s.",
-        "3. Propose `restart_consumer` only when partition ownership is stuck.",
+        "1. Identify the alert window and the service named by the alert.",
+        "2. Compare the affected service's metrics and logs with the last known healthy window.",
       ].join("\n"),
-      invocations_30d: 28,
-      success_rate: 93,
       updated_at: ago(60 * 24 * 3),
-      updated_by: member.email,
     },
     {
       id: "sk-3",
-      name: "Webhook Signature Audit",
-      slug: "webhook-signature-audit",
-      description: "Separates provider key-rotation transients from spoofed or malformed webhook payloads.",
+      name: "webhook-signature-audit",
+      description: "When payment-webhook reports signature failures.",
       source: "github",
-      source_url: "https://github.com/cinipal/sre-skills/blob/main/skills/webhook-signature-audit.md",
-      tags: ["payment-webhook", "security"],
-      instructions: [
+      last_used_at: ago(60 * 24 * 7),
+      invocations: 19,
+      body: [
         "# Webhook Signature Audit",
         "",
         "1. Check Vault secret version change timestamps.",
         "2. Inspect 401 signature failure spikes by PSP header.",
-        "3. Recommend `reload_signing_key` if secret version incremented.",
       ].join("\n"),
-      invocations_30d: 19,
-      success_rate: 100,
       updated_at: ago(60 * 24 * 7),
-      updated_by: admin.email,
     },
   ];
 
   const skillTemplates: SkillTemplate[] = [
     {
-      id: "tpl-1",
-      name: "Prometheus Spike Triage",
-      slug: "prometheus-spike-triage",
-      category: "Observability",
-      description: "Isolates sudden p99 latency or error-rate spikes by label cardinality and deploy SHA.",
-      tags: ["prometheus", "latency", "triage"],
-      instructions: [
-        "# Prometheus Spike Triage",
-        "",
-        "1. Group error rate by `service`, `route`, and `status_code`.",
-        "2. Compare current 15m window against same hour yesterday.",
-        "3. Check recent commits touching the affected route.",
-      ].join("\n"),
+      name: "deployment-monitoring",
+      description: "When a deploy is in progress or a service just changed version.",
     },
     {
-      id: "tpl-2",
-      name: "PostgreSQL Lock & Bloat Check",
-      slug: "postgres-lock-bloat-check",
-      category: "Database",
-      description: "Identifies blocking transactions, idle-in-transaction sessions, and PgBouncer saturation.",
-      tags: ["postgres", "database", "locks"],
-      instructions: [
-        "# PostgreSQL Lock & Bloat Check",
-        "",
-        "1. Inspect `pg_stat_activity` wait events and lock tree.",
-        "2. Check PgBouncer active vs waiting client connections.",
-        "3. Correlate long-running queries with recent migrations.",
-      ].join("\n"),
+      name: "triage-flow",
+      description: "When an alert fires and the affected service or failure mode is unclear.",
     },
     {
-      id: "tpl-3",
-      name: "Kubernetes CrashLoop Diagnosis",
-      slug: "k8s-crashloop-diagnosis",
-      category: "Infrastructure",
-      description: "Collects previous container logs, OOMKill exit codes, and readiness probe failures.",
-      tags: ["kubernetes", "oom", "pods"],
-      instructions: [
-        "# Kubernetes CrashLoop Diagnosis",
-        "",
-        "1. Check container termination reason (`OOMKilled` vs `Error`).",
-        "2. Compare memory limits against working-set peak.",
-        "3. Inspect liveness/readiness probe timeouts.",
-      ].join("\n"),
+      name: "postmortem-generation",
+      description: "When an incident is resolved and a postmortem draft is needed.",
     },
   ];
-
-  const heatmapCounts: Record<string, number[]> = {
-    "sk-1": [4, 7, 5, 9, 6, 1, 2],
-    "sk-2": [3, 4, 8, 6, 5, 1, 1],
-    "sk-3": [2, 3, 2, 4, 5, 2, 1],
-  };
-
-  const heatmap: SkillHeatmapCell[] = skillsList.flatMap((skill) =>
-    heatmapDays.map((day, idx) => ({
-      skill_id: skill.id,
-      skill_name: skill.name,
-      day,
-      count: heatmapCounts[skill.id]?.[idx] ?? 0,
-      success_rate: skill.success_rate,
-    })),
-  );
 
   const sourceMeta: Record<string, Omit<KnowledgeSourceDetail, "id" | "name" | "enabled">> = {
     "src-1": {
@@ -681,8 +618,8 @@ function buildExtraState(): ExtraKnowledgeState {
     skills: {
       skills: skillsList,
       templates: skillTemplates,
-      heatmap_days: heatmapDays,
-      heatmap,
+      github_connected: db.connections.some((connection) => connection.vendor === "github"),
+      description_max: 1024,
     },
     sourceMeta,
     extraSources,
@@ -758,13 +695,6 @@ function findSource(id: string): { detail: KnowledgeSourceDetail; isBase: boolea
   throw notFound("source");
 }
 
-function slugify(name: string): string {
-  return name
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "") || "custom-skill";
-}
-
 function buildGeneratedDashboardSummary(name: string, provider: "grafana" | "datadog", service: string): {
   summary: string;
   key_panels: string[];
@@ -776,7 +706,78 @@ function buildGeneratedDashboardSummary(name: string, provider: "grafana" | "dat
   };
 }
 
+function toMemoryRow(proposal: MockDb["proposals"][number]) {
+  const approved = proposal.status === "approved";
+  return {
+    id: proposal.id,
+    title: proposal.text.slice(0, 48),
+    text: proposal.text,
+    path: `memories/${proposal.id}.md`,
+    status: proposal.status,
+    state: proposal.status === "approved" ? "published" : proposal.status === "rejected" ? "rejected" : "proposed",
+    investigation_id: proposal.investigation_id,
+    related_investigation: approved
+      ? { id: proposal.investigation_id, href: `/investigations/${proposal.investigation_id}` }
+      : null,
+    decided_by: proposal.reviewed_by?.id ?? null,
+    created_at: proposal.created_at,
+    published_at: approved ? proposal.created_at : null,
+  };
+}
+
 export const handlers = [
+  route("get", `${BASE}/pages`, { permission: "knowledge.read" }, () =>
+    all(
+      db.files.map((file) => ({
+        id: file.id,
+        path: file.path,
+        kind: file.kind,
+        title: file.title,
+        summary: file.title,
+        updated_at: file.updated_at,
+        source: "kb",
+      })),
+    ),
+  ),
+  http.get(/\/api\/v1\/knowledge\/pages\/.+/, ({ request }) => {
+    const id = decodeURIComponent(new URL(request.url).pathname.replace("/api/v1/knowledge/pages/", ""));
+    const file = db.files.find((row) => row.id === id || row.path === id);
+    if (!file) return HttpResponse.json({ error: { code: "not_found", message: "This wiki page does not exist." } }, { status: 404 });
+    const detail = toFileDetail(file);
+    return HttpResponse.json({
+      id: file.id,
+      path: file.path,
+      kind: file.kind,
+      title: file.title,
+      summary: file.title,
+      updated_at: file.updated_at,
+      content: detail.content,
+      read_only: true,
+    });
+  }),
+  route("get", `${BASE}/memories`, { permission: "knowledge.read" }, () => all(db.proposals.map(toMemoryRow))),
+  route("post", `${BASE}/memories/:id/approve`, { permission: "knowledge.write" }, ({ me, params }) => {
+    const row = find(db.proposals, params.id, "memory");
+    Object.assign(row, { status: "approved", reviewed_by: person(me) });
+    return toMemoryRow(row);
+  }),
+  route("post", `${BASE}/memories/:id/reject`, { permission: "knowledge.write" }, ({ me, params }) => {
+    const row = find(db.proposals, params.id, "memory");
+    Object.assign(row, { status: "rejected", reviewed_by: person(me) });
+    return toMemoryRow(row);
+  }),
+  http.get("/api/v1/knowledge/memories/:id/download", ({ params }) => {
+    const row = db.proposals.find((proposal) => proposal.id === params.id);
+    if (!row) return HttpResponse.json({ error: { code: "not_found", message: "This memory does not exist." } }, { status: 404 });
+    return new HttpResponse(row.text, {
+      headers: {
+        "Content-Type": "text/markdown; charset=utf-8",
+        "Content-Disposition": `attachment; filename="${row.id}.md"`,
+      },
+    });
+  }),
+  route("get", `${BASE}/uploads`, { permission: "knowledge.read" }, () => all([])),
+
   // Files & Document Editor
   route("get", `${BASE}/files`, { permission: "knowledge.read" }, () => all(db.files.map(toFileDetail))),
   route("get", `${BASE}/alert-rules`, { permission: "knowledge.read" }, () => all(getExtra().alertRules)),
@@ -920,8 +921,8 @@ export const handlers = [
   }),
 
   // Production World Model / Wiki
-  route("get", `${BASE}/wiki`, { permission: "knowledge.read" }, () => getExtra().wiki),
-  route("post", `${BASE}/wiki/regenerate`, { permission: "knowledge.write" }, () => {
+  route("get", `${BASE}/world`, { permission: "knowledge.read" }, () => getExtra().wiki),
+  route("post", `${BASE}/world/regenerate`, { permission: "knowledge.write" }, () => {
     const wiki = getExtra().wiki;
     wiki.regeneration = {
       last_run_at: new Date().toISOString(),
@@ -933,7 +934,7 @@ export const handlers = [
     };
     return wiki;
   }),
-  route("post", `${BASE}/wiki/:id/comments`, { permission: "knowledge.write", status: 201 }, async ({ me, params, body }) => {
+  route("post", `${BASE}/world/:id/comments`, { permission: "knowledge.write", status: 201 }, async ({ me, params, body }) => {
     const page = find(getExtra().wiki.pages, params.id, "wiki page");
     const input = await body<{ body: string; quote?: string | null }>();
     const text = input.body?.trim();
@@ -950,98 +951,84 @@ export const handlers = [
   }),
 
   // Skills
-  route("get", `${BASE}/skills`, { permission: "knowledge.read" }, () => getExtra().skills),
-  route("post", `${BASE}/skills`, { permission: "knowledge.write", status: 201 }, async ({ me, body }) => {
-    const input = await body<{
-      name: string;
-      description: string;
-      tags: string[];
-      instructions: string;
-      source?: "custom" | "template";
-    }>();
-    if (!input.name?.trim()) throw invalid("Skill name is required.");
+  route("get", `${BASE}/skills`, { permission: "knowledge.read" }, () => {
     const payload = getExtra().skills;
-    const item: SkillItem = {
-      id: nextId("sk"),
-      name: input.name.trim(),
-      slug: slugify(input.name),
-      description: input.description?.trim() || "Custom investigation skill.",
-      source: input.source ?? "custom",
-      source_url: null,
-      tags: input.tags ?? [],
-      instructions: input.instructions ?? `# ${input.name.trim()}\n`,
-      invocations_30d: 0,
-      success_rate: 100,
-      updated_at: new Date().toISOString(),
-      updated_by: me.email,
-    };
-    payload.skills.unshift(item);
-    for (const day of payload.heatmap_days) {
-      payload.heatmap.push({
-        skill_id: item.id,
-        skill_name: item.name,
-        day,
-        count: 0,
-        success_rate: 100,
-      });
-    }
-    return item;
+    payload.github_connected = db.connections.some((connection) => connection.vendor === "github");
+    return payload;
   }),
-  route("put", `${BASE}/skills/:id`, { permission: "knowledge.write" }, async ({ me, params, body }) => {
-    const payload = getExtra().skills;
-    const item = find(payload.skills, params.id, "skill");
-    const input = await body<{ name: string; description: string; tags: string[]; instructions: string }>();
-    if (!input.name?.trim()) throw invalid("Skill name is required.");
-    item.name = input.name.trim();
-    item.slug = slugify(input.name);
-    item.description = input.description.trim();
-    item.tags = input.tags;
-    item.instructions = input.instructions;
-    item.updated_at = new Date().toISOString();
-    item.updated_by = me.email;
-    for (const cell of payload.heatmap) {
-      if (cell.skill_id === item.id) cell.skill_name = item.name;
-    }
-    return item;
+  route("get", `${BASE}/skills/:name`, { permission: "knowledge.read" }, ({ params }) => {
+    const item = getExtra().skills.skills.find((skill) => skill.name === params.name);
+    if (!item) throw notFound("skill");
+    return { ...item, skill_md: `---\nname: ${item.name}\ndescription: ${item.description}\n---\n\n${item.body}` };
   }),
-  route("post", `${BASE}/skills/import`, { permission: "knowledge.write", status: 201 }, async ({ me, body }) => {
-    const { url } = await body<{ url: string }>();
-    const trimmed = url?.trim() ?? "";
-    if (!/^https:\/\/github\.com\/[^/]+\/[^/]+/.test(trimmed)) {
-      throw invalid("Enter a valid GitHub URL (https://github.com/owner/repo/...).");
+  route("post", `${BASE}/skills`, { permission: "knowledge.write", status: 201 }, async ({ body }) => {
+    const input = await body<{ name: string; description: string; body: string }>();
+    const name = input.name?.trim() ?? "";
+    const description = input.description?.trim() ?? "";
+    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) || name.length > 64) {
+      throw invalid("name must be 1 to 64 lower case letters, digits and single hyphens, with no hyphen at the start or end");
     }
-    const rawFile = trimmed.split("/").pop()?.replace(/\.md$/i, "") || "imported-skill";
-    const name = rawFile
-      .split(/[-_]+/)
-      .filter(Boolean)
-      .map((part) => part[0]!.toUpperCase() + part.slice(1))
-      .join(" ");
+    if (!description) throw invalid("description must be text of 1 to 1024 characters");
+    if (description.length > 1024) throw invalid("description must be text of 1 to 1024 characters");
     const payload = getExtra().skills;
+    if (payload.skills.some((skill) => skill.name === name)) {
+      throw new ApiError(409, "conflict", `the skill name ${name} is already taken`);
+    }
     const item: SkillItem = {
       id: nextId("sk"),
       name,
-      slug: slugify(name),
-      description: `Imported from ${trimmed}`,
-      source: "github",
-      source_url: trimmed,
-      tags: ["github", "imported"],
-      instructions: `# ${name}\n\nImported from \`${trimmed}\`.\n\n1. Inspect telemetry for the target service.\n2. Correlate recent changes and propose a safe fix.\n`,
-      invocations_30d: 1,
-      success_rate: 100,
+      description,
+      source: "custom",
+      last_used_at: null,
+      invocations: 0,
+      body: input.body ?? "",
       updated_at: new Date().toISOString(),
-      updated_by: me.email,
     };
     payload.skills.unshift(item);
-    for (const day of payload.heatmap_days) {
-      payload.heatmap.push({
-        skill_id: item.id,
-        skill_name: item.name,
-        day,
-        count: day === "Fri" ? 1 : 0,
-        success_rate: 100,
-      });
-    }
     return item;
+  }),
+  route("post", `${BASE}/skills/templates/:name`, { permission: "knowledge.write", status: 201 }, ({ params }) => {
+    const payload = getExtra().skills;
+    const template = payload.templates.find((item) => item.name === params.name);
+    if (!template) throw invalid("unknown skill template");
+    if (payload.skills.some((skill) => skill.name === template.name)) {
+      throw new ApiError(409, "conflict", `the skill name ${template.name} is already taken`);
+    }
+    const item: SkillItem = {
+      id: nextId("sk"),
+      name: template.name,
+      description: template.description,
+      source: "template",
+      last_used_at: null,
+      invocations: 0,
+      body: "## Procedure\n\n1. Follow the template steps.\n",
+      updated_at: new Date().toISOString(),
+    };
+    payload.skills.unshift(item);
+    return item;
+  }),
+  route("post", `${BASE}/skills/import`, { permission: "knowledge.write", status: 201 }, async ({ body }) => {
+    const payload = getExtra().skills;
+    if (!payload.github_connected) throw invalid("Connect GitHub before importing a skill directory.");
+    const input = await body<{ repo: string; directory: string }>();
+    const repo = input.repo?.trim() ?? "";
+    if (!/^[^/\s]+\/[^/\s]+$/.test(repo)) throw invalid("Enter a GitHub repository as owner/repo.");
+    const name = "imported-from-github";
+    if (payload.skills.some((skill) => skill.name === name)) {
+      throw new ApiError(409, "conflict", `the skill name ${name} is already taken`);
+    }
+    const item: SkillItem = {
+      id: nextId("sk"),
+      name,
+      description: `When investigating files imported from ${repo}.`,
+      source: "github",
+      last_used_at: null,
+      invocations: 0,
+      body: `# Imported skill\n\n1. Read the imported directory ${input.directory || "/"}.\n`,
+      updated_at: new Date().toISOString(),
+    };
+    payload.skills.unshift(item);
+    return { skills: [item], runbooks: [], skipped: [] };
   }),
 
   // Sources (GitHub, Confluence, Notion + folder filters + manual sync + error details)

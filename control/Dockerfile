@@ -37,12 +37,16 @@ COPY connector/app/caps.py ./app/caps.py
 COPY connector/app/causal.py ./app/causal.py
 COPY connector/app/metering.py ./app/metering.py
 COPY connector/app/skills.py ./app/skills.py
+COPY connector/app/milestones.py ./app/milestones.py
+COPY connector/app/skill_git_import.py ./app/skill_git_import.py
+COPY connector/app/skill_templates ./app/skill_templates
 COPY connector/app/store ./app/store
 COPY connector/app/policy.py ./app/policy.py
 COPY connector/app/actor.py ./app/actor.py
 COPY connector/app/tool_permissions.py ./app/tool_permissions.py
 COPY db/migrations /opt/cinipal/migrations
 COPY docs/product/retention-statement.md ./docs/product/retention-statement.md
+COPY kb ./kb
 COPY analytics ./analytics
 COPY api ./api
 COPY common ./common

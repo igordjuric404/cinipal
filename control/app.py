@@ -19,11 +19,15 @@ from tools.mcp_oauth import PendingFlows
 from tools.overrides import overrides_for_store
 from tools.registry import registry_for_store
 
-from .api import actions, alert_connections, alert_filters, analytics, approval_authz, approvals, auth, connections, keys, mcp, slack_actor, users
+from .api import actions, alert_connections, alert_filters, analytics, approval_authz, approvals, auth, connections, github_identity, keys, mcp, slack_actor, users
+from .api import knowledge as knowledge_api
 from .api import events as events_api
 from .api import evidence as evidence_api
 from .api import investigations as investigations_api
+from .api import milestones as milestones_api
+from .api import feedback as feedback_api
 from .api import instructions as instructions_api
+from .api import knowledge_skills as knowledge_skills_api
 from .api import limits as limits_api
 from .api import service_accounts
 from .api import sessions as sessions_api
@@ -87,7 +91,7 @@ def create_app(settings: Settings, store: AuthStore, org_id: str, *, oidc: OidcC
                connection_test_query=None,
                alert_store: AlertStore | None = None, on_alert_ingested=None,
                tool_registry=None, policy_store=None,
-               slack_client=None) -> FastAPI:
+               slack_client=None, github_oauth=None) -> FastAPI:
     oidc = oidc or OidcClient(settings)
     sessions = SessionService(settings, store, oidc, clock)
     rate_limiter = rate_limiter or MemoryRateLimiter()
@@ -124,6 +128,8 @@ def create_app(settings: Settings, store: AuthStore, org_id: str, *, oidc: OidcC
         connection_service.audit_store = app.state.audit_store
     app.state.connection_service = connection_service
     app.state.mcp_oauth_flows = PendingFlows()
+    app.state.github_oauth = github_oauth
+    app.state.github_oauth_states = {}
     app.state.connection_test_query = connection_test_query
     app.state.alert_store = alert_store if alert_store is not None else _default_alert_store(store)
     app.state.on_alert_ingested = on_alert_ingested
@@ -184,6 +190,7 @@ def create_app(settings: Settings, store: AuthStore, org_id: str, *, oidc: OidcC
         return {"ok": True}
 
     app.include_router(auth.router)
+    app.include_router(github_identity.router)
     app.include_router(approvals.router)
     app.include_router(connections.router)
     app.include_router(connections.router, prefix="/api/v1")
@@ -193,16 +200,20 @@ def create_app(settings: Settings, store: AuthStore, org_id: str, *, oidc: OidcC
     app.include_router(service_accounts.router)
     app.include_router(users.router)
     app.include_router(instructions_api.router)
+    app.include_router(knowledge_skills_api.router)
     app.include_router(limits_api.router)
     app.include_router(slack_actor.router)
     app.include_router(approval_authz.router)
     app.include_router(sessions_api.router)
     app.include_router(analytics.router)
+    app.include_router(knowledge_api.router)
     app.include_router(actions.router)
     app.include_router(tools_api.router)
     app.include_router(events_api.router)
     app.include_router(evidence_api.router)
     app.include_router(investigations_api.router)
+    app.include_router(milestones_api.router)
+    app.include_router(feedback_api.router)
     app.include_router(usage_api.router)
     app.include_router(usage_settings_api.router)
     app.include_router(postmortems_api.router)

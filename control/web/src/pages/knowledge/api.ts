@@ -136,41 +136,25 @@ export interface WorldModelWiki {
 export interface SkillItem {
   id: string;
   name: string;
-  slug: string;
   description: string;
   source: "custom" | "template" | "github";
-  source_url: string | null;
-  tags: string[];
-  instructions: string;
-  invocations_30d: number;
-  success_rate: number;
-  updated_at: string;
-  updated_by: string;
+  last_used_at: string | null;
+  invocations: number;
+  body: string;
+  updated_at: string | null;
+  skill_md?: string | null;
 }
 
 export interface SkillTemplate {
-  id: string;
   name: string;
-  slug: string;
-  category: string;
   description: string;
-  tags: string[];
-  instructions: string;
-}
-
-export interface SkillHeatmapCell {
-  skill_id: string;
-  skill_name: string;
-  day: string;
-  count: number;
-  success_rate: number;
 }
 
 export interface SkillsPayload {
   skills: SkillItem[];
   templates: SkillTemplate[];
-  heatmap_days: string[];
-  heatmap: SkillHeatmapCell[];
+  github_connected: boolean;
+  description_max: number;
 }
 
 export interface KnowledgeSourceDetail extends KnowledgeSource {
@@ -216,24 +200,19 @@ export const addDashboardGuidance = (input: {
 export const updateDashboardGuidance = (id: string, input: { summary: string; key_panels?: string[] }) =>
   api.put<DashboardGuidanceItem>(`${BASE}/dashboards/${id}`, input);
 
-export const getWorldModelWiki = () => api.get<WorldModelWiki>(`${BASE}/wiki`);
-export const regenerateWorldModelWiki = () => api.post<WorldModelWiki>(`${BASE}/wiki/regenerate`);
+export const getWorldModelWiki = () => api.get<WorldModelWiki>(`${BASE}/world`);
+export const regenerateWorldModelWiki = () => api.post<WorldModelWiki>(`${BASE}/world/regenerate`);
 export const addWikiComment = (pageId: string, input: { body: string; quote?: string | null }) =>
-  api.post<WikiComment>(`${BASE}/wiki/${pageId}/comments`, input);
+  api.post<WikiComment>(`${BASE}/world/${pageId}/comments`, input);
 
 export const getSkillsData = () => api.get<SkillsPayload>(`${BASE}/skills`);
-export const createSkill = (input: {
-  name: string;
-  description: string;
-  tags: string[];
-  instructions: string;
-  source?: "custom" | "template";
-}) => api.post<SkillItem>(`${BASE}/skills`, input);
-export const updateSkill = (
-  id: string,
-  input: { name: string; description: string; tags: string[]; instructions: string },
-) => api.put<SkillItem>(`${BASE}/skills/${id}`, input);
-export const importSkillFromGitHub = (url: string) => api.post<SkillItem>(`${BASE}/skills/import`, { url });
+export const getSkill = (name: string) => api.get<SkillItem>(`${BASE}/skills/${encodeURIComponent(name)}`);
+export const createSkill = (input: { name: string; description: string; body: string }) =>
+  api.post<SkillItem>(`${BASE}/skills`, input);
+export const importSkillTemplate = (name: string) =>
+  api.post<SkillItem>(`${BASE}/skills/templates/${encodeURIComponent(name)}`);
+export const importSkillFromGitHub = (input: { repo: string; directory: string }) =>
+  api.post<{ skills: SkillItem[]; runbooks: unknown[]; skipped: string[] }>(`${BASE}/skills/import`, input);
 
 export const listKnowledgeSourcesDetail = () => api.get<Page<KnowledgeSourceDetail>>(`${BASE}/sources`);
 export const updateKnowledgeSourceDetail = (

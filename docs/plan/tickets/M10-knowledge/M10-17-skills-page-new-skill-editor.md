@@ -3,7 +3,7 @@ id: M10-17
 title: Skills page with new-skill editor
 epic: M10
 priority: P1
-status: todo
+status: review
 size: S
 depends_on: [M04-01, M10-06, M10-09]
 reqs: [REQ-KNW-197, REQ-WEB-045]

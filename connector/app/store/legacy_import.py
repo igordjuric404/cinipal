@@ -201,6 +201,8 @@ def persist_and_verify_events(
                         "trigger_source": "alert",
                         "starter_id": None,
                         "parent_investigation_id": None,
+                        "parent_id": None,
+                        "reinvestigation_of": None,
                         "metered": False,
                         "origin": "slack",
                         "name": "",

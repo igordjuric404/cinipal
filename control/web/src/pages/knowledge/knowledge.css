@@ -74,6 +74,52 @@
   gap: 16px;
 }
 
+.knowledge-bank-wiki-layout {
+  display: grid;
+  grid-template-columns: minmax(220px, 280px) 1fr;
+  gap: 16px;
+}
+
+.knowledge-bank-wiki-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+  align-content: start;
+}
+
+.knowledge-bank-wiki-item {
+  display: grid;
+  gap: 2px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg);
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.knowledge-bank-wiki-item[aria-current="page"] {
+  border-color: var(--accent);
+}
+
+.knowledge-bank-wiki-doc {
+  min-width: 0;
+  padding: 12px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+@media (max-width: 800px) {
+  .knowledge-bank-wiki-layout {
+    grid-template-columns: 1fr;
+  }
+}
+
 .knowledge-section-header {
   display: flex;
   flex-wrap: wrap;
@@ -1304,6 +1350,82 @@
   font-size: 12px;
   color: var(--text-muted);
   white-space: nowrap;
+}
+
+.knowledge-add-menu {
+  position: relative;
+}
+
+.knowledge-add-menu-list {
+  position: absolute;
+  right: 0;
+  z-index: 2;
+  display: grid;
+  min-width: 220px;
+  margin-top: 6px;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg);
+  box-shadow: 0 8px 24px light-dark(#0002, #0008);
+}
+
+.knowledge-add-menu-item {
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.knowledge-add-menu-item:hover {
+  background: var(--bg-hover);
+}
+
+.knowledge-limit-message {
+  color: light-dark(#9b2c2c, #f0b4b4);
+  font-size: 13px;
+}
+
+.knowledge-md-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.knowledge-md-preview {
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.knowledge-skill-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  text-align: left;
+}
+
+.knowledge-skill-table th,
+.knowledge-skill-table td {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+}
+
+.knowledge-md-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 8px 0;
+}
+
+.knowledge-md-table th,
+.knowledge-md-table td {
+  padding: 6px 8px;
+  border: 1px solid var(--line);
 }
 
 @media (max-width: 900px) {

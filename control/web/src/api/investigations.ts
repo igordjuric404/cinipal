@@ -90,6 +90,8 @@ export const listInvestigations = (query: { scope: "mine" | "all"; cursor?: stri
   api.get<Page<Investigation>>(BASE, query);
 /** Opening an investigation also records that the caller viewed it. */
 export const getInvestigation = (id: string) => api.get<InvestigationDetail>(`${BASE}/${id}`);
+export const getInvestigationMilestones = (id: string) =>
+  api.get<{ parent_id: string | null; reinvestigation_of: string | null }>(`${BASE}/${id}/milestones`);
 export const startInvestigation = (body: StartInvestigation) => api.post<Investigation>(BASE, body);
 export const extractInvestigation = (text: string) => api.post<Extraction>(`${BASE}/extract`, { text });
 export const steerInvestigation = (id: string, message: string) =>

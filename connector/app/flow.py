@@ -28,6 +28,7 @@ from common.alert_filters import (
     default_channel_pattern,
     effective_filter_mode,
 )
+from common.github_identity import CONNECT_GITHUB_MESSAGE, github_signin_path, is_github_write
 from common.requester import (
     ensure_input_requester, requester_for_investigation, requester_id as identity_from_requester, slack_requester,
     validate_requester,
@@ -53,7 +54,7 @@ from tools.registry import (
 
 from . import (
     access, actions, agent, approvals, audit, budget, calls, caps, causal, depth, instructions, kb, limits, metering,
-    parallel_tests, postmortem, retention, scratchpad, setup_checklist, triage, verify,
+    milestones, parallel_tests, postmortem, retention, scratchpad, setup_checklist, triage, verify,
 )
 from . import agent as agent_mod
 from . import messages as M
@@ -85,6 +86,7 @@ from .skill_activation import skill_names_in_stream_line
 from .skills import SkillInvalid, SkillStore
 from .store import DEFAULT_ORG_ID, InvalidSessionTransitionError, StaleWorkerError
 from .store import action_history as store_action_history
+from .store import oauth_tokens as store_oauth_tokens
 from .store import alerts as store_alerts
 from .store import channel_settings as store_channel_settings
 from .store import events as store_events
@@ -1910,6 +1912,8 @@ class Flow:
                 trigger_source=trigger_source,
                 starter_id=starter_id,
                 parent_investigation_id=rerun["parent_id"],
+                parent_id=rerun["parent_id"],
+                reinvestigation_of=rerun["parent_id"],
                 origin="slack",
                 name=name,
             )["id"]
@@ -2183,6 +2187,7 @@ class Flow:
                                  investigation_id=inv_id)
         if result is None:
             self._transition_session(inv_id, "failed")
+            milestones.refresh_milestones(self.store, self.org_id, inv_id)
             hook = self.on_investigate_failed
             inv = store_investigations.get_investigation(self.store, self.org_id, inv_id) or {}
             if hook and not inv.get("parent_investigation_id"):  # a failed re-run ends no judge incident
@@ -2325,6 +2330,9 @@ class Flow:
             recorded = store_hypotheses.record_investigate_result(
                 self.store, self.org_id, inv_id, body, citation_sources=self._citation_sources(inv_id, evidence)
             )
+            milestones.record_report_revision(
+                self.store, self.org_id, inv_id, body, reason="initial",
+            )
             for item, row in zip(evidence, recorded["evidence"]):
                 item.update(row["result"], citation_id=row["id"])
             self._persist_scratchpad(
@@ -2362,6 +2370,9 @@ class Flow:
             body, verification = verify.gate(
                 self.store, self.org_id, inv_id, body, recorded, rerun,
                 test_runs=test_round["runs"] if test_round else (),
+            )
+            milestones.record_report_revision(
+                self.store, self.org_id, inv_id, body, reason="verified",
             )
             self.events.add(cid, "findings_verified", {
                 "verified": verification["verified"],
@@ -2407,6 +2418,9 @@ class Flow:
                     ),
                 },
                 investigation_id=inv_id,
+            )
+            milestones.record_report_revision(
+                self.store, self.org_id, inv_id, body, reason="revised",
             )
             if body.get("memory_candidates"):
                 self.knowledge_proposals.propose_memories_from_investigation(
@@ -2917,9 +2931,13 @@ class Flow:
 
     def expire_approvals(self) -> None:
         actions.expire_pending(self.store, self.org_id, clock=self._action_clock)
+        store_oauth_tokens.delete_expired(self.store, self.org_id, clock=self._action_clock)
         for row in store_proposals.list_proposals(self.store, self.org_id, unsynced_closed=True):
             self.tasks.closed(row["id"], row["state"])
             self._sync_closed_card(row, self.ended_channels.get(row["channel_id"]))
+
+    def github_signin_url(self, request_id: str) -> str:
+        return f"{self.public_url}{github_signin_path(request_id)}"
 
     def _expire_if_due(self, row: dict) -> dict:
         if row["state"] == ActionState.NEEDS_APPROVAL and row["expires_at"] <= self._action_clock():
@@ -3267,11 +3285,48 @@ class Flow:
         connection = self._connection_for_tool(tool)
         connection_config = self._fix_connection_config(connection)
         plugin_id = connection.plugin if connection is not None else "orders-sync"
+        github_write = is_github_write(
+            tool_id=stored_row.get("tool_id"),
+            action=plan["action"],
+            plugin=plugin_id,
+            target=plan.get("service"),
+            connection_plugin=plugin_id,
+        )
+        user_token = None
+        if github_write:
+            user_token = store_oauth_tokens.lookup_approver_token(
+                self.store, self.org_id,
+                stored_row.get("approved_by_user_id"),
+                clock=self._action_clock,
+            )
         placeholders = executor.placeholders(plugin_id, plan["action"], connection_config)
         exec_ctx = self._action_audit_context(
             cid, inv_id, approver_id=user_id,
-            credential_used=", ".join(placeholders) or "orders_sync_internal",  # names, never values
+            credential_used=(
+                "user" if github_write else (", ".join(placeholders) or "orders_sync_internal")
+            ),  # names, never values
         )
+        if github_write and not user_token:
+            blocked_data = {
+                **exec_ctx,
+                "reason": "github_identity_required",
+                "action": plan["action"],
+                "proposal_id": proposal_id,
+                "user_id": user_id,
+                "identity": "user",
+            }
+            self.events.add(cid, "write_refused", blocked_data, investigation_id=inv_id)
+            if p.get("ts"):
+                self.update_quiet(
+                    cid, p["ts"],
+                    M.fix_proposal_message(
+                        fix, proposal_id, signin_url=self.github_signin_url(proposal_id),
+                    ),
+                )
+            return {
+                "proceed_verify": False, "blocked": True, "reason": "github_identity_required",
+                "message": CONNECT_GITHUB_MESSAGE,
+            }
         if dispatch is not None:
             def no_send() -> dict:
                 raise RuntimeError("cannot send a prior dispatch")
@@ -3383,6 +3438,8 @@ class Flow:
                     investigation_id=inv_id,
                     result_limit=MAX_RESULT_BYTES,
                     before_send=record_start,
+                    user_token=user_token,
+                    require_user_token=github_write,
                 )
             except Exception as exc:
                 history_result.update(http_status=None, error=M.redact(exc)[:500])
@@ -3776,6 +3833,12 @@ class Flow:
                 self._transition_session(inv_id, "failed")
             # The turn ended with an error (already logged). Still log the end once.
             self.events.add(cid, "agent_finished", {"session_id": session_id, "ok": False}, investigation_id=inv_id)
+            if inv_id:
+                milestones.record_report_revision(
+                    self.store, self.org_id, inv_id,
+                    {"finished": True, "investigation_end": True, "ok": False},
+                    reason="revised", skip_if_unchanged=False,
+                )
             return {"ok": False}
         if inv_id:
             self._transition_session(inv_id, "idle")
@@ -3806,6 +3869,13 @@ class Flow:
         # (after recovery_posted, to keep the happy-path order).
         self.events.add(cid, "agent_finished", {"session_id": res.get("session_id", session_id), "ok": True},
                         investigation_id=inv_id)
+        if inv_id:
+            end_body = dict(body)
+            end_body["finished"] = True
+            end_body["investigation_end"] = True
+            milestones.record_report_revision(
+                self.store, self.org_id, inv_id, end_body, reason="revised", skip_if_unchanged=False,
+            )
         # Feature B: after "Recovered", the runbook turn drafts a runbook for a person to approve.
         return {"ok": True, "recovered": bool(body.get("recovered"))}
 

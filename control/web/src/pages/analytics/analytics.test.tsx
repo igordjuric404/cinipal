@@ -124,4 +124,16 @@ describe("Analytics Dashboard (/analytics)", () => {
     expect(await screen.findByRole("heading", { name: "Analytics sessions" })).toBeVisible();
     expect(await screen.findByRole("table", { name: "Analytics sessions list" })).toBeVisible();
   });
+
+  it("lists thumbs feedback and filters by direction", async () => {
+    const { user } = renderApp("/analytics/feedback", "admin");
+    expect(await screen.findByRole("heading", { name: "Feedback" })).toBeVisible();
+    expect(await screen.findByRole("link", { name: "inv-1006" })).toHaveAttribute("href", "/investigations/inv-1006");
+    expect(screen.getByText("Wrong component named as the cause.")).toBeVisible();
+    expect(screen.getByRole("link", { name: "inv-1002" })).toBeVisible();
+
+    await user.click(screen.getByRole("button", { name: "Thumbs down" }));
+    await waitFor(() => expect(screen.queryByRole("link", { name: "inv-1002" })).not.toBeInTheDocument());
+    expect(await screen.findByRole("link", { name: "inv-1006" })).toBeVisible();
+  });
 });

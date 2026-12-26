@@ -3,7 +3,7 @@ id: M07-07
 title: Report revisions and milestones
 epic: M07
 priority: P1
-status: todo
+status: done
 size: M
 depends_on: [M01-01, M07-06]
 reqs: [REQ-VIS-035, REQ-VIS-060, REQ-VIS-061, REQ-VIS-062, REQ-VIS-063, REQ-VIS-064]
@@ -31,13 +31,13 @@ and set the `measured` flag only when the milestones come from revisions.
 - Investigation lineage: `investigations.parent_id` (nullable, the investigation this one re-runs) and a `reinvestigation_of` link to the parent. Both are set on a re-run and shown in the run view; M10-13 and M10-14 read them.
 
 ## Acceptance criteria
-- [ ] Each report change writes one `report_revisions` row with a version and creation time; no row is updated in place (test on the repository).
-- [ ] `milestones` returns `first_hypothesis`, `converged_root_cause` (only when `measured` true) and `investigation_end` with `at` and `elapsed_seconds`.
-- [ ] `elapsed_seconds` excludes the time between `fix_proposed` and `fix_approved` (unit test with a known gap of 60 s subtracted).
-- [ ] `measured` is true only when derived from revisions; an investigation without revisions returns `measured: false` and still returns `investigation_end`.
-- [ ] `converged_root_cause` is the first revision after which the root cause no longer changes.
-- [ ] Milestone values are not recomputed from the event log when revisions exist (test that a revision overrides an event-based guess).
-- [ ] A re-run sets `investigations.parent_id` and the `reinvestigation_of` link to the earlier investigation, and the run view shows both (test on the repository).
+- [x] Each report change writes one `report_revisions` row with a version and creation time; no row is updated in place (test on the repository).
+- [x] `milestones` returns `first_hypothesis`, `converged_root_cause` (only when `measured` true) and `investigation_end` with `at` and `elapsed_seconds`.
+- [x] `elapsed_seconds` excludes the time between `fix_proposed` and `fix_approved` (unit test with a known gap of 60 s subtracted).
+- [x] `measured` is true only when derived from revisions; an investigation without revisions returns `measured: false` and still returns `investigation_end`.
+- [x] `converged_root_cause` is the first revision after which the root cause no longer changes.
+- [x] Milestone values are not recomputed from the event log when revisions exist (test that a revision overrides an event-based guess).
+- [x] A re-run sets `investigations.parent_id` and the `reinvestigation_of` link to the earlier investigation, and the run view shows both (test on the repository).
 
 ## Tests
 - Unit: milestone derivation from a list of revisions (one change, several changes, no changes).

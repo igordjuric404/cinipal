@@ -29,9 +29,9 @@ def _norm(row: dict) -> dict:
 
 
 def create_skill(store, org_id: str, *, name: str, description: str, body: str, path: str, text: str,
-                 created_by: str | None = None) -> dict:
+                 created_by: str | None = None, source: str = "skill") -> dict:
     """Insert the skill and version 1 of its document together, or raise SkillNameTaken."""
-    document = {"path": path, "body": text, "kind": "skill", "title": name, "source": "skill",
+    document = {"path": path, "body": text, "kind": "skill", "title": name, "source": source,
                 "created_by": created_by}
     if store.is_memory:
         with store.db.lock:
@@ -123,6 +123,27 @@ def publish_edit(store, org_id: str, *, name: str, description: str, body: str,
         if row is None:
             raise knowledge_proposals.ProposalStaleError(path)
         return knowledge.put_document_version(store, org_id, conn=conn, **document)
+
+
+def list_published_rows(store, org_id: str) -> list[dict]:
+    """Every published skill row, ordered by name."""
+    if store.is_memory:
+        with store.db.lock:
+            rows = [_norm(row) for (row_org, _), row in store.db.skills.items()
+                    if row_org == org_id and row["status"] == PUBLISHED]
+        rows.sort(key=lambda row: row["name"])
+        return rows
+    with store.connection() as conn:
+        rows = conn.execute(
+            """
+            SELECT id, org_id, name, description, body, status, created_at, updated_at, last_used_at
+            FROM skills
+            WHERE org_id = %s AND status = %s
+            ORDER BY name COLLATE "C" ASC
+            """,
+            (org_id, PUBLISHED),
+        ).fetchall()
+    return [_norm(row) for row in rows]
 
 
 def list_published(store, org_id: str, *, limit: int | None = 200) -> list[tuple[str, str]]:

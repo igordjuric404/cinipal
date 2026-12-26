@@ -3,7 +3,7 @@ id: M10-16
 title: Knowledge Bank web views for memories and feedback
 epic: M10
 priority: P1
-status: todo
+status: review
 size: M
 depends_on: [M04-02, M10-04, M10-14]
 reqs: [REQ-WEB-021, REQ-WEB-026, REQ-WEB-051]

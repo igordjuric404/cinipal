@@ -27,6 +27,8 @@ from urllib.parse import quote
 
 import httpx
 
+from common.github_identity import GitHubPermissionError, WRITE_APP_PERMISSIONS, validate_write_app_permissions
+
 try:  # Optional official PyGithub SDK (D25)
     from github import Auth as _PyGithubAuth  # noqa: F401
     from github import Github as _PyGithub  # noqa: F401
@@ -79,6 +81,11 @@ def config_schema() -> dict[str, Any]:
             "disable_writes": {"type": "boolean", "default": True},
             "snippet_max_lines": {"type": "integer", "minimum": 1, "default": DEFAULT_SNIPPET_MAX_LINES},
             "environment": {"type": "string", "minLength": 1},
+            "permissions": {"type": "object"},
+            "required_write_permissions": {
+                "type": "object",
+                "default": {"contents": "write", "pull_requests": "write", "actions": "write"},
+            },
         },
     }
 
@@ -159,6 +166,7 @@ class GitHubReadOnlyConnector:
             "disable_writes": disable_writes,
             "snippet_max_lines": snippet_max_lines,
             "environment": environment,
+            "required_write_permissions": dict(WRITE_APP_PERMISSIONS),
         }
         self._secret_provider = secret_provider
         self._transport = transport
@@ -203,7 +211,13 @@ class GitHubReadOnlyConnector:
                     raise GitHubAuthError(f"GitHub App installation check failed: HTTP {resp.status_code}")
                 data = resp.json()
                 perms = data.get("permissions") or {}
-                validate_app_permissions(perms)
+                if self.config["disable_writes"]:
+                    validate_app_permissions(perms)
+                else:
+                    try:
+                        validate_write_app_permissions(perms)
+                    except GitHubPermissionError as exc:
+                        raise GitHubAuthError(str(exc)) from None
                 return {"ok": True, "auth_mode": "app", "permissions": perms}
 
             resp = client.get(f"{self.config['base_url']}/user", headers=self._headers())
