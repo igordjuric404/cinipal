@@ -1,0 +1,62 @@
+{
+  "title": "Cinipal schedule turn result",
+  "type": "object",
+  "oneOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ask"],
+      "properties": {
+        "ask": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Clarifying question when the requested time or timezone is ambiguous."
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action"],
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": ["create", "list", "edit", "delete"]
+        },
+        "schedule_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["once", "recurring"]
+        },
+        "run_at": {
+          "type": "string",
+          "description": "ISO 8601 timestamp for one-time schedules or first run."
+        },
+        "every": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "unit": {
+          "type": "string",
+          "enum": ["hour", "day"]
+        },
+        "timezone": {
+          "type": "string",
+          "minLength": 1,
+          "description": "IANA timezone name, e.g. UTC or America/New_York."
+        },
+        "instructions": {
+          "type": "string",
+          "minLength": 1
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "paused"]
+        }
+      }
+    }
+  ]
+}
