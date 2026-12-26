@@ -10,6 +10,8 @@ from app.eventlog import EventLog
 from app.flow import Flow
 from app.store import DEFAULT_ORG_ID, MemoryDatabase, MemoryStore, investigations, proposals
 from app.store import audit as audit_store
+from connectors.demo import DEMO_CONNECTION_IDS
+from connectors.store import InMemoryConnectionStore
 
 ORG = DEFAULT_ORG_ID
 WEB_USER = "b52eb046-ad7a-47f6-aef9-b672fb4f5225"
@@ -78,6 +80,26 @@ def test_bots_and_missing_requests_do_not_run(world):
     assert approvals.approve("missing", web_actor(), "web", flow=flow).state == "not_found"
     assert proposals.get_proposal(flow.store, ORG, "p1")["state"] == "pending"
     execute.assert_not_called()
+
+
+@pytest.mark.parametrize("source", ["slack", "web"])
+def test_read_only_connection_refuses_approval_across_surfaces(world, source):
+    flow, execute = world
+    flow.connection_store = InMemoryConnectionStore()
+    flow.connection_store.create_connection(
+        ORG, "orders-sync", "orders-sync", (), {},
+        connection_id=DEMO_CONNECTION_IDS["orders-sync"], access_level="read_only",
+    )
+    if source == "slack":
+        slack_click(flow, True)
+    else:
+        assert approvals.approve("p1", web_actor(), "web", flow=flow).state == "refused"
+
+    assert proposals.get_proposal(flow.store, ORG, "p1")["state"] == "pending"
+    execute.assert_not_called()
+    [refusal] = [event["data"] for event in flow.events.get("C1") if event["type"] == "write_refused"]
+    assert refusal["proposal_id"] == "p1"
+    assert refusal["reason"] == "connection_write_disabled"
 
 
 def test_surface_contract_has_no_transport_dependency(world):
