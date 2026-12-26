@@ -1,0 +1,52 @@
+{
+  "id": "bad-feature-flag",
+  "source": "synthetic-demo",
+  "alert": {
+    "rule_name": "OrdersSyncErrors",
+    "labels": {
+      "service": "orders-sync",
+      "component": "feature-flags"
+    },
+    "fired_at": "2026-12-25T12:00:00Z"
+  },
+  "window": {
+    "start": "2026-12-25T11:55:00Z",
+    "end": "2026-12-25T12:15:00Z"
+  },
+  "reference": {
+    "root_cause": {
+      "component": "feature-flags",
+      "trigger": null,
+      "summary": "Bad feature flag rollout causing orders-sync error spike."
+    },
+    "chain": [
+      {
+        "claim": "OrdersSyncErrors alert fired for orders-sync.",
+        "evidence_ref": "grafana://alerts/OrdersSyncErrors"
+      },
+      {
+        "claim": "Bad feature flag rollout causing orders-sync error spike.",
+        "evidence_ref": "loki://orders-sync/component=feature-flags"
+      }
+    ]
+  },
+  "fix": {
+    "action": "disable_flag",
+    "params": {
+      "flag": "checkout_pricing_v2"
+    }
+  },
+  "record_ref": "kb/incidents/bad-feature-flag.md",
+  "reviewers": [
+    {
+      "name": "Igor Djuric",
+      "role": "staff-sre"
+    },
+    {
+      "name": "Cinipal Eval Lead",
+      "role": "domain-reviewer"
+    }
+  ],
+  "status": "approved",
+  "redaction_checked": true
+}

@@ -37,6 +37,7 @@ services:
       - ../evals:/repo/evals:ro
       - ../mocks:/repo/mocks:ro
       - ../e2e:/repo/e2e:ro
+      - ../evals:/repo/evals:ro
       - ../deploy:/repo/deploy:ro
       - ../scripts:/repo/scripts:ro
       - ../secrets_store:/repo/secrets_store:ro

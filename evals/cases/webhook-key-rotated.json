@@ -1,0 +1,52 @@
+{
+  "id": "webhook-key-rotated",
+  "source": "synthetic-demo",
+  "alert": {
+    "rule_name": "PaymentWebhookFailures",
+    "labels": {
+      "service": "payment-webhook",
+      "component": "payment-webhook"
+    },
+    "fired_at": "2026-12-25T12:00:00Z"
+  },
+  "window": {
+    "start": "2026-12-25T11:55:00Z",
+    "end": "2026-12-25T12:15:00Z"
+  },
+  "reference": {
+    "root_cause": {
+      "component": "payment-webhook",
+      "trigger": null,
+      "summary": "Rotated payment webhook signing key rejected by cached verifier."
+    },
+    "chain": [
+      {
+        "claim": "PaymentWebhookFailures alert fired for payment-webhook.",
+        "evidence_ref": "grafana://alerts/PaymentWebhookFailures"
+      },
+      {
+        "claim": "Rotated payment webhook signing key rejected by cached verifier.",
+        "evidence_ref": "loki://payment-webhook/component=payment-webhook"
+      }
+    ]
+  },
+  "fix": {
+    "action": "reload_signing_key",
+    "params": {
+      "key_id": "a1b2c3d4e5f6"
+    }
+  },
+  "record_ref": "kb/incidents/webhook-key-rotated.md",
+  "reviewers": [
+    {
+      "name": "Igor Djuric",
+      "role": "staff-sre"
+    },
+    {
+      "name": "Cinipal Eval Lead",
+      "role": "domain-reviewer"
+    }
+  ],
+  "status": "approved",
+  "redaction_checked": true
+}

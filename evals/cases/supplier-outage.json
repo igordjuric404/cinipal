@@ -1,0 +1,47 @@
+{
+  "id": "supplier-outage",
+  "source": "synthetic-demo",
+  "alert": {
+    "rule_name": "StalePrices",
+    "labels": {
+      "service": "orders-sync",
+      "component": "supplier-sync"
+    },
+    "fired_at": "2026-12-25T12:00:00Z"
+  },
+  "window": {
+    "start": "2026-12-25T11:55:00Z",
+    "end": "2026-12-25T12:15:00Z"
+  },
+  "reference": {
+    "root_cause": {
+      "component": "supplier-sync",
+      "trigger": null,
+      "summary": "Upstream supplier outage requires manual vendor coordination; no automated fix."
+    },
+    "chain": [
+      {
+        "claim": "StalePrices alert fired for orders-sync.",
+        "evidence_ref": "grafana://alerts/StalePrices"
+      },
+      {
+        "claim": "Upstream supplier outage requires manual vendor coordination; no automated fix.",
+        "evidence_ref": "loki://orders-sync/component=supplier-sync"
+      }
+    ]
+  },
+  "fix": null,
+  "record_ref": "kb/incidents/supplier-outage.md",
+  "reviewers": [
+    {
+      "name": "Igor Djuric",
+      "role": "staff-sre"
+    },
+    {
+      "name": "Cinipal Eval Lead",
+      "role": "domain-reviewer"
+    }
+  ],
+  "status": "approved",
+  "redaction_checked": true
+}
