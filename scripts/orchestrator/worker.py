@@ -28,14 +28,19 @@ TRANSIENT_ERROR_RE = re.compile(
 
 
 def _ensure_isolated_devin_config(repo_root: Path) -> Path | None:
-    """Write a Devin config with no extra MCP servers so workers stay on the ticket.
+    """Write a Devin home/config with no extra MCP servers so workers stay on the ticket.
 
-    The user's global Devin MCP list (Notion, PostHog, Bambu Studio, …) otherwise
-    attaches to `devin -p` and can stall a worker with no repo work.
+    Devin otherwise loads ~/.cursor/mcp.json and ~/.config/devin/mcp_config.json
+    (Bambu Studio, Pocket, Notion, …) and can stall a worker with no repo work.
     """
-    cfg_dir = repo_root / ".local-orchestrator" / "devin"
+    orch = repo_root / ".local-orchestrator"
+    cfg_dir = orch / "devin"
+    home = orch / "devin-home"
     try:
         cfg_dir.mkdir(parents=True, exist_ok=True)
+        data_dir = home / ".local" / "share" / "devin"
+        data_dir.mkdir(parents=True, exist_ok=True)
+        (home / ".config" / "devin").mkdir(parents=True, exist_ok=True)
         cfg_path = cfg_dir / "config.json"
         mcp_path = cfg_dir / "mcp_config.json"
         payload = {
@@ -45,6 +50,12 @@ def _ensure_isolated_devin_config(repo_root: Path) -> Path | None:
         }
         cfg_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
         mcp_path.write_text(json.dumps({"mcpServers": {}}, indent=2) + "\n", encoding="utf-8")
+        (home / ".config" / "devin" / "mcp_config.json").write_text(
+            json.dumps({"mcpServers": {}}, indent=2) + "\n", encoding="utf-8"
+        )
+        src_creds = Path.home() / ".local" / "share" / "devin" / "credentials.toml"
+        if src_creds.exists():
+            shutil.copy2(src_creds, data_dir / "credentials.toml")
         return cfg_path
     except OSError:
         return None
@@ -364,6 +375,11 @@ def run_worker_attempt(
             }
             env["PYTHONUNBUFFERED"] = "1"
             env.pop("CURSOR_AGENT", None)
+            isolated_home = config.repo_root / ".local-orchestrator" / "devin-home"
+            if isolated_home.exists():
+                env["HOME"] = str(isolated_home)
+                env["XDG_CONFIG_HOME"] = str(isolated_home / ".config")
+                env["XDG_DATA_HOME"] = str(isolated_home / ".local" / "share")
             proc = subprocess.Popen(
                 cmd,
                 cwd=str(worktree_path),
