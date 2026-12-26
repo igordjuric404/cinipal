@@ -2,6 +2,7 @@
 
 from . import (
     action_history,
+    alerts,
     audit,
     channel_settings,
     events,
@@ -76,6 +77,7 @@ __all__ = [
     "StaleWorkerError",
     "TEST_RUN_STATUSES",
     "action_history",
+    "alerts",
     "audit",
     "channel_settings",
     "create_org",

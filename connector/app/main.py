@@ -22,7 +22,7 @@ from connectors.store import PostgresConnectionStore
 from secrets_store.store import secret_repo_for_store
 from tools.registry import registry_for_store, seed_builtin_tools
 
-from . import kb, legacy_import, metering, workflow
+from . import kb, legacy_import, metering, retention_schedule, workflow
 from .actor import actor_client_from_env
 from .approvals_api import router as approvals_router
 from .eventlog import EventLog
@@ -98,13 +98,14 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
     # At every end of a judge incident, the fix buttons of its channel stop working; a failed
     # investigate turn ends the judge incident at once.
     judge = JudgeButton(app.client, auth["user_id"], auth.get("bot_id", ""), events, on_end=flow.on_judge_end,
-                        tasks=flow.tasks)
+                        tasks=flow.tasks, channel_matcher=flow.channel_name_matches)
     flow.on_investigate_failed = judge.agent_failed
     flow.get_judge_starter = judge.starter_for_channel
     flow.tasks.on_judge_timer = judge.on_timer
     # DBOS starts the interrupted workflows as soon as it launches, so everything they use is ready.
     if not store.is_memory and os.environ.get("CINIPAL_DISABLE_DBOS", "") != "1":
         workflow.init_dbos(store.database_url)
+        retention_schedule.start(store, flow.org_id)
     flow.tasks.resume()
 
     @app.event("channel_created")
@@ -117,6 +118,8 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
     @app.event("message")
     def on_message(event):
         judge.on_message(event or {})
+        if judge.end_kind(event or {}):
+            flow.close_investigations((event or {}).get("channel"))
 
     # Events we get but do not use. A handler stops Bolt warnings.
     @app.event("member_joined_channel")

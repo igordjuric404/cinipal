@@ -38,6 +38,10 @@ EVENT_MAP: dict[str, tuple[str, str, str]] = {
     "proposals_ended": ("action", "actions_ended", "system"),
     "agent_started": ("investigation", "agent_started", "agent"),
     "investigate_input": ("investigation", "investigate_input", "system"),
+    "rca_received": ("investigation", "investigation_started", "user"),
+    "rca_rejected": ("investigation", "investigation_refused", "system"),
+    "rca_failed": ("investigation", "investigation_failed", "system"),
+    "rca_finished": ("investigation", "investigation_finished", "agent"),
     "agent_resumed": ("investigation", "agent_resumed", "agent"),
     "agent_retry": ("investigation", "agent_retried", "system"),
     "call_attempt": ("investigation", "call_attempted", "system"),
@@ -100,6 +104,7 @@ EVENT_MAP: dict[str, tuple[str, str, str]] = {
     "post_skipped": ("system", "post_skipped", "system"),
     "summary_posted": ("investigation", "summary_posted", "agent"),
     "bot_joined": ("system", "bot_joined", "system"),
+    "retention_run": ("system", "retention_run", "system"),
     "error": ("system", "error", "system"),
     # Identity, role, and API events (M06-06)
     "auth.login": ("auth", "auth.login", "user"),

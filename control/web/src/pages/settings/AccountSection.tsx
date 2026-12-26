@@ -220,7 +220,9 @@ export function AccountSection() {
         {retention.isError && <ErrorNotice error={retention.error} onRetry={() => void retention.refetch()} />}
         {retention.data && (
           <>
-            <p>{retention.data.statement}</p>
+            {retention.data.statement.split("\n\n").map((paragraph) => (
+              <p key={paragraph}>{paragraph}</p>
+            ))}
             <dl className="settings-dl">
               <dt>Session state</dt>
               <dd>{retention.data.session_state_retention_days} days</dd>

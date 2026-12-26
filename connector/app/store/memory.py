@@ -25,10 +25,13 @@ class MemoryDatabase:
             }
         }
         self.investigations: dict[str, dict] = {}
+        self.alerts: dict[str, dict] = {}
+        self.alert_filters: dict[str, dict] = {}
         self.tool_overrides = InMemoryToolOverrides()
         self.sessions: dict[str, dict] = {}
         self.proposals: dict[str, dict] = {}
         self.events: list[dict] = []
+        self.investigation_events: list[dict] = []
         self.ledger_entries: list[dict] = []
         self.evidence: dict[str, dict] = {}
         self.sandboxes: dict[tuple[str, str], dict] = {}

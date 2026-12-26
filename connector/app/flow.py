@@ -20,6 +20,7 @@ from typing import Any, Callable
 
 from slack_sdk import WebClient
 
+from common.alert_filters import channel_pattern_matches, default_channel_pattern
 from connectors.demo import ensure_builtin_connections_for_store
 from connectors.store import PostgresConnectionStore
 from secrets_store.store import secret_repo_for_store
@@ -59,6 +60,7 @@ from .skill_activation import skill_names_in_stream_line
 from .skills import SkillStore
 from .store import DEFAULT_ORG_ID, InvalidSessionTransitionError, StaleWorkerError
 from .store import action_history as store_action_history
+from .store import alerts as store_alerts
 from .store import channel_settings as store_channel_settings
 from .store import events as store_events
 from .store import hypotheses as store_hypotheses
@@ -82,6 +84,14 @@ SKIP_SUBTYPES = {"channel_join", "channel_topic", "channel_purpose", "channel_na
 
 ASK_TIMEOUT = 170          # seconds; the agent script stops claude after 150 s
 MAX_QUESTION_CHARS = 2000
+
+
+def parse_rca_command(text: str) -> str | None:
+    """Return the alert reference of `@Cinipal /rca <ref>`, '' for a missing one, or None."""
+    parts = str(text or "").split()
+    if not parts or parts[0] != "/rca":
+        return None
+    return parts[1] if len(parts) > 1 else ""
 
 
 def now_iso() -> str:
@@ -181,6 +191,7 @@ class Flow:
         self.names: dict[str, str] = {}  # channel id -> channel name
         self.asked: set[tuple[str, str]] = set()  # (channel id, message ts) of mentions already handled
         self.asking: set[tuple[str, str]] = set()  # mentions being handled now (no reply posted yet)
+        self.rca_starting: set[str] = set()  # alert ids whose on-demand investigation is being created
         self.channel_settings: dict[str, dict] = {}  # channel id -> {proactive_posting, pin_summary, ...}
         self.summary_ts: dict[str, str] = {}  # channel id -> ts of the single agent summary message
         self.summary_lines: dict[str, str] = {}  # channel id -> latest text shown in the summary message
@@ -293,6 +304,14 @@ class Flow:
         with self.lock:
             self.investigations[key] = inv["id"]
         return inv["id"]
+
+    def close_investigations(self, cid: str) -> None:
+        """The incident of this channel is over: its open investigations close (M04-09 retention)."""
+        for inv in store_investigations.list_investigations(self.store, self.org_id):
+            if inv.get("slack_channel_id") == cid and inv.get("closed_at") is None:
+                store_investigations.update_investigation(
+                    self.store, self.org_id, inv["id"], status="closed", closed_at=datetime.now(timezone.utc),
+                )
 
     def _transition_session(self, inv_id: str, next_status: str) -> None:
         with self.lock:
@@ -982,13 +1001,26 @@ class Flow:
         if cid and name:
             with self.lock:
                 self.names[cid] = name
-        if not name.startswith(PREFIX):
+        if not cid or not name:
             return
         with self.lock:
             if cid in self.seen_channels:
                 return
             self.seen_channels.add(cid)
-        self.events.add(cid, "channel_seen", {"name": name, "creator": channel.get("creator")})
+        matched_pattern = self.matching_channel_pattern(name)
+        auto_joined = self.channel_auto_joined(cid)
+        self.events.add(
+            cid,
+            "channel_seen",
+            {
+                "name": name,
+                "creator": channel.get("creator"),
+                "matched_pattern": matched_pattern or "",
+                "auto_join": auto_joined,
+            },
+        )
+        if matched_pattern is None and not auto_joined:
+            return
         target = self.run_preflight if name.startswith(PREFIX + "preflight-") else self.run_incident
         self.start(target, cid, name)
 
@@ -1419,7 +1451,7 @@ class Flow:
             rc_message = M.root_cause_message(
                 body, seen, investigation_id=inv_id, session_id=session_row_id
             )
-            rc_ts = self.post(cid, rc_message, proactive=True)
+            rc_ts = self.post_for_investigation(cid, inv_id, rc_message, proactive=True)
             self.events.add(
                 cid,
                 "root_cause_posted",
@@ -1544,8 +1576,9 @@ class Flow:
                     if not ended:
                         self.tasks.park_fix(cid, inv_id, proposal_id)
                 fix = self._proposal_entry(row)["fix"]
-            ts = self.post(
+            ts = self.post_for_investigation(
                 cid,
+                inv_id,
                 M.fix_proposal_message(
                     fix,
                     proposal_id,
@@ -1703,6 +1736,7 @@ class Flow:
         """The judge incident of this channel ended (judge.py; `reset`: the demo system was
         reset). Its pending fix proposals stop: the buttons go, and a late click runs nothing."""
         text = M.RESET_TEXT if reset else M.ENDED_TEXT
+        self.close_investigations(cid)
         with self.lock:
             self.ended_channels[cid] = text
             stale = store_proposals.end_pending_for_channel(self.store, self.org_id, cid)
@@ -2160,6 +2194,38 @@ class Flow:
 
     # ---------- questions in the channel (feature A) ----------
 
+    def default_slack_channel_pattern(self) -> str:
+        return default_channel_pattern(PREFIX)
+
+    def slack_channel_patterns(self) -> list[str]:
+        """Configured alert-filter channel patterns, falling back to the legacy prefix pattern."""
+        try:
+            patterns = store_alerts.list_channel_patterns(self.store, self.org_id)
+        except Exception as e:
+            print(f"alert-filter channel pattern lookup failed: {M.redact(e)}", flush=True)
+            patterns = []
+        return patterns or [self.default_slack_channel_pattern()]
+
+    def matching_channel_pattern(self, name: str) -> str | None:
+        for pattern in self.slack_channel_patterns():
+            if channel_pattern_matches(pattern, name):
+                return pattern
+        return None
+
+    def channel_name_matches(self, name: str) -> bool:
+        return self.matching_channel_pattern(name) is not None
+
+    def channel_auto_joined(self, cid: str) -> bool:
+        """True when the M05-02 auto-join webhook recorded `channel_seen` for this channel."""
+        if not cid:
+            return False
+        try:
+            rows = store_events.list_events(self.store, self.org_id, incident_id=cid, event_type="channel_seen")
+        except Exception as e:
+            print(f"auto-join channel_seen lookup failed: {M.redact(e)}", flush=True)
+            return False
+        return any((ev.get("data") or {}).get("source") == "auto_join_webhook" for ev in rows)
+
     def channel_name(self, cid: str) -> str:
         with self.lock:
             name = self.names.get(cid)
@@ -2180,6 +2246,271 @@ class Flow:
         # every @mention in an incident channel is answered regardless of quiet settings.
         text, blocks = M.redact_all(msg)
         return self.client.chat_postMessage(channel=channel, thread_ts=thread_ts, text=text, blocks=blocks)["ts"]
+
+    def post_for_investigation(
+        self,
+        cid: str,
+        inv_id: str,
+        msg: tuple[str, list],
+        *,
+        proactive: bool = True,
+    ) -> str | None:
+        """Post investigation output in its Slack thread when this is an on-demand investigation."""
+        inv = store_investigations.get_investigation(self.store, self.org_id, inv_id) if inv_id else None
+        thread_ts = (inv or {}).get("thread_ts") or ""
+        if thread_ts:
+            return self.reply(cid, thread_ts, msg)
+        return self.post(cid, msg, proactive=proactive)
+
+    def alert_text_for_record(self, alert: dict) -> str:
+        labels = alert.get("labels") or {}
+        annotations = alert.get("annotations") or {}
+        name = str(labels.get("alertname") or alert.get("source_id") or alert.get("fingerprint") or "alert")
+        label_txt = ", ".join(f"{k}={v}" for k, v in sorted(labels.items()) if k != "alertname")
+        summary = str(annotations.get("summary") or annotations.get("description") or "n/a")
+        return (
+            f":rotating_light: *Alert firing: {name}*\n"
+            f"Labels: {label_txt or 'none'}\n"
+            f"Fingerprint: {alert.get('fingerprint') or ''}\n"
+            f"Value: {summary}\n"
+            f"Started at: {alert.get('alert_time') or 'n/a'}"
+        )
+
+    def _reply_and_mark_rca(self, cid: str, ts: str, thread_ts: str, text: str, *, reason: str, source: str) -> None:
+        try:
+            self.reply(cid, thread_ts, M.ask_problem_message(text))
+        except Exception as e:
+            print(f"could not reply to /rca: {M.redact(e)}", flush=True)
+            return
+        with self.lock:
+            self.asked.add((cid, ts))
+        self.events.add(cid, "rca_rejected", {"ts": ts, "thread_ts": thread_ts, "reason": reason, "source": source})
+
+    def _handle_rca_mention(
+        self,
+        event: dict,
+        source: str,
+        cid: str,
+        ts: str,
+        thread_ts: str,
+        user: str,
+        reference: str,
+        requester_id: str,
+        actor: ActorResult | None,
+    ) -> None:
+        """Start the investigate workflow for a manual-only alert, exactly once per alert."""
+        if not reference:
+            self._reply_and_mark_rca(
+                cid, ts, thread_ts,
+                "Use `/rca <alert id or fingerprint>` after the mention.",
+                reason="missing_reference", source=source,
+            )
+            return
+
+        alert = store_alerts.find_alert(self.store, self.org_id, reference)
+        if alert is None:
+            self._reply_and_mark_rca(
+                cid, ts, thread_ts,
+                "That alert has no filter match, so I cannot investigate it on demand.",
+                reason="no_filter_match", source=source,
+            )
+            return
+        if not alert.get("investigable"):
+            self._reply_and_mark_rca(
+                cid, ts, thread_ts,
+                "That alert has no filter match, so I cannot investigate it on demand.",
+                reason="not_investigable", source=source,
+            )
+            return
+
+        trigger_source = "slack_dm" if event.get("channel_type") == "im" else "slack_mention"
+        trigger_class = metering.classify_trigger(trigger_source, actor)
+        starter_id = metering.resolve_starter_id(
+            trigger_class, actor, fallback_starter_id=requester_id or user or None
+        )
+        alert_id = str(alert["id"])
+        with self.lock:
+            if alert_id in self.rca_starting:
+                already_starting = True
+            else:
+                already_starting = False
+                self.rca_starting.add(alert_id)
+        if already_starting:
+            self._reply_and_mark_rca(
+                cid, ts, thread_ts,
+                "An investigation for this alert is already starting.",
+                reason="already_starting", source=source,
+            )
+            return
+
+        try:
+            alert_name = str((alert.get("labels") or {}).get("alertname") or alert.get("source_id") or reference)
+            inv = store_investigations.get_or_create_by_alert(
+                self.store,
+                self.org_id,
+                alert_id,
+                owner_id=requester_id or user or None,
+                slack_channel_id=cid,
+                thread_ts=thread_ts,
+                trigger_class=trigger_class,
+                trigger_source=trigger_source,
+                starter_id=starter_id,
+                origin="slack",
+                name=alert_name,
+                started_at=alert.get("alert_time"),
+            )
+            inv_id = inv["id"]
+            if store_sessions.get_latest_session(self.store, self.org_id, inv_id) is not None:
+                self._reply_and_mark_rca(
+                    cid, ts, thread_ts,
+                    "This alert already has an investigation.",
+                    reason="already_investigated", source=source,
+                )
+                return
+
+            if inv.get("slack_channel_id") != cid or inv.get("thread_ts") != thread_ts:
+                updated = store_investigations.update_investigation(
+                    self.store,
+                    self.org_id,
+                    inv_id,
+                    slack_channel_id=cid,
+                    thread_ts=thread_ts,
+                    trigger_class=trigger_class,
+                    trigger_source=trigger_source,
+                    starter_id=starter_id,
+                )
+                inv = updated or inv
+            with self.lock:
+                self.investigations[(cid, thread_ts)] = inv_id
+
+            sess = store_sessions.create_session(
+                self.store,
+                self.org_id,
+                inv_id,
+                status="running",
+                owner_user_id=starter_id,
+                started_by="human",
+            )
+            with self.lock:
+                self.session_rows[inv_id] = sess["id"]
+                if starter_id:
+                    self.session_owners[cid] = starter_id
+
+            try:
+                reply_ts = self.reply(cid, thread_ts, M.ask_looking_message())
+            except Exception as e:
+                self.events.add(
+                    cid,
+                    "rca_failed",
+                    {"ts": ts, "error": f"could not post Looking...: {M.redact(e)}"[:500]},
+                )
+                return
+            with self.lock:
+                self.asked.add((cid, ts))
+
+            store_alerts.set_investigation_id(self.store, self.org_id, alert_id, inv_id)
+            self.events.add(
+                cid,
+                "rca_received",
+                {
+                    "ts": ts,
+                    "thread_ts": thread_ts,
+                    "reply_ts": reply_ts,
+                    "user": user,
+                    "source": source,
+                    "alert_id": alert_id,
+                    "fingerprint": alert.get("fingerprint"),
+                    "trigger_class": trigger_class,
+                    "trigger_source": trigger_source,
+                    "starter_id": starter_id,
+                },
+                investigation_id=inv_id,
+            )
+            self.start(
+                self.run_rca_investigation,
+                cid,
+                thread_ts,
+                reply_ts,
+                dict(alert),
+                inv_id,
+                sess["id"],
+                starter_id,
+                trigger_class,
+                trigger_source,
+            )
+        except Exception as e:
+            print(f"/rca start failed in {cid}: {M.redact(e)}", flush=True)
+            try:
+                self.reply(cid, thread_ts, M.ask_problem_message("I could not start that investigation."))
+                with self.lock:
+                    self.asked.add((cid, ts))
+            except Exception as post_err:
+                print(f"could not report /rca failure: {M.redact(post_err)}", flush=True)
+            self.events.add(cid, "rca_failed", {"ts": ts, "thread_ts": thread_ts, "error": str(e)[:500]})
+        finally:
+            with self.lock:
+                self.rca_starting.discard(alert_id)
+
+    def run_rca_investigation(
+        self,
+        cid: str,
+        thread_ts: str,
+        reply_ts: str,
+        alert: dict,
+        inv_id: str,
+        session_row_id: str,
+        starter_id: str | None,
+        trigger_class: str,
+        trigger_source: str,
+    ) -> None:
+        """Worker half of `/rca`: reuse the durable investigate workflow in the mention's thread."""
+        try:
+            volume_name = f"cinipal-agent-state-rca-{inv_id}"
+            store_investigations.assign_sandbox(self.store, self.org_id, inv_id, volume_name)
+            store_ledger.append_ledger_entry(
+                self.store,
+                self.org_id,
+                inv_id,
+                "sandbox",
+                {"volume_name": volume_name},
+            )
+            try:
+                metering.record_investigation_unit(
+                    self.store,
+                    self.org_id,
+                    inv_id,
+                    trigger_class=trigger_class,
+                    trigger_source=trigger_source,
+                    starter_id=starter_id,
+                    cap_notifier=self.cap_notifier,
+                )
+            except metering.DuplicateInvestigationUnitError:
+                pass
+            alert_text = self.alert_text_for_record(alert)
+            store_ledger.append_ledger_entry(
+                self.store,
+                self.org_id,
+                inv_id,
+                "message",
+                {"role": "alert", "text": alert_text},
+            )
+            self.workflow.submit_investigate(
+                investigation_id=inv_id,
+                cid=cid,
+                channel_name=self.channel_name(cid),
+                alert_text=alert_text,
+                status_ts=reply_ts,
+                session_row_id=session_row_id,
+            ).get_result()
+            self.events.add(
+                cid,
+                "rca_finished",
+                {"thread_ts": thread_ts, "alert_id": alert.get("id")},
+                investigation_id=inv_id,
+            )
+        except Exception as e:
+            self.events.add(cid, "rca_failed", {"thread_ts": thread_ts, "error": str(e)[:500]}, investigation_id=inv_id)
+            self.update_quiet(cid, reply_ts, M.ask_problem_message("The investigation failed to run."))
 
     def on_mention(self, event: dict, source: str) -> None:
         """app_mention. Runs in Bolt's listener thread: it posts "Looking..." at once, in the
@@ -2241,7 +2572,14 @@ class Flow:
                 if actor.user_id:
                     requester_id = actor.user_id
                     requester_label = actor.email or requester_label
-        if not name.startswith(PREFIX):
+        question = self.question_text(event.get("text", ""))
+        rca_reference = parse_rca_command(question)
+        if rca_reference is not None:
+            self._handle_rca_mention(
+                event, source, cid, ts, thread_ts, user, rca_reference, requester_id, actor
+            )
+            return
+        if not self.channel_name_matches(name) and not self.channel_auto_joined(cid):
             try:
                 self.reply(cid, thread_ts, M.ask_outside_message())
             except Exception as e:
@@ -2251,7 +2589,6 @@ class Flow:
                 self.asked.add((cid, ts))
             self.events.add(cid, "ask_outside", {"ts": ts, "user": user, "source": source, "channel_name": name})
             return
-        question = self.question_text(event.get("text", ""))
 
         channel_inv_id = self.investigations.get((cid, ""))
         sess_row = None

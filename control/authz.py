@@ -42,6 +42,7 @@ ROLE_PERMISSIONS: dict[str, str] = {
     "actions.policy": "admin",
     "connections.manage": "admin",
     "keys.manage_own": "member",
+    "service_accounts.manage": "admin",
     "triggers.manage": "admin",
     "analytics.read": "admin",
     "limits.manage": "admin",
@@ -52,6 +53,7 @@ ROLE_PERMISSIONS: dict[str, str] = {
 ROUTE_PREFIX_PERMISSIONS: tuple[tuple[str, str], ...] = (
     ("/api/v1/sessions", "sessions.read"),
     ("/api/v1/knowledge", "knowledge.read"),
+    ("/knowledge", "knowledge.read"),
     ("/api/v1/events", "events.read"),
     ("/events", "events.read"),
     ("/api/v1/approvals", "actions.approve"),
@@ -63,6 +65,7 @@ ROUTE_PREFIX_PERMISSIONS: tuple[tuple[str, str], ...] = (
     ("/api/v1/connections", "connections.manage"),
     ("/api/v1/alert-connections", "connections.manage"),
     ("/api/v1/keys", "keys.manage_own"),
+    ("/service-accounts", "service_accounts.manage"),
     ("/api/v1/triggers", "triggers.manage"),
     ("/api/v1/analytics", "analytics.read"),
     ("/admin/analytics", "analytics.read"),
@@ -189,6 +192,10 @@ def _matches_prefix(path: str, prefix: str) -> bool:
     return path == prefix or path.startswith(prefix + "/")
 
 
+_KNOWLEDGE_PREFIXES = ("/api/v1/knowledge", "/knowledge")
+_SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+
+
 def check_route_permissions(app: FastAPI) -> list[str]:
     """Verify every route's declared permissions exist in ROLE_PERMISSIONS and guarded prefixes declare one."""
     errors: list[str] = []
@@ -199,6 +206,12 @@ def check_route_permissions(app: FastAPI) -> list[str]:
         for perm in perms:
             if perm not in ROLE_PERMISSIONS:
                 errors.append(f"route {route.path!r} uses unknown permission {perm!r}")
+        if (
+            any(_matches_prefix(route.path, prefix) for prefix in _KNOWLEDGE_PREFIXES)
+            and set(route.methods) - _SAFE_METHODS
+            and "knowledge.write" not in perms
+        ):
+            errors.append(f"route {route.path!r} writes knowledge and must declare 'knowledge.write'")
         for prefix, min_perm in ROUTE_PREFIX_PERMISSIONS:
             if not _matches_prefix(route.path, prefix):
                 continue

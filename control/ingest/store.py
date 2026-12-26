@@ -103,6 +103,19 @@ class AlertRecord:
     annotations: dict[str, Any]
     raw: dict[str, Any]
     investigation_id: str | None = None
+    investigable: bool = False
+    created_at: datetime | None = None
+
+
+@dataclass(frozen=True)
+class AlertFilter:
+    id: str
+    org_id: str
+    connection_id: str
+    position: int
+    match: dict[str, Any]
+    auto_investigate: bool
+    slack_channel_pattern: str
     created_at: datetime | None = None
 
 
@@ -181,6 +194,22 @@ class AlertStore(Protocol):
         since: datetime,
     ) -> int: ...
 
+    def create_filter(
+        self,
+        org_id: str,
+        *,
+        connection_id: str,
+        position: int = 1000,
+        match: dict[str, Any] | None = None,
+        auto_investigate: bool = True,
+        slack_channel_pattern: str = "inc-*",
+        filter_id: str | None = None,
+    ) -> AlertFilter: ...
+
+    def list_filters(self, org_id: str, connection_id: str) -> list[AlertFilter]: ...
+
+    def find_alert(self, org_id: str, reference: str) -> AlertRecord | None: ...
+
     def record_alert(
         self,
         org_id: str,
@@ -194,6 +223,7 @@ class AlertStore(Protocol):
         annotations: dict[str, Any],
         raw: dict[str, Any],
         investigation_id: str | None = None,
+        investigable: bool = False,
         alert_id: str | None = None,
     ) -> tuple[AlertRecord | None, bool]: ...
 
@@ -257,6 +287,20 @@ def _row_to_alert(row: dict[str, Any]) -> AlertRecord:
         annotations=dict(row.get("annotations") or {}),
         raw=dict(row.get("raw") or {}),
         investigation_id=str(row["investigation_id"]) if row.get("investigation_id") is not None else None,
+        investigable=bool(row.get("investigable", False)),
+        created_at=row.get("created_at"),
+    )
+
+
+def _row_to_filter(row: dict[str, Any]) -> AlertFilter:
+    return AlertFilter(
+        id=str(row["id"]),
+        org_id=str(row["org_id"]),
+        connection_id=str(row["connection_id"]),
+        position=int(row.get("position", 1000)),
+        match=dict(row.get("match") or {}),
+        auto_investigate=bool(row.get("auto_investigate", True)),
+        slack_channel_pattern=str(row.get("slack_channel_pattern") or "inc-*"),
         created_at=row.get("created_at"),
     )
 
@@ -268,6 +312,7 @@ class MemoryAlertStore:
         self._lock = threading.Lock()
         self._connections: dict[str, AlertConnection] = {}
         self._alerts: dict[str, AlertRecord] = {}
+        self._filters: dict[str, AlertFilter] = {}
         self._dedupe: dict[tuple[str, str, str, str, datetime], str] = {}
 
     def create_connection(
@@ -439,6 +484,64 @@ class MemoryAlertStore:
             self._connections[connection_id] = updated
             return updated
 
+    def create_filter(
+        self,
+        org_id: str,
+        *,
+        connection_id: str,
+        position: int = 1000,
+        match: dict[str, Any] | None = None,
+        auto_investigate: bool = True,
+        slack_channel_pattern: str = "inc-*",
+        filter_id: str | None = None,
+    ) -> AlertFilter:
+        pattern = str(slack_channel_pattern or "").strip()
+        if not pattern:
+            raise ValueError("slack_channel_pattern must be non-empty")
+        if match is not None and not isinstance(match, dict):
+            raise ValueError("match must be an object")
+        fid = filter_id or str(uuid.uuid4())
+        row = AlertFilter(
+            id=fid,
+            org_id=org_id,
+            connection_id=connection_id,
+            position=int(position),
+            match=dict(match or {}),
+            auto_investigate=bool(auto_investigate),
+            slack_channel_pattern=pattern,
+            created_at=_utc_now(),
+        )
+        with self._lock:
+            conn = self._connections.get(connection_id)
+            if conn is None or conn.org_id != org_id:
+                raise ValueError("alert connection not found")
+            self._filters[fid] = row
+        return row
+
+    def list_filters(self, org_id: str, connection_id: str) -> list[AlertFilter]:
+        with self._lock:
+            rows = [
+                f
+                for f in self._filters.values()
+                if f.org_id == org_id and f.connection_id == connection_id
+            ]
+        rows.sort(key=lambda f: (f.position, f.created_at or _utc_now(), f.id))
+        return rows
+
+    def find_alert(self, org_id: str, reference: str) -> AlertRecord | None:
+        ref = str(reference or "").strip()
+        if not ref:
+            return None
+        with self._lock:
+            direct = self._alerts.get(ref)
+            if direct is not None and direct.org_id == org_id:
+                return direct
+            matches = [r for r in self._alerts.values() if r.org_id == org_id and r.fingerprint == ref]
+        if not matches:
+            return None
+        matches.sort(key=lambda r: (r.alert_time, r.created_at or r.alert_time), reverse=True)
+        return matches[0]
+
     def count_recent_alerts(
         self,
         org_id: str,
@@ -469,6 +572,7 @@ class MemoryAlertStore:
         annotations: dict[str, Any],
         raw: dict[str, Any],
         investigation_id: str | None = None,
+        investigable: bool = False,
         alert_id: str | None = None,
     ) -> tuple[AlertRecord | None, bool]:
         if action not in VALID_ALERT_ACTIONS:
@@ -491,6 +595,7 @@ class MemoryAlertStore:
                 annotations=dict(annotations),
                 raw=dict(raw),
                 investigation_id=investigation_id,
+                investigable=bool(investigable),
                 created_at=_utc_now(),
             )
             self._alerts[aid] = rec
@@ -554,9 +659,18 @@ _CONNECTION_COLUMNS = (
     "last_health_status, last_health_at, last_health_errors"
 )
 
+_ALERT_COLUMNS = (
+    "id, org_id, connection_id, source_id, fingerprint, action, alert_time, labels, "
+    "annotations, raw, investigation_id, investigable, created_at"
+)
+
+_FILTER_COLUMNS = (
+    "id, org_id, connection_id, position, match, auto_investigate, slack_channel_pattern, created_at"
+)
+
 
 class PostgresAlertStore:
-    """Postgres-backed store for alert_connections and alerts (migrations 0501, 0502)."""
+    """Postgres-backed store for alert connections, filters, and alerts (migrations 0501-0503)."""
 
     def __init__(self, db) -> None:
         self.db = db
@@ -781,6 +895,84 @@ class PostgresAlertStore:
             ).fetchone()
         return _row_to_connection(row) if row else None
 
+    def create_filter(
+        self,
+        org_id: str,
+        *,
+        connection_id: str,
+        position: int = 1000,
+        match: dict[str, Any] | None = None,
+        auto_investigate: bool = True,
+        slack_channel_pattern: str = "inc-*",
+        filter_id: str | None = None,
+    ) -> AlertFilter:
+        pattern = str(slack_channel_pattern or "").strip()
+        if not pattern:
+            raise ValueError("slack_channel_pattern must be non-empty")
+        if match is not None and not isinstance(match, dict):
+            raise ValueError("match must be an object")
+        cid = _valid_uuid(connection_id)
+        if cid is None or self.get_connection(org_id, cid) is None:
+            raise ValueError("alert connection not found")
+        fid = filter_id or str(uuid.uuid4())
+        with self.db.connection() as conn:
+            row = conn.execute(
+                f"""
+                INSERT INTO alert_filters (
+                    id, org_id, connection_id, position, match, auto_investigate, slack_channel_pattern
+                )
+                VALUES (%s, %s, %s, %s, %s, %s, %s)
+                RETURNING {_FILTER_COLUMNS}
+                """,
+                (fid, org_id, cid, int(position), Jsonb(dict(match or {})), bool(auto_investigate), pattern),
+            ).fetchone()
+        return _row_to_filter(row)
+
+    def list_filters(self, org_id: str, connection_id: str) -> list[AlertFilter]:
+        cid = _valid_uuid(connection_id)
+        if cid is None:
+            return []
+        with self.db.connection() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT {_FILTER_COLUMNS}
+                FROM alert_filters
+                WHERE org_id = %s AND connection_id = %s
+                ORDER BY position ASC, created_at ASC, id ASC
+                """,
+                (org_id, cid),
+            ).fetchall()
+        return [_row_to_filter(r) for r in rows]
+
+    def find_alert(self, org_id: str, reference: str) -> AlertRecord | None:
+        ref = str(reference or "").strip()
+        if not ref:
+            return None
+        with self.db.connection() as conn:
+            ref_uuid = _valid_uuid(ref)
+            if ref_uuid is not None:
+                row = conn.execute(
+                    f"""
+                    SELECT {_ALERT_COLUMNS}
+                    FROM alerts
+                    WHERE org_id = %s AND id = %s
+                    """,
+                    (org_id, ref_uuid),
+                ).fetchone()
+                if row is not None:
+                    return _row_to_alert(row)
+            row = conn.execute(
+                f"""
+                SELECT {_ALERT_COLUMNS}
+                FROM alerts
+                WHERE org_id = %s AND fingerprint = %s
+                ORDER BY alert_time DESC, created_at DESC
+                LIMIT 1
+                """,
+                (org_id, ref),
+            ).fetchone()
+        return _row_to_alert(row) if row else None
+
     def count_recent_alerts(
         self,
         org_id: str,
@@ -815,6 +1007,7 @@ class PostgresAlertStore:
         annotations: dict[str, Any],
         raw: dict[str, Any],
         investigation_id: str | None = None,
+        investigable: bool = False,
         alert_id: str | None = None,
     ) -> tuple[AlertRecord | None, bool]:
         if action not in VALID_ALERT_ACTIONS:
@@ -826,12 +1019,12 @@ class PostgresAlertStore:
                 """
                 INSERT INTO alerts (
                     id, org_id, connection_id, source_id, fingerprint, action,
-                    alert_time, labels, annotations, raw, investigation_id
+                    alert_time, labels, annotations, raw, investigation_id, investigable
                 )
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 ON CONFLICT (org_id, connection_id, fingerprint, action, alert_time) DO NOTHING
                 RETURNING id, org_id, connection_id, source_id, fingerprint, action,
-                          alert_time, labels, annotations, raw, investigation_id, created_at
+                          alert_time, labels, annotations, raw, investigation_id, investigable, created_at
                 """,
                 (
                     aid,
@@ -845,6 +1038,7 @@ class PostgresAlertStore:
                     Jsonb(dict(annotations)),
                     Jsonb(dict(raw)),
                     investigation_id,
+                    bool(investigable),
                 ),
             ).fetchone()
             if row is not None:
@@ -852,7 +1046,7 @@ class PostgresAlertStore:
             existing = conn.execute(
                 """
                 SELECT id, org_id, connection_id, source_id, fingerprint, action,
-                       alert_time, labels, annotations, raw, investigation_id, created_at
+                       alert_time, labels, annotations, raw, investigation_id, investigable, created_at
                 FROM alerts
                 WHERE org_id = %s
                   AND connection_id = %s
@@ -877,7 +1071,7 @@ class PostgresAlertStore:
                 SET investigation_id = %s
                 WHERE org_id = %s AND id = %s
                 RETURNING id, org_id, connection_id, source_id, fingerprint, action,
-                          alert_time, labels, annotations, raw, investigation_id, created_at
+                          alert_time, labels, annotations, raw, investigation_id, investigable, created_at
                 """,
                 (investigation_id, org_id, alert_id),
             ).fetchone()
@@ -920,7 +1114,7 @@ class PostgresAlertStore:
                 rows = conn.execute(
                     """
                     SELECT id, org_id, connection_id, source_id, fingerprint, action,
-                           alert_time, labels, annotations, raw, investigation_id, created_at
+                           alert_time, labels, annotations, raw, investigation_id, investigable, created_at
                     FROM alerts
                     WHERE org_id = %s AND connection_id = %s
                     ORDER BY alert_time DESC, created_at DESC
@@ -932,7 +1126,7 @@ class PostgresAlertStore:
                 rows = conn.execute(
                     """
                     SELECT id, org_id, connection_id, source_id, fingerprint, action,
-                           alert_time, labels, annotations, raw, investigation_id, created_at
+                           alert_time, labels, annotations, raw, investigation_id, investigable, created_at
                     FROM alerts
                     WHERE org_id = %s
                     ORDER BY alert_time DESC, created_at DESC

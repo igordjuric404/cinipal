@@ -223,6 +223,7 @@ describe("Settings page (M04-14)", () => {
     const { user } = renderApp("/settings/account", "member");
     expect(await screen.findByRole("heading", { name: "Account management" })).toBeVisible();
     expect(await screen.findByText(/Raw evidence is deleted 24 hours/)).toBeVisible();
+    expect(screen.getByText(/What Cinipal learns .*learned_knowledge_retention setting. The default is keep/)).toBeVisible();
     expect(screen.getByText(ACCOUNTS.member.email, { selector: "dd" })).toBeVisible();
 
     const accountSection = screen.getByRole("heading", { name: "Account management" }).closest("section")!;

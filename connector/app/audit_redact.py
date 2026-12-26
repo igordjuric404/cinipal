@@ -95,6 +95,11 @@ ACTIVITY_ALLOWLIST: dict[str, frozenset[str]] = {
     "action_click_refused": frozenset({"type", "approve", "source", "click_source"}),
     "action_proposed_after_end": frozenset({"type"}),
     "actions_ended": frozenset({"type", "reset", "pending_proposals"}),
+    # Retention runs (M04-09): counts only
+    "retention_run": frozenset({
+        "type", "events", "ledger_entries", "evidence", "step_runs", "hypothesis_test_runs",
+        "investigation_events", "volumes",
+    }),
     # Tool permission policy changes (M12-01, REQ-ADM-018)
     "tool_permissions_updated": frozenset({"type", "changes", "tool", "integration_key"}),
     "permission_checked": frozenset({"type", "stage", "decision", "permission", "tool", "source"}),
@@ -106,6 +111,11 @@ ACTIVITY_ALLOWLIST: dict[str, frozenset[str]] = {
     "agent_resumed": frozenset({"type", "session_id", "container", "turn"}),
     "agent_retried": frozenset({"type", "turn", "container", "retry", "delay_s"}),
     "agent_finished": frozenset({"type", "session_id", "ok"}),
+    "investigation_started": frozenset({
+        "type", "ts", "thread_ts", "source", "trigger_class", "trigger_source", "origin",
+    }),
+    "investigation_failed": frozenset({"type", "ts", "thread_ts"}),
+    "investigation_finished": frozenset({"type", "thread_ts"}),
     "root_cause_posted": frozenset({"type", "message_ts", "seen_before", "fix_action", "evidence_refs"}),
     "issue_linked": frozenset({"type", "issue_id", "match_reason", "linked_by"}),
     "issue_proposed": frozenset({"type", "issue_proposal_id", "component", "message_ts"}),
