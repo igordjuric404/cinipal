@@ -203,6 +203,7 @@ class InMemoryInvestigationRepository:
         return {
             "canvasId": rec["canvasId"],
             "canvasUrl": rec["canvasUrl"],
+            "ui_url": rec["canvasUrl"],
             "name": rec["name"],
             "status": rec["status"],
             "isComplete": rec["is_complete"],
