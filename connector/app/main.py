@@ -96,6 +96,8 @@ def build(auth: dict, store=None, org_id: str = DEFAULT_ORG_ID, actor_client=Non
     sandbox = SandboxManager(events=events, store=store, org_id=org_id)
     tool_registry = registry_for_store(store)
     write_secrets = execution_secret_store(store)
+    if write_secrets is not None and getattr(store, "crypto", None) is None:
+        store.crypto = write_secrets.crypto
     builtin_connections = ensure_builtin_connections_for_store(store, org_id, secret_store=write_secrets)
     seed_builtin_tools(tool_registry, org_id)
     policy_store = policy_store_for_store(store)

@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Iterable
 
+from common.github_identity import GitHubPermissionError, check_github_write_connection
 from secrets_store import SecretStore
 
 log = logging.getLogger("cinipal.integrations")
@@ -155,6 +156,12 @@ class IntegrationRegistry:
             environment=environment,
             status=status,
         )
+        try:
+            check_github_write_connection(
+                integration_type=type, disable_writes=disable_writes, connection=connection,
+            )
+        except GitHubPermissionError as exc:
+            raise ConnectionRegistryError(str(exc)) from None
         conn_id = str(uuid.uuid4())
         secret_id: str | None = None
         secret_version = 1

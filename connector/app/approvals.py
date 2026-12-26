@@ -12,12 +12,14 @@ from control.policy.approval import (
     evaluate_approval,
 )
 
+from common.github_identity import CONNECT_GITHUB_MESSAGE, github_signin_path, is_github_write_request
+
 from . import audit
 from . import messages as M
 from .actions import ActionState
 from .actor import ActorResult
 from .policy import approver_denial_reason
-from .store import proposals
+from .store import oauth_tokens, proposals
 
 if TYPE_CHECKING:
     from .flow import Flow
@@ -199,6 +201,23 @@ def _decide(request_id, actor, source, state, flow, reply, on_ended, background)
             }, investigation_id=inv_id)
             return decision
         flow.events.add(cid, "policy_check", event_data, investigation_id=inv_id)
+        if is_github_write_request(row):
+            person_id = identity.user_id or user_id
+            token = oauth_tokens.lookup_approver_token(
+                flow.store, flow.org_id, person_id, user_id, clock=flow._action_clock,
+            )
+            if not token:
+                signin = f"{flow.public_url}{github_signin_path(request_id)}"
+                text = CONNECT_GITHUB_MESSAGE
+                if chat_click:
+                    text = f"{CONNECT_GITHUB_MESSAGE}: <{signin}|Connect GitHub>"
+                    if ts:
+                        flow.update_quiet(cid, ts, M.fix_proposal_message(fix, request_id, signin_url=signin))
+                flow.events.add(cid, "approval_refused", {
+                    "proposal_id": request_id, "approve": True, "source": source, "actor_surface": origin,
+                    "reason": "github_identity_required", "outcome": "denied", "user_id": user_id,
+                }, investigation_id=inv_id)
+                return respond("refused", text)
     elif not allowed:
         decision = respond("refused", refusal)
         flow.events.add(cid, "fix_click_rejected", {

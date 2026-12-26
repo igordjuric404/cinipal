@@ -43,6 +43,7 @@ def main() -> None:
     try:
         crypto = EnvelopeCrypto(kek_provider_from_env(), pg_store)
         secret_store = SecretStore(crypto, pg_store)
+        pg_store.crypto = crypto
     except Exception as exc:
         # A missing bind-mounted KEK must not take the web app down (control/compose.yml);
         # the credential APIs then answer 503 until the key file or KMS is configured.

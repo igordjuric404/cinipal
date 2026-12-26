@@ -123,6 +123,8 @@ class ActionExecutor:
         investigation_id: str | None = None,
         result_limit: int | None = None,
         before_send: Callable[[], None] | None = None,
+        user_token: str | None = None,
+        require_user_token: bool = False,
     ) -> Any:
         """Send the action once. Raises ActionNotSentError when it was refused; a transport error passes."""
         if not action_id or not self._is_approved(action_id):
@@ -132,6 +134,12 @@ class ActionExecutor:
             raise ActionNotSentError("the connection has no base URL")
         tool = self._write_tool(plugin_id, tool_name)
         templates = self._header_templates(tool, config)
+        github_write = require_user_token or plugin_id == "github" or str(tool_name).startswith("github_")
+        if github_write:
+            if not user_token:
+                raise ActionNotSentError("Connect GitHub to approve this action")
+            templates = {name: value for name, value in templates.items() if "$.load." not in str(value)}
+            templates["Authorization"] = f"Bearer {user_token}"
         try:
             injection = resolve_write_headers(self._secret_store, self.org_id, connection_id, templates)
         except (InjectionError, SecretStoreError) as exc:

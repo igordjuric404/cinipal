@@ -19,7 +19,7 @@ from tools.mcp_oauth import PendingFlows
 from tools.overrides import overrides_for_store
 from tools.registry import registry_for_store
 
-from .api import actions, alert_connections, alert_filters, analytics, approval_authz, approvals, auth, connections, keys, mcp, slack_actor, users
+from .api import actions, alert_connections, alert_filters, analytics, approval_authz, approvals, auth, connections, github_identity, keys, mcp, slack_actor, users
 from .api import events as events_api
 from .api import evidence as evidence_api
 from .api import instructions as instructions_api
@@ -85,7 +85,7 @@ def create_app(settings: Settings, store: AuthStore, org_id: str, *, oidc: OidcC
                connection_test_query=None,
                alert_store: AlertStore | None = None, on_alert_ingested=None,
                tool_registry=None, policy_store=None,
-               slack_client=None) -> FastAPI:
+               slack_client=None, github_oauth=None) -> FastAPI:
     oidc = oidc or OidcClient(settings)
     sessions = SessionService(settings, store, oidc, clock)
     rate_limiter = rate_limiter or MemoryRateLimiter()
@@ -122,6 +122,8 @@ def create_app(settings: Settings, store: AuthStore, org_id: str, *, oidc: OidcC
         connection_service.audit_store = app.state.audit_store
     app.state.connection_service = connection_service
     app.state.mcp_oauth_flows = PendingFlows()
+    app.state.github_oauth = github_oauth
+    app.state.github_oauth_states = {}
     app.state.connection_test_query = connection_test_query
     app.state.alert_store = alert_store if alert_store is not None else _default_alert_store(store)
     app.state.on_alert_ingested = on_alert_ingested
@@ -182,6 +184,7 @@ def create_app(settings: Settings, store: AuthStore, org_id: str, *, oidc: OidcC
         return {"ok": True}
 
     app.include_router(auth.router)
+    app.include_router(github_identity.router)
     app.include_router(approvals.router)
     app.include_router(connections.router)
     app.include_router(connections.router, prefix="/api/v1")

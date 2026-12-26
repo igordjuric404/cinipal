@@ -22,6 +22,7 @@ from urllib.parse import quote, urlencode
 from slack_sdk import WebClient
 
 from common.alert_filters import FILTER_ROUTE_BLOCK, channel_pattern_matches, default_channel_pattern
+from common.github_identity import CONNECT_GITHUB_MESSAGE, github_signin_path, is_github_write
 from common.requester import (
     ensure_input_requester, requester_for_investigation, requester_id as identity_from_requester, slack_requester,
     validate_requester,
@@ -78,6 +79,7 @@ from .skill_activation import skill_names_in_stream_line
 from .skills import SkillInvalid, SkillStore
 from .store import DEFAULT_ORG_ID, InvalidSessionTransitionError, StaleWorkerError
 from .store import action_history as store_action_history
+from .store import oauth_tokens as store_oauth_tokens
 from .store import alerts as store_alerts
 from .store import channel_settings as store_channel_settings
 from .store import events as store_events
@@ -2758,9 +2760,13 @@ class Flow:
 
     def expire_approvals(self) -> None:
         actions.expire_pending(self.store, self.org_id, clock=self._action_clock)
+        store_oauth_tokens.delete_expired(self.store, self.org_id, clock=self._action_clock)
         for row in store_proposals.list_proposals(self.store, self.org_id, unsynced_closed=True):
             self.tasks.closed(row["id"], row["state"])
             self._sync_closed_card(row, self.ended_channels.get(row["channel_id"]))
+
+    def github_signin_url(self, request_id: str) -> str:
+        return f"{self.public_url}{github_signin_path(request_id)}"
 
     def _expire_if_due(self, row: dict) -> dict:
         if row["state"] == ActionState.NEEDS_APPROVAL and row["expires_at"] <= self._action_clock():
@@ -3105,11 +3111,48 @@ class Flow:
         connection = self._connection_for_tool(tool)
         connection_config = self._fix_connection_config(connection)
         plugin_id = connection.plugin if connection is not None else "orders-sync"
+        github_write = is_github_write(
+            tool_id=stored_row.get("tool_id"),
+            action=plan["action"],
+            plugin=plugin_id,
+            target=plan.get("service"),
+            connection_plugin=plugin_id,
+        )
+        user_token = None
+        if github_write:
+            user_token = store_oauth_tokens.lookup_approver_token(
+                self.store, self.org_id,
+                stored_row.get("approved_by_user_id"), user_id, stored_row.get("decided_by"),
+                clock=self._action_clock,
+            )
         placeholders = executor.placeholders(plugin_id, plan["action"], connection_config)
         exec_ctx = self._action_audit_context(
             cid, inv_id, approver_id=user_id,
-            credential_used=", ".join(placeholders) or "orders_sync_internal",  # names, never values
+            credential_used=(
+                "user" if github_write else (", ".join(placeholders) or "orders_sync_internal")
+            ),  # names, never values
         )
+        if github_write and not user_token:
+            blocked_data = {
+                **exec_ctx,
+                "reason": "github_identity_required",
+                "action": plan["action"],
+                "proposal_id": proposal_id,
+                "user_id": user_id,
+                "identity": "user",
+            }
+            self.events.add(cid, "write_refused", blocked_data, investigation_id=inv_id)
+            if p.get("ts"):
+                self.update_quiet(
+                    cid, p["ts"],
+                    M.fix_proposal_message(
+                        fix, proposal_id, signin_url=self.github_signin_url(proposal_id),
+                    ),
+                )
+            return {
+                "proceed_verify": False, "blocked": True, "reason": "github_identity_required",
+                "message": CONNECT_GITHUB_MESSAGE,
+            }
         if dispatch is not None:
             def no_send() -> dict:
                 raise RuntimeError("cannot send a prior dispatch")
@@ -3221,6 +3264,8 @@ class Flow:
                     investigation_id=inv_id,
                     result_limit=MAX_RESULT_BYTES,
                     before_send=record_start,
+                    user_token=user_token,
+                    require_user_token=github_write,
                 )
             except Exception as exc:
                 history_result.update(http_status=None, error=M.redact(exc)[:500])
