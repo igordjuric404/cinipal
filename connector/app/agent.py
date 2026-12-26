@@ -23,20 +23,24 @@ KB_VOLUME = "cinipal-kb"  # the exact Docker volume name (connector/compose.yml)
 # M02-05: Agents reach connectors only through the MCP tool server boundary.
 TOOLS_URL_DEFAULT = "http://tools:8075"
 
-_turn_binding: contextvars.ContextVar[tuple[str | None, str | None]] = contextvars.ContextVar(
+_turn_binding: contextvars.ContextVar[tuple[str | None, str | None, str | None]] = contextvars.ContextVar(
     "cinipal_agent_turn_binding",
-    default=(None, None),
+    default=(None, None, None),
 )
 
 
 @contextlib.contextmanager
-def turn_context(org_id: str | None, investigation_id: str | None):
-    """Bind (org_id, investigation_id) for the active run_turn call on this thread."""
-    tok = _turn_binding.set((org_id, investigation_id))
+def turn_context(org_id: str | None, investigation_id: str | None, turn_id: str):
+    """Bind the active turn for token creation and audit events."""
+    tok = _turn_binding.set((org_id, investigation_id, turn_id))
     try:
         yield
     finally:
         _turn_binding.reset(tok)
+
+
+def current_turn_id() -> str | None:
+    return _turn_binding.get()[2]
 
 
 _blocked_reads_provider: Callable[[str, str | None], list[str]] | None = None
@@ -141,7 +145,7 @@ def run_turn(incident_id: str, turn: str, input_obj: dict, on_line: Callable[[di
     for k, v in defaults.items():
         if not env.get(k):
             env[k] = v
-    ctx_org, ctx_inv = _turn_binding.get()
+    ctx_org, ctx_inv, active_turn_id = _turn_binding.get()
     effective_org = org_id or ctx_org
     effective_inv = investigation_id or ctx_inv
     if effective_org and effective_inv:
@@ -149,6 +153,7 @@ def run_turn(incident_id: str, turn: str, input_obj: dict, on_line: Callable[[di
             effective_org,
             effective_inv,
             turn=turn,
+            turn_id=active_turn_id,
             ttl_s=max(int(timeout) + 60, 120),
         )
     elif not env.get("CINIPAL_TOOLS_TOKEN"):

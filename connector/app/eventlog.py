@@ -5,6 +5,7 @@ Each event also writes one append-only audit row (audit.py) with the same id."""
 from . import audit
 from .store import DEFAULT_ORG_ID, MemoryStore
 from .store import action_history as store_action_history
+from .store import audit as store_audit
 from .store import events as store_events
 from .store import retention as store_retention
 from .store import workflows as store_workflows
@@ -71,6 +72,12 @@ class EventLog:
         }
         print(f"event {incident_id} {type_}", flush=True)
         return ev
+
+    def add_audit(self, incident_id: str, type_: str, data: dict, *, investigation_id: str | None) -> None:
+        event = audit.build_event(
+            self.store, self.org_id, incident_id, type_, data, investigation_id=investigation_id
+        )
+        store_audit.insert_audit_events(self.store, [event.to_row()])
 
     def get(self, incident_id: str | None = None) -> list[dict]:
         rows = store_events.list_events(

@@ -9,6 +9,7 @@ from typing import Iterable
 from psycopg.types.json import Jsonb
 
 from .db import now_utc
+from .retention import strip_raw
 
 CANDIDATE_COMPONENTS: tuple[str, ...] = (
     "price-cache",
@@ -712,7 +713,7 @@ def record_investigate_result(
                         "range_start": None,
                         "range_end": None,
                         "result_hash": rhash,
-                        "result": copy.deepcopy(item),
+                        "result": strip_raw(item),
                         "created_at": now,
                     }
                     store.db.evidence[ev_id] = ev_row
@@ -746,7 +747,7 @@ def record_investigate_result(
                 "range_start": None,
                 "range_end": None,
                 "result_hash": summary_hash,
-                "result": copy.deepcopy(body_val),
+                "result": strip_raw(body_val),
                 "created_at": now,
             }
             store.db.evidence[summary_ev_id] = summary_row
@@ -908,7 +909,7 @@ def record_investigate_result(
                         RETURNING id, org_id, investigation_id, source, query_text,
                                   range_start, range_end, result_hash, result, created_at
                         """,
-                        (ev_id, org_id, investigation_id, src, qtext, rhash, Jsonb(item), now),
+                        (ev_id, org_id, investigation_id, src, qtext, rhash, Jsonb(strip_raw(item)), now),
                     ).fetchone()
                     conn.execute(
                         """
@@ -945,7 +946,7 @@ def record_investigate_result(
                 RETURNING id, org_id, investigation_id, source, query_text,
                           range_start, range_end, result_hash, result, created_at
                 """,
-                (summary_ev_id, org_id, investigation_id, summary_hash, Jsonb(body_val), now),
+                (summary_ev_id, org_id, investigation_id, summary_hash, Jsonb(strip_raw(body_val)), now),
             ).fetchone()
             conn.execute(
                 """

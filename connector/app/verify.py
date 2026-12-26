@@ -200,7 +200,7 @@ def gate(store, org_id: str, inv_id: str, body: dict, recorded: dict, rerun, *, 
     }, metadata
 
 
-def seed_replay_evidence(store, org_id: str, inv_id: str) -> None:
+def seed_replay_evidence(store, org_id: str, inv_id: str, *, turn_id: str | None = None) -> None:
     """Supply synthetic read-tool output for the locked investigation replay."""
     path = Path(__file__).with_name("verify_replay.json")
     existing = ledger.list_evidence_by_investigation(store, org_id, inv_id)
@@ -212,16 +212,17 @@ def seed_replay_evidence(store, org_id: str, inv_id: str) -> None:
             "range_start": datetime.fromisoformat("2026-11-29T13:45:00Z"),
             "range_end": datetime.fromisoformat("2026-11-29T14:15:00Z"),
             "result_redacted": fixture["text"],
-        })
+        }, turn_id=turn_id)
 
 
-def _replay_evidence(store, org_id: str, inv_id: str, row: dict, *, original_id=None) -> dict:
+def _replay_evidence(store, org_id: str, inv_id: str, row: dict, *, original_id=None, turn_id=None) -> dict:
     # The fixture is already redacted, just like tool-server output.
     text = row["result_redacted"]
+    body = text.encode()
     return ledger.add_evidence(
         store, org_id, inv_id, source=row["source"], tool=row["tool"], query_text=row["query_text"],
         range_start=row["range_start"], range_end=row["range_end"], result_redacted=text,
-        result_sha256=hashlib.sha256(text.encode()).hexdigest(),
+        turn_id=turn_id, result_bytes=len(body), result_sha256=hashlib.sha256(body).hexdigest(),
         result={"replay_of": original_id} if original_id else {},
     )
 

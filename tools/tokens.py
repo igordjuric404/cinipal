@@ -32,6 +32,8 @@ class TurnTokenClaims:
     jti: str
     iat: int
     exp: int
+    turn_id: str | None = None
+    action_id: str | None = None
 
 
 def token_secret_from_env() -> str:
@@ -60,6 +62,8 @@ def mint_turn_token(
     secret: str | bytes | None = None,
     ttl_s: int = DEFAULT_TOKEN_TTL_S,
     turn: str = "",
+    turn_id: str | None = None,
+    action_id: str | None = None,
     now: float | None = None,
 ) -> str:
     """Create a per-turn bearer token bound to a single org and M01 investigation ID."""
@@ -76,6 +80,8 @@ def mint_turn_token(
         "org_id": clean_org,
         "investigation_id": clean_inv,
         "turn": str(turn or ""),
+        "turn_id": turn_id,
+        "action_id": action_id,
         "jti": str(uuid.uuid4()),
         "iat": issued,
         "exp": issued + int(ttl_s),
@@ -146,6 +152,8 @@ def verify_turn_token(
         jti=jti,
         iat=iat,
         exp=exp,
+        turn_id=str(data.get("turn_id") or jti),
+        action_id=str(data["action_id"]) if data.get("action_id") else None,
     )
 
 
