@@ -31,6 +31,8 @@ from control.store import MemoryAuthStore
 from fastapi.testclient import TestClient
 from test_outbound_audit import FakeResponse, FakeTransport, http_error
 
+pytestmark = pytest.mark.usefixtures("approvers")
+
 MIGRATIONS = Path(__file__).resolve().parents[1] / "db" / "migrations"
 FORBIDDEN_CONTENT_COLS = {"params", "result", "reason", "content", "headers"}
 

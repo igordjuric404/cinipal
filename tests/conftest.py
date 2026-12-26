@@ -7,9 +7,17 @@ import importlib.util
 import pathlib
 import sys
 
+import pytest
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "connector"))
 sys.path.insert(0, str(ROOT / "demo" / "app"))
+
+
+@pytest.fixture
+def approvers(monkeypatch):
+    """Give the fake Slack users who click Approve in the tests the approval right (M02-09)."""
+    monkeypatch.setenv("CINIPAL_ADMIN_SLACK_IDS", "U1,U_MEMBER,U_APPROVER,U_ADMIN,U_ADMIN2,U-ALICE")
 
 
 def load_oracle():

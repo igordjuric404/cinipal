@@ -19,6 +19,10 @@ class OrdersSyncPlugin(ConnectorPlugin):
     """Verify and describe the synthetic Acme orders-sync/payment-webhook service."""
 
     plugin_id = "orders-sync"
+    scope_text = (
+        "Network access to the service: GET /healthz (read) and POST /admin/fix/* (write). "
+        "The service has no roles or token scopes."
+    )
     config_schema: Mapping[str, Any] = {
         "type": "object",
         "required": ["base_url"],

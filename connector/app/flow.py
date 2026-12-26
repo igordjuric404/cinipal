@@ -36,7 +36,7 @@ from tools.registry import (
 )
 
 from . import agent as agent_mod
-from . import agent, audit, budget, calls, caps, causal, kb, limits, metering, parallel_tests
+from . import access, agent, audit, budget, calls, caps, causal, kb, limits, metering, parallel_tests
 from . import messages as M
 from .actor import ActorResult
 from .agent import run_turn, turn_context
@@ -587,6 +587,9 @@ class Flow:
     def _not_linked_message(self, reason: str, *, action: str = "approve actions") -> str:
         if reason == "account_disabled":
             return f"Your Cinipal account is disabled. Sign in or contact an admin to {action}."
+        if reason == "no_approval_right":
+            return (f"You do not have the approval right, so you cannot {action}. "
+                    "Ask the operator to add your Slack user ID to `CINIPAL_ADMIN_SLACK_IDS`.")
         return (
             "Your Slack account is not linked to a Cinipal user. "
             f"Sign in to the web app to get a link code, then run `/cinipal link <code>` to {action}."
@@ -1720,6 +1723,8 @@ class Flow:
         if actor is not None and actor.is_bot:
             print("click ignored: bot actor refused", flush=True)
             return
+        if actor is None:
+            actor = access.approval_actor(user_id)
         if approve:
             approve_check = self._check_policy(
                 "approve",
@@ -1727,13 +1732,13 @@ class Flow:
                 cid=p["channel"],
                 inv_id=p.get("investigation_id"),
                 task_id=p.get("investigation_id"),
-                actor=actor if actor is not None else user_id,
+                actor=actor,
                 stored_permission=p.get("frozen_permission"),
                 approval_record=row,
                 log_event=False,
             )
             if approve_check.denied:
-                if actor is not None and (not actor.has_role() or not actor.can_approve):
+                if not actor.has_role() or not actor.can_approve:
                     self.ephemeral(
                         p["channel"], user_id, self._refusal_message(actor, action="approve actions")
                     )
@@ -1776,7 +1781,7 @@ class Flow:
                 },
                 investigation_id=p.get("investigation_id"),
             )
-        elif actor is not None and (not actor.has_role() or not actor.can_approve):
+        elif not actor.has_role() or not actor.can_approve:
             reason = actor.reason or ("role_denied" if actor.mapped else "not_linked")
             self.ephemeral(p["channel"], user_id, self._refusal_message(actor, action="approve actions"))
             self.events.add(
@@ -1862,12 +1867,12 @@ class Flow:
             org_id=self.org_id, send=self.outbound.request, is_approved=self._is_approved_action,
         )
 
-    def _run_actor(self, user_id: str) -> str | ActorResult:
+    def _run_actor(self, user_id: str) -> ActorResult:
         """The approver's identity and role as they are now; unresolved identity grants nothing."""
         if not user_id:
             return ActorResult(mapped=False, is_bot=False, reason="missing_actor")
         if self.actor_client is None:
-            return user_id
+            return access.approval_actor(user_id)
         _user, actor, why = self.resolve_slack_actor(user_id)
         if actor is None:
             print(f"approver not resolved before the run: {why}", flush=True)

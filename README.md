@@ -66,6 +66,7 @@ Nothing else is installed on the host. All Python runs in containers.
    | `STANDIN_SLACK_BOT_TOKEN` | the stand-in's bot token |
    | `CURSOR_API_KEY` | from step 4 |
    | `CINIPAL_KEK_FILE` | path to a 32-byte key file outside the repo, mode 600 (`openssl rand -base64 32`) |
+   | `CINIPAL_ADMIN_SLACK_IDS` | your Slack user ID; only the people listed here can Approve or Deny a fix |
 
    The other keys have working defaults (commented out in `.env.example`).
 6. **Check the setup:** `make preflight`. It checks the tokens, scopes, Socket Mode and the Claude token.

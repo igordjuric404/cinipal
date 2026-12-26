@@ -81,6 +81,7 @@ def check_action_history(store) -> str | None:
     slack.users_info.return_value = {"user": {"is_bot": False, "real_name": "Synthetic"}}
     flow = flow_mod.Flow(slack, "UBOT", "BBOT", eventlog.EventLog(store=store), store=store)
     flow.agent_turn = MagicMock(return_value=None)
+    os.environ["CINIPAL_ADMIN_SLACK_IDS"] = "U1"
 
     def transport(req, timeout):
         resp = io.BytesIO(PLANTED_FULL_RESULT.encode())

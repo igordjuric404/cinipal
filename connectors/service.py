@@ -15,6 +15,7 @@ from .base import (
     SecretValues,
     redact_with_secrets,
     validate_plugin_config,
+    validate_plugin_scope,
 )
 from .plugins import built_in_plugins
 from .store import ConnectionRecord, ConnectionStoreBase, normalize_environments
@@ -117,6 +118,7 @@ class ConnectionService:
         plugin = self.plugin_for(plugin_id)
         try:
             validate_plugin_config(plugin, config)
+            validate_plugin_scope(plugin)
         except ConfigValidationError as exc:
             raise ConnectionValidationError(str(exc)) from exc
         return clean_name, envs, plugin, normalize_credentials(credentials)
@@ -159,6 +161,7 @@ class ConnectionService:
                 envs,
                 config,
                 write_enabled=bool(write_enabled) if write_enabled is not None else False,
+                scope_text=plugin.scope_text,
             )
         else:
             connection = self.connections.update_connection(
@@ -170,6 +173,7 @@ class ConnectionService:
                 config=config,
                 status="unverified",
                 write_enabled=write_enabled,
+                scope_text=plugin.scope_text,
             )
 
         previous_active = {

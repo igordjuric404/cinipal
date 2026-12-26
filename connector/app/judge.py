@@ -253,7 +253,7 @@ def start_message(state: dict, settings: dict, bot_user_id: str = "") -> tuple[s
         ":test_tube: *Start a fake incident*",
         "Press the button to start a random fake incident on the Acme demo shop (all data is fictional). "
         "Within about a minute an alert fires and an `inc-` channel opens. Cinipal investigates it there, "
-        "shows the cause with evidence, and proposes a fix that anyone can approve. "
+        "shows the cause with evidence, and proposes a fix for an approver to decide. "
         f"You can also ask it questions there with {bot}.",
         f"_One fake incident at a time. After each one, the button waits {minutes_text(settings['cooldown_s'])}. "
         f"At most {settings['daily_cap']} a day._",

@@ -54,6 +54,40 @@ Store the exact scope or role each integration needs, and check that the Slack a
 - Cross-epic: M04 adds the UI for the scope text.
 - Team level excluded (no enterprise features).
 
+### Slack scope review (REQ-DEP-228)
+
+Checked `slack/cinipal.manifest.yaml` against the Web API calls and event handlers in `connector/`. No scope
+reaches a connected system. Reading what the mention and alert flows need is an exception to "posting results
+only" (D8). The manifest is unchanged: removing scopes needs a reinstall by the workspace admin.
+
+| Scope | Verdict | Why |
+|---|---|---|
+| `app_mentions:read` | done | read exception: the `@Cinipal` question |
+| `channels:read` | done | read exception: finds `#incidents` and incident channel names |
+| `channels:join` | done | joins a channel to post in it |
+| `channels:history` | done | read exception: alert and incident channel messages |
+| `channels:write.topic` | follow-up | only the stand-in app sets topics; remove |
+| `groups:read` | follow-up | incident channels are public; keep only if private channels are supported |
+| `groups:history` | follow-up | same as `groups:read`; remove with `message.groups` |
+| `im:read` | follow-up | no DM feature; remove |
+| `im:history` | follow-up | no DM feature; remove with `message.im` |
+| `im:write` | follow-up | the bot opens no DM; remove |
+| `mpim:read` | follow-up | no group DM feature; remove |
+| `mpim:history` | follow-up | no group DM feature; remove |
+| `chat:write` | done | posting results |
+| `chat:write.public` | done | posting results; could go, the bot joins before it posts |
+| `commands` | done | `/cinipal`; a request to the bot, reads no workspace data |
+| `reactions:write` | follow-up | no call uses it; remove |
+| `reactions:read` | follow-up | no handler for `reaction_added`; remove both |
+| `pins:write` | done | pins the bot's own messages (status, judge button) |
+| `pins:read` | done | finds those pins |
+| `files:write` | follow-up | no file upload; remove |
+| `files:read` | follow-up | no call reads files; remove |
+| `links:read` | follow-up | no `link_shared` handler; remove |
+| `links:write` | follow-up | no unfurls; remove |
+| `users:read` | done | read exception: `users.info` refuses bots |
+| `users:read.email` | done | read exception: matches a Slack user to a web app account |
+
 ## Excluded (enterprise)
 
 Removed on 2026-12-15: the owner does not want enterprise features. Not built.

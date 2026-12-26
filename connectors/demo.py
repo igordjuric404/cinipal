@@ -7,6 +7,7 @@ from collections.abc import Mapping
 
 from tools.registry import AGENT_READ_TOOLS, DEMO_CONNECTION_IDS
 
+from .orders_sync import OrdersSyncPlugin
 from .store import ConnectionConflictError, ConnectionRecord, ConnectionStoreBase, PostgresConnectionStore
 
 DEFAULT_ORDERS_SYNC_URL = "http://orders-sync:8080"
@@ -20,13 +21,15 @@ def demo_writes_enabled(env: Mapping[str, str] | None = None) -> bool:
 
 
 def _ensure_connection(store: ConnectionStoreBase, org_id: str, connection_id: str, name: str,
-                       plugin: str, config: dict) -> ConnectionRecord:
+                       plugin: str, config: dict,
+                       scope_text: str = "") -> ConnectionRecord:
     existing = store.get_connection(connection_id, org_id=org_id)
     if existing is not None:
         return existing
     try:
         return store.create_connection(
             org_id, name, plugin, (), config, write_enabled=False, connection_id=connection_id,
+            scope_text=scope_text,
         )
     except ConnectionConflictError:
         raced = store.get_connection(connection_id, org_id=org_id)
@@ -42,20 +45,22 @@ def ensure_demo_connections(
 ) -> list[ConnectionRecord]:
     """Create the fixed-id demo connection rows once.
 
-    Existing rows are left as they are, except that demo mode (D22) grants them write access.
+    Existing rows are left as they are, except that the plugin's current scope text is written
+    and demo mode (D22) grants them write access.
     """
     url = (base_url or os.environ.get("ORDERS_SYNC_URL") or DEFAULT_ORDERS_SYNC_URL).rstrip("/")
     rows = [
         _ensure_connection(store, org_id, connection_id, service, "orders-sync",
-                           {"base_url": url, "timeout_s": 5})
+                           {"base_url": url, "timeout_s": 5}, OrdersSyncPlugin.scope_text)
         for service, connection_id in sorted(DEMO_CONNECTION_IDS.items())
     ]
-    if not demo_writes_enabled():
-        return rows
+    writes = demo_writes_enabled()
     return [
-        row if row.write_enabled else store.update_connection(
+        row if row.scope_text == OrdersSyncPlugin.scope_text and (row.write_enabled or not writes)
+        else store.update_connection(
             row.id, org_id, name=row.name, plugin=row.plugin, environments=row.environments,
-            config=row.config, status=row.status, write_enabled=True,
+            config=row.config, status=row.status, write_enabled=True if writes else None,
+            scope_text=OrdersSyncPlugin.scope_text,
         )
         for row in rows
     ]

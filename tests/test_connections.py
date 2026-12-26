@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 from app.store import PostgresStore, migrate
 from common.crypto import EnvelopeCrypto, LocalFileKekProvider
 from connectors import OrdersSyncPlugin, validate_json_schema, validate_schema_document
-from connectors.base import ConnectorPlugin, HealthResult, SecretValues
+from connectors.base import ConnectorPlugin, HealthResult, SecretValues, ToolDef
 from connectors.demo import ensure_builtin_connections, ensure_builtin_connections_for_store, ensure_demo_connections
 from connectors.service import ConnectionService, ConnectionValidationError
 from connectors.store import (
@@ -309,6 +309,44 @@ def test_migration_contains_connections_destinations_health_and_foreign_keys():
     assert "foreign key (connection_id) references connections(id)" in compact
 
 
+class UnscopedWritePlugin(FakePlugin):
+    def tools(self):
+        return [ToolDef(name="drop_queue", description="", input_schema={"type": "object"}, kind="write")]
+
+
+def test_write_capable_plugin_without_scope_text_fails_validation():
+    service, connections, _secrets, fake = make_service()
+    service.plugins["fake"] = UnscopedWritePlugin(connections)
+
+    with pytest.raises(ConnectionValidationError, match="no scope_text"):
+        service.save(ORG, **save_kwargs())
+    assert connections.list_connections(ORG) == []
+
+    service.plugins["fake"].scope_text = "role: queue-operator"
+    assert service.save(ORG, **save_kwargs()).connection.scope_text == "role: queue-operator"
+
+
+def test_demo_connection_seed_writes_the_plugin_scope_text_on_old_rows(monkeypatch):
+    monkeypatch.delenv("CINIPAL_DEMO_MODE", raising=False)
+    connections = InMemoryConnectionStore()
+    first = ensure_demo_connections(connections, ORG, "http://orders-sync:8080")
+    assert [row.scope_text for row in first] == [OrdersSyncPlugin.scope_text] * 2
+    for row in first:
+        connections.update_connection(row.id, ORG, name=row.name, plugin=row.plugin,
+                                      environments=row.environments, config=row.config,
+                                      status="healthy", scope_text="")
+
+    again = ensure_demo_connections(connections, ORG, "http://orders-sync:8080")
+
+    assert [(row.scope_text, row.status) for row in again] == [(OrdersSyncPlugin.scope_text, "healthy")] * 2
+
+
+def test_migration_adds_connection_scope_text():
+    sql = open("db/migrations/0209_connection_scope_text.sql", encoding="utf-8").read().lower()
+
+    assert "add column if not exists scope_text text not null default ''" in " ".join(sql.split())
+
+
 def _signed_in_client(app, email: str, password: str) -> TestClient:
     client = TestClient(app, base_url="http://localhost:3100", follow_redirects=False)
     assert client.get("/auth/providers").status_code == 200
@@ -328,7 +366,8 @@ def _post_json(client: TestClient, path: str, body: dict):
 
 def test_connections_api_lists_status_and_health_without_secret_values(tmp_path, caplog):
     (tmp_path / "index.html").write_text("<title>Cinipal</title>")
-    service, connections, secrets, _plugin = make_service()
+    service, connections, secrets, plugin = make_service()
+    plugin.scope_text = "role: fake-reader"
     auth_store = MemoryAuthStore()
     auth_store.set_org_sign_in(ORG, local_sign_in_enabled=True)
     settings = Settings(public_url="http://localhost:3100", dev_insecure_cookies=True, web_dist=tmp_path)
@@ -362,6 +401,14 @@ def test_connections_api_lists_status_and_health_without_secret_values(tmp_path,
     assert GOOD_SECRET not in created.text
     assert GOOD_SECRET not in caplog.text
 
+    one = admin.get(f"/connections/{created_body['id']}")
+    assert one.status_code == 200, one.text
+    assert one.json()["scope_text"] == "role: fake-reader"
+    assert one.json()["last_health"]["ok"] is True
+    assert GOOD_SECRET not in one.text
+    assert admin.get("/connections/00000000-0000-0000-0000-000000000000").status_code == 404
+    assert admin.get("/connections/not-a-uuid").status_code == 400
+
     listed = admin.get("/api/v1/connections")
     assert listed.status_code == 200
     items = listed.json()["items"]
@@ -372,6 +419,7 @@ def test_connections_api_lists_status_and_health_without_secret_values(tmp_path,
     assert GOOD_SECRET not in listed.text
 
     member = _signed_in_client(app, "member@example.test", "member-pass-1234")
+    assert member.get(f"/connections/{created_body['id']}").status_code == 403
     destination_path = f"/api/v1/connections/{created_body['id']}/destinations"
     assert _post_json(member, destination_path, {"url": "https://fake.example"}).status_code == 403
     destination = _post_json(admin, destination_path, {"url": "https://fake.example"})

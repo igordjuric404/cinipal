@@ -158,6 +158,21 @@ def list_connections(request: Request, user: User = Depends(require("connections
     return {"items": items, "next_cursor": None}
 
 
+@router.get("/{connection_id}")
+def get_connection(connection_id: str, request: Request,
+                   user: User = Depends(require("connections.manage"))):
+    """One connection with its scope text and latest health; never credentials."""
+    store = _connection_store(request)
+    try:
+        normalized_id = str(uuid.UUID(connection_id))
+    except ValueError:
+        raise ApiError(ErrorCode.invalid_argument, "Invalid connection id.") from None
+    row = store.get_connection(normalized_id, org_id=user.org_id)
+    if row is None:
+        raise ApiError(ErrorCode.not_found, "Connection not found.")
+    return _serialize_connection(row, store.latest_health(user.org_id, row.id))
+
+
 @router.post("/{connection_id}/rotate")
 def rotate_connection(connection_id: str, body: RotateConnectionRequest, request: Request,
                       user: User = Depends(require("connections.manage"))):
