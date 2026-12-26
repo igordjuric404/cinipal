@@ -702,11 +702,31 @@ def check(
     if approval_record is not None:
         args = action_args or {}
         sent = args_hash(args.get("action"), args.get("target"), args.get("params"))
-        if not action_args or approval_record.get("args_hash") != sent:
+        frozen = approval_record.get("args", args)
+        frozen_hash = args_hash(frozen.get("action"), frozen.get("target"), frozen.get("params"))
+        if not action_args or approval_record.get("args_hash") != sent or frozen_hash != sent:
             return _emit(
                 CheckResult(
                     decision=PolicyDecision.DENY,
                     reason="args_hash_mismatch",
+                    stage=parsed_stage,
+                    tool_id=display_tool,
+                    org_id=cleaned_org,
+                    task_id=cleaned_task,
+                    permission=perm,
+                    tool_kind=tool_kind,
+                    actor_id=actor_id,
+                )
+            )
+        if approval_record.get("connection_id") and (
+            record is None
+            or record.id != approval_record.get("tool_id")
+            or record.connection_id != approval_record["connection_id"]
+        ):
+            return _emit(
+                CheckResult(
+                    decision=PolicyDecision.DENY,
+                    reason="approval_tool_mismatch",
                     stage=parsed_stage,
                     tool_id=display_tool,
                     org_id=cleaned_org,

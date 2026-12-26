@@ -7,6 +7,8 @@ import pathlib
 import subprocess
 from unittest import mock
 
+import pytest
+
 from connector.app import agent
 from tools.tokens import verify_turn_token
 
@@ -122,3 +124,37 @@ def test_run_turn_mints_investigation_bound_turn_token():
     assert claims.org_id == org_id
     assert claims.investigation_id == inv_id
     assert claims.turn == "investigate"
+
+
+@pytest.mark.parametrize("turn", ["investigate", "verify", "ask", "runbook", "review"])
+def test_agent_docker_command_has_no_connector_credentials(turn: str):
+    """M17-03 (REQ-DEP-201): agent container launch env never includes connector credentials."""
+    forbidden = {
+        "AWS_ACCESS_KEY_ID",
+        "AWS_SECRET_ACCESS_KEY",
+        "AWS_SESSION_TOKEN",
+        "DD_API_KEY",
+        "DD_APP_KEY",
+        "DATADOG_API_KEY",
+        "SENTRY_AUTH_TOKEN",
+        "GITHUB_TOKEN",
+        "GH_TOKEN",
+        "GRAFANA_TOKEN",
+        "GRAFANA_API_KEY",
+        "KUBECONFIG",
+        "DATABASE_URL",
+        "POSTGRES_PASSWORD",
+        "SLACK_BOT_TOKEN",
+        "SLACK_APP_TOKEN",
+        "PAGERDUTY_API_KEY",
+        "OPSGENIE_API_KEY",
+    }
+    cmd = agent.docker_command("C123", turn, f"cinipal-agent-C123-{turn}")
+    env_names = set()
+    for idx, arg in enumerate(cmd):
+        if arg == "-e" and idx + 1 < len(cmd):
+            env_names.add(cmd[idx + 1].split("=", 1)[0])
+        elif arg.startswith("-e") and len(arg) > 2:
+            env_names.add(arg[2:].split("=", 1)[0])
+    assert sorted(env_names & forbidden) == []
+    assert "CINIPAL_TOOLS_TOKEN" in env_names

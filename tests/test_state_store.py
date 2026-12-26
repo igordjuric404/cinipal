@@ -259,9 +259,10 @@ def test_pending_proposal_survives_flow_restart_and_approve_reaches_executor():
     evlog2 = EventLog("/tmp/unused-events.jsonl", store=store2)
     flow2 = Flow(client, "UBOT", "BBOT", evlog2, store=store2)
 
-    assert "prop-deadbeef1234" in flow2.proposals
-    assert flow2.proposals["prop-deadbeef1234"]["state"] == "pending"
-    assert flow2.proposals["prop-deadbeef1234"]["plan"] == M.fix_plan({"action": "rebuild_price_cache", "params": {}})
+    row = proposals.get_proposal(flow2.store, DEFAULT_ORG_ID, "prop-deadbeef1234")
+    assert row is not None
+    assert row["state"] == "pending"
+    assert flow2._proposal_entry(row)["plan"] == M.fix_plan({"action": "rebuild_price_cache", "params": {}})
 
     executed_calls = []
     flow2.execute = lambda cid, p, pid, uid: executed_calls.append((cid, pid, uid, p["plan"]["path"]))

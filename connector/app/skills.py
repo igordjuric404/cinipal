@@ -15,6 +15,9 @@ ENTRY_FILE = "SKILL.md"
 NAME_MAX = 64
 DESCRIPTION_MAX = 1024
 FILE_MAX_BYTES = 10 * 1024 * 1024
+DISCOVERY_LIMIT = 200
+BODY_READ_LIMIT = 20000  # characters; the same read cap as the KB file reader
+TRUNCATION_MARKER = "\n\n[... SKILL.md body truncated at 20000 characters ...]\n"
 FRONT_MATTER_MAX = 64 * 1024  # characters
 PATH_MAX_BYTES = 900
 SEGMENT_MAX_BYTES = 255
@@ -180,5 +183,33 @@ class SkillStore:
         return row["body"] if row and row["status"] == repo.PUBLISHED else None
 
     def discovery(self) -> list[tuple[str, str]]:
-        """[(name, description)] of the published skills, by name."""
-        return repo.list_published(self.store, self.org_id)
+        """[(name, description)] of at most DISCOVERY_LIMIT published skills, most recently used first."""
+        return repo.list_published(self.store, self.org_id, limit=DISCOVERY_LIMIT)
+
+    def discovery_block(self) -> dict:
+        """The progressive-disclosure discovery block for one agent turn: names and descriptions only."""
+        return {
+            "title": "Available skills",
+            "skills": [{"name": name, "description": description} for name, description in self.discovery()],
+        }
+
+    def is_published(self, name: str) -> bool:
+        try:
+            validate_name(name)
+        except SkillInvalid:
+            return False
+        return repo.is_published(self.store, self.org_id, name)
+
+    def read_body(self, name: str) -> str | None:
+        """The body an agent may load, capped at BODY_READ_LIMIT characters with a clear marker.
+
+        Only SKILL.md's Markdown body is returned. Supporting files of the skill folder are never read.
+        """
+        validate_name(name)
+        body = self.body(name)
+        if body is None or len(body) <= BODY_READ_LIMIT:
+            return body
+        return body[: BODY_READ_LIMIT - len(TRUNCATION_MARKER)] + TRUNCATION_MARKER
+
+    def mark_used(self, name: str) -> None:
+        repo.mark_used(self.store, self.org_id, name)

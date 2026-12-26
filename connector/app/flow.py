@@ -32,6 +32,7 @@ from tools.registry import (
     ToolKind,
     ToolPermission,
     demo_connection_id,
+    demo_fix_risk_level,
     registry_for_store,
     seed_builtin_tools,
 )
@@ -55,6 +56,8 @@ from .policy import (
 )
 from .roles import Communicator
 from .runbook import Runbooks
+from .skill_activation import skill_names_in_stream_line
+from .skills import SkillStore
 from .store import DEFAULT_ORG_ID, InvalidSessionTransitionError, StaleWorkerError
 from .store import action_history as store_action_history
 from .store import alerts as store_alerts
@@ -183,7 +186,6 @@ class Flow:
         self.sessions: dict[str, str] = {}  # channel id -> agent session id
         self.session_owners: dict[str, str] = {}  # channel id -> owner_user_id
         self.session_owner_labels: dict[str, str] = {}  # channel id -> human-readable owner label
-        self.proposals: dict[str, dict] = {}  # proposal id -> {state, channel, ts, fix, plan, investigation_id}
         self.workflow = WorkflowRuntime(self.store, self.org_id, flow=self)
         self.tasks = TaskManager(self)  # M01-04: work that outlives a restart
         self.names: dict[str, str] = {}  # channel id -> channel name
@@ -205,6 +207,7 @@ class Flow:
         self.restore()
         self.runbooks = Runbooks(self)  # feature B: the runbook draft after "Recovered"
         self.knowledge_proposals = KnowledgeProposals(self)  # M10-03: doc/guidance/memory proposals
+        self.skills = SkillStore(self.store, org_id)
         self.feedback = FeedbackHandler(self)  # M10-13: thumbs feedback on reports and answers
         self.issues = Issues(self)
         self.communicator = Communicator(update_fn=self.update_quiet)
@@ -248,17 +251,21 @@ class Flow:
         return budget.check_and_take(self.store, self.org_id, cls, now=now)
     def _proposal_entry(self, row: dict) -> dict:
         fix = {
-            "action": row["action"],
-            "target": row["target"],
-            "params": row["params"],
+            **row["args"],
             "reason": row["reason"],
+            "risk_level": row["risk_level"],
+            "duration": row["duration_estimate"],
+            "revertible": row["revertible"],
+            "revert_plan": row["revert_plan"],
+            "expected_outcome": row["expected_outcome"],
+            "evidence": row["evidence"],
         }
         return {
             "state": row["state"],
             "channel": row["slack_channel_id"],
             "ts": row["slack_ts"],
             "fix": fix,
-            "plan": M.fix_plan(fix),
+            "plan": {**M.fix_plan(fix), "params": row["args"]["params"]},
             "investigation_id": row["investigation_id"],
             "frozen_permission": row.get("frozen_permission"),
         }
@@ -314,7 +321,7 @@ class Flow:
             print(f"session transition skipped ({inv_id} -> {next_status}): {e}", flush=True)
 
     def restore(self) -> None:
-        """After a restart: restore investigations, sessions, proposals and handled mentions from Postgres."""
+        """After a restart: restore investigations, sessions and handled mentions from Postgres."""
         inv_to_slack: dict[str, tuple[str, str]] = {}
         for inv in store_investigations.list_investigations(self.store, self.org_id):
             cid = inv.get("slack_channel_id")
@@ -336,9 +343,6 @@ class Flow:
                     self.sessions[cid] = agent_sid
                 if owner_uid and (tts == "" or cid not in self.session_owners):
                     self.session_owners[cid] = owner_uid
-
-        for prop in store_proposals.list_proposals(self.store, self.org_id):
-            self.proposals[prop["id"]] = self._proposal_entry(prop)
 
         table_setting_channels: set[str] = set()
         for row in store_channel_settings.list_channel_settings(self.store, self.org_id):
@@ -402,7 +406,7 @@ class Flow:
 
         print(
             f"restored from Postgres: {len(self.sessions)} sessions, "
-            f"{len(self.proposals)} proposals, {len(self.asked)} mentions, "
+            f"{len(self.asked)} mentions, "
             f"{len(self.channel_settings)} channel settings, "
             f"{len(self.tasks.list(states=store_tasks.OPEN_STATES))} open tasks",
             flush=True,
@@ -670,6 +674,75 @@ class Flow:
     def start(self, target, *args) -> None:
         threading.Thread(target=target, args=args, daemon=True).start()
 
+    # ---------- progressive skill discovery (M10-07) ----------
+
+    def skill_discovery_block(self) -> dict:
+        """A fresh per-turn snapshot of the published skill discovery list.
+
+        The list is capped at 200 skills (a plan choice): the most recently used skills first,
+        then by name. A failure of the knowledge store must not stop an incident turn.
+        """
+        try:
+            return self.skills.discovery_block()
+        except Exception as e:
+            print(f"skill discovery failed: {M.redact(e)}", flush=True)
+            return {"title": "Available skills", "skills": []}
+
+    def alert_name_for_investigation(self, cid: str, investigation_id: str | None) -> str | None:
+        """The alert rule of the investigation, for follow-up turns and skill telemetry."""
+        try:
+            rows = store_events.list_events(
+                self.store,
+                self.org_id,
+                incident_id=cid,
+                investigation_id=investigation_id,
+                event_type="investigate_input",
+            )
+            if not rows and investigation_id is not None:
+                rows = store_events.list_events(
+                    self.store,
+                    self.org_id,
+                    incident_id=cid,
+                    event_type="investigate_input",
+                )
+            for row in reversed(rows):
+                rule = (row.get("data") or {}).get("alert_rule")
+                if rule:
+                    return rule
+        except Exception as e:
+            print(f"skill alert-name lookup failed: {M.redact(e)}", flush=True)
+        return None
+
+    def record_skill_invocations(
+        self,
+        cid: str,
+        turn: str,
+        stream_obj: dict,
+        input_obj: dict,
+        investigation_id: str | None,
+    ) -> None:
+        """Write one `skill_invoked` event for each published skill activation in a stream line."""
+        for skill_name in skill_names_in_stream_line(stream_obj):
+            try:
+                if not self.skills.is_published(skill_name):
+                    continue
+                at = now_iso()
+                self.events.add(
+                    cid,
+                    "skill_invoked",
+                    {
+                        "skill_name": skill_name,
+                        "investigation_id": investigation_id,
+                        "alert_name": input_obj.get("alert_name"),
+                        "turn": turn,
+                        "at": at,
+                    },
+                    investigation_id=investigation_id,
+                )
+                self.skills.mark_used(skill_name)
+            except Exception as e:
+                print(f"skill invocation event failed for {skill_name}: {M.redact(e)}", flush=True)
+
     # ---------- durable per-investigation workflow queue (M01-02 / DBOS) ----------
 
     def next_container(
@@ -790,6 +863,10 @@ class Flow:
                     meter = None
 
                 def _on_line(obj: dict, n: str = attempt_name, m: metering.TurnMeter | None = meter) -> None:
+                    try:
+                        self.record_skill_invocations(cid, turn, obj, input_obj, resolved_inv_id)
+                    except Exception as e:
+                        print(f"skill invocation scan failed: {M.redact(e)}", flush=True)
                     if m is not None:
                         try:
                             m.on_line(obj)
@@ -1255,12 +1332,16 @@ class Flow:
             "alert_text": alert_text,
             "started_at": now_iso(),
             "available_actions": available_actions,
+            "available_skills": self.skill_discovery_block(),
         }
+        alert_name = kb.alert_rule_from_text(alert_text)
+        if alert_name:
+            input_obj["alert_name"] = alert_name
         linked_runbook = self.linked_runbook_input(alert_text)
         if linked_runbook:
             input_obj["linked_runbook"] = linked_runbook
         self.events.add(cid, "investigate_input", {
-            "alert_rule": kb.alert_rule_from_text(alert_text),
+            "alert_rule": alert_name,
             "linked_runbook_path": linked_runbook.get("path") if linked_runbook else None,
             "linked_runbook_text": linked_runbook.get("text") if linked_runbook else "",
         }, investigation_id=inv_id)
@@ -1276,7 +1357,7 @@ class Flow:
                     print(f"the investigate-failed callback failed: {M.redact(e)}", flush=True)
             return {"ok": False}
         self._transition_session(inv_id, "idle")
-        return {"ok": True, "body": result.get("result") or {}}
+        return {"ok": True, "body": result.get("result") or {}, "turn_id": step_run.get("id")}
 
     def run_hypothesis_tests(
         self,
@@ -1389,6 +1470,7 @@ class Flow:
                 "body": body,
                 "rc_ts": rc_ts,
                 "rc_message": list(rc_message),
+                "session_id": session_row_id,
                 "fix_target_mismatch": causal_check.fix_target_mismatch,
             }
         except Exception as e:
@@ -1450,6 +1532,42 @@ class Flow:
                     investigation_id=inv_id,
                 )
                 frozen_perm = req_check.permission
+            if plan["runnable"]:
+                tool = self._resolve_tool_for_plan(plan)
+                investigation = store_investigations.get_investigation(self.store, self.org_id, inv_id) or {}
+                evidence = self._proposal_evidence(cid, inv_id, rc_info.get("rc_ts"))
+                with self.lock:
+                    ended = self.ended_channels.get(cid)
+                    row = store_proposals.create_proposal(
+                        self.store,
+                        self.org_id,
+                        proposal_id=proposal_id,
+                        investigation_id=inv_id,
+                        slack_channel_id=cid,
+                        slack_ts="",
+                        action=plan["action"],
+                        target=plan["service"],
+                        params=plan["params"],
+                        reason=str(fix.get("reason") or ""),
+                        state="ended" if ended else "pending",
+                        frozen_permission=frozen_perm.value if frozen_perm is not None else None,
+                        tool_id=getattr(tool, "id", plan["action"]),
+                        connection_id=getattr(tool, "connection_id", None),
+                        evidence=evidence,
+                        source=investigation.get("alert_record_id") or cid,
+                        expected_outcome=fix.get("expected_outcome"),
+                        risk_level=demo_fix_risk_level(plan["action"], fix.get("risk_level")),
+                        duration_estimate=fix.get("duration"),
+                        revertible=fix.get("revertible"),
+                        revert_plan=fix.get("revert_plan"),
+                        requested_by={
+                            "turn_id": rc_info.get("turn_id"),
+                            "session_id": rc_info.get("session_id"),
+                        },
+                    )
+                    if not ended:
+                        self.tasks.park_fix(cid, inv_id, proposal_id)
+                fix = self._proposal_entry(row)["fix"]
             ts = self.post_for_investigation(
                 cid,
                 inv_id,
@@ -1462,32 +1580,11 @@ class Flow:
                 proactive=True,
             )
             late = None
-            if plan["runnable"]:
+            if plan["runnable"] and ts:
                 with self.lock:
                     late = None if ended else self.ended_channels.get(cid)  # ended while posting
-                    prop_state = "ended" if ended or late else "pending"
-                    self.proposals[proposal_id] = {
-                        "state": prop_state, "channel": cid, "ts": ts or "", "fix": fix, "plan": plan,
-                        "investigation_id": inv_id,
-                        "frozen_permission": frozen_perm.value if frozen_perm is not None else None,
-                    }
-                store_proposals.create_proposal(
-                    self.store,
-                    self.org_id,
-                    proposal_id=proposal_id,
-                    investigation_id=inv_id,
-                    slack_channel_id=cid,
-                    slack_ts=ts or "",
-                    action=str(fix.get("action") or ""),
-                    target=str(plan["service"] or fix.get("target") or ""),
-                    params=plan["params"],
-                    reason=str(fix.get("reason") or ""),
-                    state=prop_state,
-                    frozen_permission=frozen_perm.value if frozen_perm is not None else None,
-                )
-                if prop_state == "pending":
-                    self.tasks.park_fix(cid, inv_id, proposal_id)
-                if late and ts:
+                    row = store_proposals.set_card_ts(self.store, self.org_id, proposal_id, ts)
+                if late and row and row["state"] == "ended":
                     self.update_quiet(
                         cid,
                         ts,
@@ -1520,6 +1617,21 @@ class Flow:
         if rc_tuple is not None:
             self.issues.after_root_cause(cid, inv_id, body, rc_info.get("rc_ts"), rc_tuple)
         return {"ok": True, "proposal_id": proposal_id}
+
+    def _proposal_evidence(self, cid: str, inv_id: str, rc_ts: str | None) -> list[dict]:
+        link = f"https://app.slack.com/archives/{cid}/p{rc_ts.replace('.', '')}" if rc_ts else None
+        return [
+            {
+                "id": row["id"],
+                "query": M.redact(row["query_text"]),
+                "range_start": row["range_start"].isoformat() if row["range_start"] else None,
+                "range_end": row["range_end"].isoformat() if row["range_end"] else None,
+                "result_hash": row["result_hash"],
+                "citation_url": link,
+            }
+            for row in store_ledger.list_evidence_by_investigation(self.store, self.org_id, inv_id)
+            if not row["refused"] and row["query_text"] and row["result_hash"]
+        ]
 
     def agent_turn(
         self,
@@ -1618,13 +1730,12 @@ class Flow:
         text = M.RESET_TEXT if reset else M.ENDED_TEXT
         with self.lock:
             self.ended_channels[cid] = text
-            stale = [(pid, p) for pid, p in self.proposals.items() if p["channel"] == cid and p["state"] == "pending"]
-            for _, p in stale:
-                p["state"] = "ended"
-        for row in store_proposals.end_pending_for_channel(self.store, self.org_id, cid):
+            stale = store_proposals.end_pending_for_channel(self.store, self.org_id, cid)
+        for row in stale:
             self.tasks.closed(row["id"], "ended")
-        for pid, p in stale:
-            self.update_quiet(cid, p["ts"], M.fix_proposal_message(p["fix"], pid, f"*{text}*"))
+            p = self._proposal_entry(row)
+            if p["ts"]:
+                self.update_quiet(cid, p["ts"], M.fix_proposal_message(p["fix"], row["id"], f"*{text}*"))
         self.events.add(cid, "proposals_ended", {"reset": reset, "pending_proposals": len(stale)})
 
     def _resolve_tool_for_plan(self, plan: dict):
@@ -1713,10 +1824,9 @@ class Flow:
 
     def _ended_text(self, p: dict) -> str | None:
         """Call with self.lock held. The text when the proposal belongs to an ended judge
-        incident (and marks it ended), else None."""
+        incident, else None."""
         text = self.ended_channels.get(p["channel"])
         if p["state"] == "ended" or (p["state"] == "pending" and text):
-            p["state"] = "ended"
             return text or M.ENDED_TEXT
         return None
 
@@ -1729,11 +1839,6 @@ class Flow:
         row = store_proposals.get_proposal(self.store, self.org_id, proposal_id) if proposal_id else None
         p = self._proposal_entry(row) if row else None
         with self.lock:
-            cached = self.proposals.get(proposal_id)
-            if p is not None:
-                if cached is not None and cached.get("plan") is not None:
-                    p["plan"] = cached["plan"]
-                self.proposals[proposal_id] = p
             ended = self._ended_text(p) if p else None
         if ended:
             return self.ended_click(p, proposal_id, user_id, approve, source, ended)
@@ -1833,22 +1938,14 @@ class Flow:
             decided_by=user_id,
         )
         if claimed is None:
-            fresh = store_proposals.get_proposal(self.store, self.org_id, proposal_id)
-            if fresh is not None:
-                with self.lock:
-                    self.proposals[proposal_id] = self._proposal_entry(fresh)
             print(f"click on proposal {proposal_id} ignored: decided already", flush=True)
             return
-        prev_plan = p.get("plan")
         p = self._proposal_entry(claimed)
-        if prev_plan is not None:
-            p["plan"] = prev_plan
-        with self.lock:
-            self.proposals[proposal_id] = p
         cid, ts, fix = p["channel"], p["ts"], p["fix"]
         word = "Approved" if approve else "Denied"
         decision = f"*{word} by <@{user_id}>*" + ("" if approve else ". No fix will run.")
-        self.update_quiet(cid, ts, M.fix_proposal_message(fix, proposal_id, decision))
+        if ts:
+            self.update_quiet(cid, ts, M.fix_proposal_message(fix, proposal_id, decision))
         click_origin = source if source in audit.ORIGINS else "slack"
         inv_id = p.get("investigation_id")
         if not approve:
@@ -1917,11 +2014,9 @@ class Flow:
 
     def run_execute_fix_step(self, row: dict, workflow_id: str, _step_run: dict) -> dict:
         """The fix of a task (tasks.py): `row` is its approved proposal."""
-        with self.lock:
-            p = self.proposals.get(row["id"])
-            if p is None:
-                p = self.proposals[row["id"]] = self._proposal_entry(row)
-        return self._send_fix(row["slack_channel_id"], p, row["id"], row["decided_by"] or "", workflow_id)
+        return self._send_fix(
+            row["slack_channel_id"], self._proposal_entry(row), row["id"], row["decided_by"] or "", workflow_id
+        )
 
     def run_verify_step(self, task: dict, info: dict, workflow_id: str, step_run: dict) -> dict:
         cid = task["payload"]["channel"]
@@ -1933,35 +2028,11 @@ class Flow:
         from the plugin's write tool and the parameter from the stored proposal, never from free text
         of the agent. Returns `proceed_verify` and, when true, what the verify turn needs."""
         stored_row = store_proposals.get_proposal(self.store, self.org_id, proposal_id) if proposal_id else None
-        if stored_row is not None:
-            stored_fix = {
-                "action": stored_row["action"],
-                "target": stored_row["target"],
-                "params": stored_row["params"],
-                "reason": stored_row["reason"],
-            }
-            stored_plan = M.fix_plan(stored_fix)
-            if stored_plan["runnable"]:
-                if isinstance(stored_row.get("params"), dict):
-                    stored_plan = {**stored_plan, "params": dict(stored_row["params"])}
-                fix = stored_fix
-                plan = stored_plan
-            else:
-                fix = p["fix"]
-                plan = p["plan"]
-            is_approved: bool | None = stored_row["state"] == "approved"
-            stored_perm = stored_row.get("frozen_permission") or p.get("frozen_permission")
-        else:
-            fix, plan = p["fix"], p["plan"]
-            state = p.get("state")
-            if state in ("pending", "denied", "ended", "blocked"):
-                is_approved = False
-            elif state == "approved":
-                is_approved = True
-            else:
-                is_approved = None if user_id else False
-            stored_perm = p.get("frozen_permission")
-        inv_id = p.get("investigation_id") or (stored_row.get("investigation_id") if stored_row else None) or self.investigations.get((cid, ""))
+        if stored_row is None or stored_row["channel_id"] != cid:
+            return {"proceed_verify": False, "blocked": True, "reason": "approval_required"}
+        p = self._proposal_entry(stored_row)
+        fix, plan = p["fix"], p["plan"]
+        inv_id = stored_row["incident_id"]
 
         param_names = sorted(plan["params"].keys()) if isinstance(plan.get("params"), dict) else []
         executor = self._action_executor()
@@ -1978,18 +2049,20 @@ class Flow:
             inv_id=inv_id,
             task_id=inv_id,
             actor=self._run_actor(user_id),
-            stored_permission=stored_perm,
-            approved=is_approved,
-            approval_record=stored_row or {},
+            stored_permission=stored_row["permission_at_request"],
+            approved=stored_row["state"] == "approved",
+            approval_record=stored_row,
             log_event=False,
         )
-        if run_check.denied:
+        if run_check.denied or not plan["runnable"]:
+            reason = run_check.reason if run_check.denied else "invalid_approval_request"
             self.events.add(
                 cid,
                 "action_blocked",
                 {
                     **exec_ctx,
                     **run_check.to_event_data(),
+                    "reason": reason,
                     "action": plan["action"],
                     "target": plan["service"],
                     "param_names": param_names,
@@ -1998,9 +2071,7 @@ class Flow:
                 },
                 investigation_id=inv_id,
             )
-            if stored_row is not None and stored_row["state"] == "approved":
-                with self.lock:
-                    p["state"] = "blocked"
+            if stored_row["state"] == "approved":
                 store_proposals.update_proposal_state(self.store, self.org_id, proposal_id, "blocked")
             if p.get("ts"):
                 self.update_quiet(
@@ -2009,10 +2080,10 @@ class Flow:
                     M.fix_proposal_message(
                         fix,
                         proposal_id,
-                        f"*Blocked by policy ({run_check.reason}). Nothing was run.*",
+                        f"*Blocked by policy ({reason}). Nothing was run.*",
                     ),
                 )
-            return {"proceed_verify": False, "blocked": True, "reason": run_check.reason}
+            return {"proceed_verify": False, "blocked": True, "reason": reason}
         self.events.add(
             cid,
             "policy_check",
@@ -2042,7 +2113,7 @@ class Flow:
                 response = executor.execute(
                     action_id=proposal_id,
                     approved_by=user_id,
-                    connection_id=demo_connection_id(plan["service"]),
+                    connection_id=stored_row["connection_id"] or demo_connection_id(plan["service"]),
                     plugin_id="orders-sync",
                     config=connection_config,
                     tool_name=plan["action"],
@@ -2090,8 +2161,6 @@ class Flow:
                         investigation_id=inv_id,
                         history_row=hist,
                     )
-                    with self.lock:
-                        p["state"] = "unknown"
                     store_proposals.update_proposal_state(self.store, self.org_id, proposal_id, "unknown")
                     self.update_quiet(
                         cid, p["ts"],
@@ -2127,8 +2196,6 @@ class Flow:
                     self.events.add(cid, "fix_failed", event_payload, investigation_id=inv_id, history_row=hist)
             except Exception as err:
                 print(f"action audit/history row not written: {M.redact(err)}", flush=True)
-            with self.lock:
-                p["state"] = outcome
             store_proposals.update_proposal_state(self.store, self.org_id, proposal_id, outcome)
             if outcome == "unknown":
                 self.update_quiet(
@@ -2164,8 +2231,6 @@ class Flow:
         if not 200 <= status < 300:
             self.fail(cid, "The fix call failed.", f"HTTP status {status}")
             return {"proceed_verify": False, "outcome": "failed", "error": f"HTTP status {status}"}
-        with self.lock:
-            p["state"] = "executed"
         store_proposals.update_proposal_state(self.store, self.org_id, proposal_id, "executed")
         return {
             "proceed_verify": True, "user_id": user_id, "http_status": status, "executed_at": executed_at,
@@ -2913,8 +2978,13 @@ class Flow:
                 session_id = self.sessions.get(cid)
                 if not session_id:
                     return None
-                return {"incident_id": cid, "session_id": session_id, "question": question,
-                        "asked_by": user, "asked_at": now_iso()}
+                input_obj = {"incident_id": cid, "session_id": session_id, "question": question,
+                             "asked_by": user, "asked_at": now_iso(),
+                             "available_skills": self.skill_discovery_block()}
+                alert_name = self.alert_name_for_investigation(cid, investigation_id)
+                if alert_name:
+                    input_obj["alert_name"] = alert_name
+                return input_obj
 
             res = self.run_agent(
                 cid,

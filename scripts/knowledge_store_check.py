@@ -184,7 +184,7 @@ saved_draft = drafts.get(draft_id)
 assert saved_draft and saved_draft["state"] == "saved", f"draft was not saved: {saved_draft}"
 print("OK open runbook draft survived the connector restart and approval saved it")
 
-assert flow.proposals[proposal_id]["state"] == "pending"
+assert proposals.get_proposal(store, DEFAULT_ORG_ID, proposal_id)["state"] == "pending"
 assert flow.sessions[cid] == agent_session
 inv = investigations.get_or_create_by_slack_thread(store, DEFAULT_ORG_ID, cid, "")
 latest = sessions.get_latest_session(store, DEFAULT_ORG_ID, inv["id"])

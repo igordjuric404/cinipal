@@ -7,7 +7,6 @@ from unittest.mock import MagicMock
 
 import pytest
 from app import flow as flow_mod
-from app import messages as M
 from app.eventlog import EventLog
 from app.outbound import OutboundClient
 from app.store import DEFAULT_ORG_ID, MemoryStore, action_history, investigations, proposals
@@ -105,7 +104,6 @@ def run_flow(monkeypatch, url, make=None):
     monkeypatch.setattr(flow_mod, "ORDERS_SYNC_URL", url)
     store, cid, proposal_id = MemoryStore(), f"C{uuid.uuid4().hex[:8]}", f"prop-{uuid.uuid4().hex[:12]}"
     inv = investigations.create_investigation(store, DEFAULT_ORG_ID, slack_channel_id=cid)
-    fix = {"action": TOOL, "target": "orders-sync", "params": {}, "reason": "stale"}
     proposals.create_proposal(
         store, DEFAULT_ORG_ID, proposal_id=proposal_id, investigation_id=inv["id"], slack_channel_id=cid,
         slack_ts="1.1", action=TOOL, target="orders-sync", params={}, reason="stale",
@@ -117,10 +115,6 @@ def run_flow(monkeypatch, url, make=None):
     if make:
         flow._action_executor = lambda: make(flow)
     flow.agent_turn = MagicMock(return_value=None)
-    flow.proposals[proposal_id] = {
-        "state": "pending", "channel": cid, "ts": "1.1", "fix": fix, "plan": M.fix_plan(fix),
-        "investigation_id": inv["id"],
-    }
     flow.on_click({"actions": [{"value": proposal_id}], "user": {"id": "U1"}}, approve=True)
     texts = [
         json.dumps(flow.events.get(cid), default=str),
@@ -138,7 +132,7 @@ def test_a_demo_fix_goes_through_the_executor_without_a_credential(monkeypatch):
     [request] = received
     assert request["path"] == "/admin/fix/rebuild-price-cache"
     assert request["headers"]["x-proposal-id"] == proposal_id and "authorization" not in request["headers"]
-    assert flow.proposals[proposal_id]["state"] == "executed"
+    assert proposals.get_proposal(flow.store, DEFAULT_ORG_ID, proposal_id)["state"] == "executed"
 
 
 @pytest.mark.parametrize("status", [200, 500])
@@ -162,4 +156,4 @@ def test_a_missing_secret_ends_as_failed_and_not_as_unknown(monkeypatch):
     with recording_server() as (url, received):
         flow, proposal_id, _ = run_flow(monkeypatch, url, make)
     assert received == []
-    assert flow.proposals[proposal_id]["state"] == "failed"
+    assert proposals.get_proposal(flow.store, DEFAULT_ORG_ID, proposal_id)["state"] == "failed"

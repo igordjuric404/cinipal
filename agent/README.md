@@ -16,10 +16,11 @@ Select with `AGENT_BACKEND`:
 - `cinipal-logs '<LogQL>' [--since 1h] [--limit 200]`: read-only Loki queries.
 - `cinipal-metrics '<PromQL>' [--since 1h]`: read-only Prometheus queries.
 - `cinipal-knowledge search '<query>' [--limit 5]`: read-only knowledge search through the connector; returns path, title and snippet only, never full documents.
+- `cinipal-knowledge skill <name>`: read-only skill activation; returns only the `SKILL.md` body (maximum 20,000 characters, with a truncation marker), never supporting files.
 
 ## Knowledge Search-First Behaviour
 
-The investigate turn searches knowledge before reading runbook files: `cinipal-knowledge search` is the first retrieval tool. With the `claude` backend it runs with `Bash,Read` only (no Grep or Glob); later turns keep `Bash,Read,Grep,Glob` and all backends may read `/kb` within the read-only container boundary.
+The investigate turn first sees a discovery block of skill names and descriptions (at most 200), loads a matching skill body with `cinipal-knowledge skill`, and then searches knowledge before reading runbook files: `cinipal-knowledge search` is the first retrieval tool. With the `claude` backend it runs with `Bash,Read` only (no Grep or Glob); later turns keep `Bash,Read,Grep,Glob` and all backends may read `/kb` within the read-only container boundary.
 
 ## Cursor CLI Read-Only Defense in Depth (M13-07)
 

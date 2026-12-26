@@ -316,7 +316,6 @@ def test_blocked_tool_produces_no_proposal_no_button_only_policy_blocked_and_zer
 
     # No proposal row, no buttons, no fix proposal message, zero outbound HTTP calls.
     assert proposals.list_proposals(store, ORG_A) == []
-    assert flow.proposals == {}
     assert slack.posted == []
     assert tx.requests == []
 
@@ -359,7 +358,6 @@ def test_permission_changed_between_request_and_approve_refuses_and_keeps_pendin
 
     # Approval refused, request stays pending, card buttons removed (not "Approved"), zero HTTP calls.
     assert proposals.get_proposal(store, ORG_A, prop_id)["state"] == "pending"
-    assert flow.proposals[prop_id]["state"] == "pending"
     assert tx.requests == []
     assert any("blocked" in str(u).lower() and "approved by" not in str(u).lower() for u in slack.updated)
 
@@ -439,7 +437,7 @@ def test_needs_approval_cannot_run_without_human_approval():
     prop_id = res["proposal_id"]
 
     # Attempt to call execute directly while proposal is still pending (no approval event).
-    flow.execute("C_NOAPP", flow.proposals[prop_id], prop_id, "U_MEMBER")
+    flow.execute("C_NOAPP", {}, prop_id, "U_MEMBER")
 
     assert tx.requests == []
     assert proposals.get_proposal(store, ORG_A, prop_id)["state"] == "pending"
