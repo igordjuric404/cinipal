@@ -643,6 +643,7 @@ def check(
     approved: bool | None = None,
     action_args: Mapping[str, Any] | None = None,
     approval_record: Mapping[str, Any] | None = None,
+    previous_execution: Mapping[str, Any] | None = None,
     event_sink: Callable[[dict[str, Any]], None] | None = None,
     override_task_id: str | None = None,
     override_lookup: Callable[[ToolRecord, str], TaskOverride | None] | None = None,
@@ -698,6 +699,19 @@ def check(
     perm, source = _gate_permission(record, tool_default, selected, override_task_id, override_lookup)
     explicit_allow = source != "org_default"
     actor_id, actor_deny = _check_actor_state(actor, parsed_stage, cleaned_org)
+
+    if parsed_stage is PolicyStage.REQUEST and previous_execution is not None:
+        previous_outcome = previous_execution.get("outcome")
+        if previous_outcome != "not_applied":
+            return _emit(
+                CheckResult(
+                    decision=PolicyDecision.DENY,
+                    reason=("reconcile_required" if previous_outcome in (None, "unknown", "partially_applied")
+                            else "retry_requires_not_applied"),
+                    stage=parsed_stage, tool_id=display_tool, org_id=cleaned_org,
+                    task_id=cleaned_task, permission=perm, tool_kind=tool_kind, actor_id=actor_id,
+                )
+            )
 
     if perm is ToolPermission.BLOCKED:
         return _emit(

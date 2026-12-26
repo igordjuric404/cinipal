@@ -687,6 +687,15 @@ DEMO_FIX_TOOLS = (
 )
 
 
+def rollback_first(tool: ToolRecord, registry: ToolRegistryBase) -> ToolRecord | None:
+    """Find the corresponding registered write rollback on the deployment connection."""
+    if tool.kind is not ToolKind.WRITE or not tool.name.startswith("deploy_"):
+        return None
+    name = "rollback_" + tool.name.removeprefix("deploy_")
+    rollback = registry.find_by_name(tool.org_id, tool.connection_id, name)
+    return rollback if rollback is not None and rollback.kind is ToolKind.WRITE else None
+
+
 def demo_fix_risk_level(action: str, proposed: str | None) -> str:
     levels = ("low", "medium", "high")
     baseline = next(tool.risk_level for tool in DEMO_FIX_TOOLS if tool.name == action)

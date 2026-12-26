@@ -132,7 +132,7 @@ def test_a_demo_fix_goes_through_the_executor_without_a_credential(monkeypatch):
     [request] = received
     assert request["path"] == "/admin/fix/rebuild-price-cache"
     assert request["headers"]["x-proposal-id"] == proposal_id and "authorization" not in request["headers"]
-    assert proposals.get_proposal(flow.store, DEFAULT_ORG_ID, proposal_id)["state"] == "executed"
+    assert proposals.get_proposal(flow.store, DEFAULT_ORG_ID, proposal_id)["outcome"] == "unknown"
 
 
 @pytest.mark.parametrize("status", [200, 500])

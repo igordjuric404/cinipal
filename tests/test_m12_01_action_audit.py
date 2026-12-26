@@ -1,6 +1,7 @@
 """M12-01: Action audit record, tool_permissions_updated, timeout Unknown vs failed, and Action History."""
 
 import http.client
+import io
 import os
 import socket
 import urllib.error
@@ -55,7 +56,8 @@ def _make_flow(store, org_id, transport):
     slack.users_info.return_value = {"user": {"is_bot": False, "real_name": "Alice"}}
     flow = flow_mod.Flow(slack, "UBOT", "BBOT", EventLog(store=store, org_id=org_id), store=store, org_id=org_id)
     flow.outbound = outbound.OutboundClient(store, org_id, transport=transport)
-    flow.agent_turn = MagicMock(return_value=None)
+    flow.agent_turn = MagicMock(return_value={"result": {"recovered": True}})
+    flow._wait_for_alert_stopped = MagicMock(return_value=False)
     return flow, slack
 
 
@@ -238,7 +240,7 @@ def test_execute_splits_timeout_unknown_vs_connection_refused_failed_without_ret
     rows = store_audit.list_audit_events(store, org_id, action_id=pid)
     action_rows = [r for r in rows if r["category"] == "action"]
     assert [r["activity_type"] for r in action_rows] == ["action_approved", expected_activity]
-    assert action_rows[-1]["outcome"] == expected_outcome
+    assert action_rows[-1]["outcome"] == ("not_applied" if expected_outcome == "failed" else expected_outcome)
     assert action_rows[-1]["approver_id"] == "U_APPROVER"
     assert action_rows[-1]["requester_id"] == "agent"
     assert action_rows[-1]["policy_applied"] == "none"
@@ -252,7 +254,14 @@ def test_execute_splits_timeout_unknown_vs_connection_refused_failed_without_ret
 @pytest.mark.parametrize(("status", "expected_outcome"), [(200, "applied"), (400, "not_applied"), (500, "unknown")])
 def test_execute_http_status_outcomes(status, expected_outcome):
     store = MemoryStore()
-    resp = FakeResponse(status, b'{"ok": true}') if status == 200 else http_error(status)
+    if status == 200:
+        resp = FakeResponse(status, b'{"result":"applied"}')
+    elif status == 400:
+        resp = urllib.error.HTTPError("http://orders-sync:8080", status, "rejected", {}, io.BytesIO(
+            b'{"result":"not_applied"}',
+        ))
+    else:
+        resp = http_error(status)
     transport = FakeTransport(resp)
     flow, _ = _make_flow(store, DEFAULT_ORG_ID, transport)
     _, pid, _ = _seed_pending_proposal(store, DEFAULT_ORG_ID)
@@ -268,7 +277,7 @@ def test_execute_http_status_outcomes(status, expected_outcome):
 
 def test_action_history_groups_by_proposal_id(world):
     store, org_id = world
-    transport_ok = FakeTransport(FakeResponse(200, b'{"ok": true}'))
+    transport_ok = FakeTransport(FakeResponse(200, b'{"result":"applied"}'))
     flow_ok, _ = _make_flow(store, org_id, transport_ok)
     c1, p1, inv1 = _seed_pending_proposal(
         store, org_id, trigger_class="human", trigger_source="slack_mention", starter_id="U_STARTER", alert_record_id=None
@@ -321,7 +330,7 @@ def test_action_history_api_is_admin_only(tmp_path):
     auth_store.create_local_user(org_id, "member@example.com", hash_password("member-pass-1234"), role="member")
 
     _, pid, _ = _seed_pending_proposal(audit_store, org_id, alert_record_id="alert-api")
-    flow, _ = _make_flow(audit_store, org_id, FakeTransport(FakeResponse(200, b'{"ok": true}')))
+    flow, _ = _make_flow(audit_store, org_id, FakeTransport(FakeResponse(200, b'{"result":"applied"}')))
     flow.on_click({"actions": [{"value": pid}], "user": {"id": "U_APPROVER"}}, approve=True)
 
     settings = Settings(public_url="http://localhost:3100", dev_insecure_cookies=True, web_dist=tmp_path)

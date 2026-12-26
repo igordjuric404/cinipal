@@ -4,8 +4,7 @@ Slow work runs in threads. All agent turns of one channel (investigate, verify, 
 runbook) go through one queue per channel, so they run one after the other, never two at once.
 """
 
-import errno
-import http.client
+import hashlib
 import json
 import os
 import re
@@ -13,6 +12,7 @@ import socket
 import threading
 import time
 import urllib.error
+import urllib.request
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -26,7 +26,7 @@ from connectors.store import ConnectionRecord, DestinationNotApprovedError, Post
 from secrets_store import SecretStore
 from secrets_store.store import secret_repo_for_store
 from tools.decision_stats import DecisionStore, answer_decision_count_question
-from tools.executor import ActionExecutor, ActionNotSentError
+from tools.executor import ActionExecutor, execution_outcome, request_not_sent
 from tools.inject import write_credential_state
 from tools.overrides import overrides_for_store
 from tools.registry import (
@@ -36,6 +36,7 @@ from tools.registry import (
     demo_connection_id,
     demo_fix_risk_level,
     registry_for_store,
+    rollback_first,
     seed_builtin_tools,
 )
 
@@ -65,6 +66,7 @@ from .runbook import Runbooks
 from .skill_activation import skill_names_in_stream_line
 from .skills import SkillInvalid, SkillStore
 from .store import DEFAULT_ORG_ID, InvalidSessionTransitionError, StaleWorkerError
+from .store import action_history as store_action_history
 from .store import alerts as store_alerts
 from .store import channel_settings as store_channel_settings
 from .store import events as store_events
@@ -83,7 +85,8 @@ from .workflow import WorkflowRuntime, dispatch_external_write, turn_container_n
 PREFIX = os.environ.get("INCIDENT_CHANNEL_PREFIX", "inc-")
 ORDERS_SYNC_URL = DEFAULT_ORDERS_SYNC_URL
 ALERT_WAIT_SECONDS = 20
-MAX_RESULT_BYTES = 64 * 1024  # of a fix response, kept in action_history
+MAX_RESULT_BYTES = 64 * 1024
+ALERT_STOP_WAIT_SECONDS = 40
 STATUS_MIN_GAP = 2.0  # seconds between two status updates
 SKIP_SUBTYPES = {"channel_join", "channel_topic", "channel_purpose", "channel_name"}
 
@@ -101,46 +104,6 @@ def parse_rca_command(text: str) -> str | None:
 
 def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
-
-
-def classify_transport_error(exc: BaseException) -> str:
-    """Classify a transport error from a write call (D18, REQ-WF-095).
-
-    Returns 'failed' when the request definitely did not leave the client (e.g. connection
-    refused, DNS failure, refused by the executor), and 'unknown' when the request may have been
-    sent (e.g. timeout, connection reset, remote disconnect). Never retries either branch.
-    """
-    seen: set[int] = set()
-    cur: BaseException | None = exc
-    while cur is not None and id(cur) not in seen:
-        seen.add(id(cur))
-        if isinstance(cur, (ActionNotSentError, ConnectionRefusedError, socket.gaierror)):
-            return "failed"
-        if isinstance(cur, OSError) and cur.errno == errno.ECONNREFUSED:
-            return "failed"
-        if isinstance(
-            cur,
-            (
-                TimeoutError,
-                socket.timeout,
-                http.client.RemoteDisconnected,
-                http.client.IncompleteRead,
-                http.client.BadStatusLine,
-                ConnectionResetError,
-                BrokenPipeError,
-                ConnectionAbortedError,
-            ),
-        ):
-            return "unknown"
-        if isinstance(cur, urllib.error.URLError):
-            reason = cur.reason
-            if isinstance(reason, BaseException):
-                cur = reason
-                continue
-            if isinstance(reason, str) and "refused" in reason.lower():
-                return "failed"
-        cur = cur.__cause__ or cur.__context__
-    return "unknown"
 
 
 class Flow:
@@ -750,10 +713,10 @@ class Flow:
             skill=name, skill_body=body, standalone_skill=standalone,
         )
 
-    def fail(self, channel: str, what: str, detail: str) -> None:
+    def fail(self, channel: str, what: str, detail: str, *, outcome: str | None = None, not_sent: bool = False) -> None:
         self.events.add(channel, "error", {"what": what, "detail": M.redact(detail)[:1000]})
         try:
-            self.post(channel, M.error_message(what, detail))
+            self.post(channel, M.error_message(what, detail, outcome=outcome, not_sent=not_sent))
         except Exception as e:
             print(f"could not post error message: {M.redact(e)}", flush=True)
 
@@ -1663,6 +1626,7 @@ class Flow:
             return {"ok": False}
         try:
             fix = body.get("fix") or {"action": "none", "target": "?", "reason": "no fix in the result"}
+            fix = self._prefer_rollback(fix)
             proposal_id = "prop-" + uuid.uuid4().hex[:12]
             with self.lock:
                 ended = self.ended_channels.get(cid)  # the judge incident ended: no active buttons
@@ -1950,7 +1914,8 @@ class Flow:
         """The judge incident of this channel ended (judge.py; `reset`: the demo system was
         reset). Its pending fix proposals stop: the buttons go, and a late click runs nothing."""
         text = M.RESET_TEXT if reset else M.ENDED_TEXT
-        self.close_investigations(cid)
+        if reset:
+            self.close_investigations(cid)
         with self.lock:
             self.ended_channels[cid] = text
             stale = actions.expire_pending(self.store, self.org_id, clock=self._action_clock, channel=cid)
@@ -1958,6 +1923,22 @@ class Flow:
             self.tasks.closed(row["id"], ActionState.EXPIRED)
             self._sync_closed_card(row, text)
         self.events.add(cid, "proposals_ended", {"reset": reset, "pending_proposals": len(stale)})
+
+    def _prefer_rollback(self, fix: dict) -> dict:
+        action = str(fix.get("action") or "")
+        if not action.startswith("deploy_"):
+            return fix
+        candidates = [
+            tool for tool in self.tool_registry.list_tools(self.org_id, kind=ToolKind.WRITE)
+            if tool.name == action
+        ]
+        if len(candidates) != 1:
+            return fix
+        rollback = rollback_first(candidates[0], self.tool_registry)
+        if rollback is None:
+            return fix
+        return {**fix, "action": rollback.name, "params": {}, "rollback_first": True,
+                "reason": f"Roll back the deployment before considering {action}."}
 
     def _resolve_tool_for_plan(self, plan: dict):
         """Resolve a fix plan to its registered ToolRecord (or action name fallback)."""
@@ -2016,6 +1997,7 @@ class Flow:
             state = self._write_credential_state(tool, conn)
             has_write_credential = self.secret_store is not None and state == "active"
             connection_state = {**conn.public_dict(), "credential_state": "revoked" if state == "revoked" else None}
+        action_args = {"action": plan.get("action"), "target": plan.get("service"), "params": plan.get("params")}
         res = policy_check(
             stage,
             tool,
@@ -2029,7 +2011,11 @@ class Flow:
             has_write_credential=has_write_credential,
             stored_permission=stored_permission,
             approved=approved,
-            action_args={"action": plan.get("action"), "target": plan.get("service"), "params": plan.get("params")},
+            action_args=action_args,
+            previous_execution=(
+                store_proposals.previous_execution(self.store, self.org_id, inv_id, action_args)
+                if stage == "request" else None
+            ),
             approval_record=approval_record,
             override_task_id=cid,
             override_lookup=self.tool_overrides.get,
@@ -2127,7 +2113,7 @@ class Flow:
         info = self._send_fix(cid, p, proposal_id, user_id)
         if not info["proceed_verify"]:
             return
-        inv_id = p.get("investigation_id") or self.investigations.get((cid, ""))
+        inv_id = info["investigation_id"]
         session_id = self.sessions.get(cid, "")
         res = self._verify_fix(cid, inv_id, info, session_id, self.next_container(cid, "verify"))
         if res.get("recovered"):
@@ -2136,7 +2122,7 @@ class Flow:
     def run_execute_fix_step(self, row: dict, workflow_id: str, _step_run: dict) -> dict:
         """The fix of a task (tasks.py): `row` is its approved proposal."""
         return self._send_fix(
-            row["slack_channel_id"], self._proposal_entry(row), row["id"], row["decided_by"] or "", workflow_id
+            row["slack_channel_id"], self._proposal_entry(row), row["id"], row["decided_by"] or "", workflow_id,
         )
 
     def run_verify_step(self, task: dict, info: dict, workflow_id: str, step_run: dict) -> dict:
@@ -2144,7 +2130,33 @@ class Flow:
         name = turn_container_name(cid, "verify", workflow_id, step_run["attempt"])
         return self._verify_fix(cid, task["investigation_id"], info, task["agent_session_id"] or "", name)
 
-    def _send_fix(self, cid: str, p: dict, proposal_id: str, user_id: str, workflow_id: str | None = None) -> dict:
+    def reconcile_interrupted_fix(self, proposal_id: str, workflow_id: str) -> str | None:
+        row = store_proposals.get_proposal(self.store, self.org_id, proposal_id)
+        if not row or not store_workflows.get_action_dispatch(self.store, self.org_id, proposal_id):
+            return None
+        inv_id, cid = row["incident_id"], row["channel_id"]
+        with self.workflow.hold_lease(self.org_id, inv_id, workflow_id=workflow_id) as epoch:
+            info = self._send_fix_under_lease(
+                cid, proposal_id, row["decided_by"] or "", workflow_id, epoch, resume_only=True,
+            )
+            if info["proceed_verify"]:
+                self._finish_fix(cid, info, row["outcome"] or "unknown")
+        return store_proposals.get_proposal(self.store, self.org_id, proposal_id)["outcome"]
+
+    def _send_fix(
+        self, cid: str, _p: dict, proposal_id: str, user_id: str, workflow_id: str | None = None,
+    ) -> dict:
+        row = store_proposals.get_proposal(self.store, self.org_id, proposal_id)
+        if row is None or row["channel_id"] != cid:
+            return {"proceed_verify": False, "blocked": True, "reason": "approval_required"}
+        workflow_id = workflow_id or f"fix-{proposal_id}"
+        with self.workflow.hold_lease(self.org_id, row["incident_id"], workflow_id=workflow_id) as epoch:
+            return self._send_fix_under_lease(cid, proposal_id, user_id, workflow_id, epoch)
+
+    def _send_fix_under_lease(
+        self, cid: str, proposal_id: str, user_id: str, workflow_id: str, lease_epoch: int,
+        *, resume_only: bool = False,
+    ) -> dict:
         """Send the approved fix once through the action executor (tools/executor.py): the path comes
         from the plugin's write tool and the parameter from the stored proposal, never from free text
         of the agent. Returns `proceed_verify` and, when true, what the verify turn needs."""
@@ -2156,10 +2168,10 @@ class Flow:
         p = self._proposal_entry(stored_row)
         fix, plan = p["fix"], p["plan"]
         inv_id = stored_row["incident_id"]
-        if stored_row["state"] == ActionState.EXECUTED:
-            dispatch = store_workflows.get_action_dispatch(self.store, self.org_id, proposal_id) if workflow_id else None
-            if dispatch and dispatch["workflow_id"] == workflow_id and dispatch["status"] == "succeeded":
-                return self._post_fix_result(p, proposal_id, user_id, dispatch["http_status"])
+        dispatch = store_workflows.get_action_dispatch(self.store, self.org_id, proposal_id)
+        if stored_row["state"] == ActionState.EXECUTED and (
+            not dispatch or dispatch["workflow_id"] != workflow_id or dispatch["status"] != "succeeded"
+        ):
             return {"proceed_verify": False, "blocked": True, "reason": "already_executed"}
 
         param_names = sorted(plan["params"].keys()) if isinstance(plan.get("params"), dict) else []
@@ -2173,6 +2185,15 @@ class Flow:
             cid, inv_id, approver_id=user_id,
             credential_used=", ".join(placeholders) or "orders_sync_internal",  # names, never values
         )
+        if dispatch is not None:
+            def no_send() -> dict:
+                raise RuntimeError("cannot send a prior dispatch")
+
+            return self._dispatch_fix(
+                cid, p, proposal_id, user_id, workflow_id, lease_epoch, exec_ctx, no_send, resume_only=resume_only,
+            )
+        if resume_only:
+            return {"proceed_verify": False}
         actor = self._run_actor(user_id)
         run_check = self._check_policy(
             "run",
@@ -2244,11 +2265,9 @@ class Flow:
             investigation_id=inv_id,
         )
 
-        response = None
-        transport_exc: Exception | None = None
+        history_result = {}
 
-        def _send_outbound() -> dict:
-            nonlocal response, transport_exc
+        def send() -> dict:
             try:
                 response = executor.execute(
                     action_id=proposal_id,
@@ -2266,123 +2285,110 @@ class Flow:
                     investigation_id=inv_id,
                     result_limit=MAX_RESULT_BYTES,
                 )
-                return {
-                    "outcome": "succeeded" if 200 <= response.status < 300 else "failed",
-                    "http_status": response.status,
-                    "detail": None,
-                }
             except Exception as exc:
-                transport_exc = exc
-                outcome_kind = classify_transport_error(exc)
+                history_result.update(http_status=None, error=M.redact(exc)[:500])
+                outcome = execution_outcome(error=exc)
                 return {
-                    "outcome": outcome_kind,
-                    "http_status": None,
-                    "detail": str(exc)[:500],
+                    "outcome": "failed" if outcome == "not_applied" else "unknown",
+                    "detail": outcome,
+                    "request_not_sent": request_not_sent(exc),
                 }
-
-        if inv_id:
-            dispatch_res = dispatch_external_write(
-                self.store,
-                self.org_id,
-                action_id=proposal_id,
-                investigation_id=inv_id,
-                workflow_id=workflow_id or f"fix-{proposal_id}",
-                worker_id=self.workflow.worker_id,
-                send_fn=_send_outbound,
-            )
-            if not dispatch_res.get("dispatched_now"):
-                if dispatch_res.get("outcome") == "unknown":
-                    self._action_transition(
-                        stored_row, ActionState.FAILED, None, "reconcile_required", data={
-                            **exec_ctx,
-                            "action": plan["action"], "target": plan["service"], "param_names": param_names,
-                            "proposal_id": proposal_id, "outcome": "unknown", "reconcile_required": True,
-                        },
-                        result={"http_status": None, "outcome": "unknown", "error": "prior dispatch without outcome"},
-                    )
-                    self.update_quiet(
-                        cid, p["ts"],
-                        M.fix_proposal_message(fix, proposal_id, "*Failed.* Outcome unknown."),
-                    )
-                    self.fail(
-                        cid,
-                        f"Fix outcome is Unknown (prior dispatch did not record an outcome). "
-                        f"Do not retry automatically — please check {plan['service']} to confirm whether the fix ran.",
-                        "reconcile_required",
-                    )
-                    return {"proceed_verify": False, "outcome": "unknown", "error": "reconcile_required"}
-                if dispatch_res.get("outcome") == "already_failed":
-                    dispatch = dispatch_res["dispatch"]
-                    if dispatch.get("http_status") is None:
-                        self._action_transition(
-                            stored_row, ActionState.FAILED, None, "dispatch_failed", data=exec_ctx,
-                            result={"http_status": None, "error": dispatch.get("outcome_detail") or "Dispatch failed"},
-                        )
-                        self.update_quiet(cid, p["ts"], M.fix_proposal_message(fix, proposal_id, "*Failed.*"))
-                        self.fail(cid, "The fix call failed.", dispatch.get("outcome_detail") or "Dispatch failed")
-                        return {"proceed_verify": False, "outcome": "failed", "error": "the fix call failed"}
-        else:
-            _send_outbound()
-
-        if transport_exc is not None:
-            e = transport_exc
-            outcome = classify_transport_error(e)
-            event_payload = {
-                **exec_ctx,
-                "action": plan["action"], "target": plan["service"], "param_names": param_names,
-                "proposal_id": proposal_id, "outcome": outcome, "error_kind": type(e).__name__,
+            history_result.update(http_status=response.status, body=response.body.decode("utf-8", errors="replace"))
+            outcome = execution_outcome(response.status, response.body)
+            return {
+                "outcome": {None: "succeeded", "no_op": "succeeded", "not_applied": "failed"}.get(outcome, "unknown"),
+                "detail": outcome,
+                "http_status": response.status,
+                "response_hash": hashlib.sha256(response.body).hexdigest(),
             }
-            self._action_transition(stored_row, ActionState.FAILED, None, outcome,
-                                    data=event_payload,
-                                    result={"http_status": None, "outcome": outcome, "error": str(e)})
-            detail = " Outcome unknown." if outcome == "unknown" else ""
-            self.update_quiet(cid, p["ts"], M.fix_proposal_message(fix, proposal_id, f"*Failed.*{detail}"))
-            if outcome == "unknown":
-                self.fail(
-                    cid,
-                    f"Fix outcome is Unknown (timed out or connection dropped after sending). "
-                    f"Do not retry automatically — please check {plan['service']} to confirm whether the fix ran.",
-                    str(e),
-                )
-            else:
-                self.fail(cid, "The fix call did not reach orders-sync.", str(e))
-            return {"proceed_verify": False, "outcome": outcome, "error": str(e)}
-        if response is not None:
-            status, body = response.status, response.body.decode("utf-8", errors="replace")
-        else:  # a worker sent it, recorded the success and stopped before it could say so
-            status, body = dispatch_res["dispatch"]["http_status"], ""
-        state = ActionState.EXECUTED if 200 <= status < 300 else ActionState.FAILED
-        updated = self._action_transition(
-            stored_row, state, None, "http_response", data={
-                **exec_ctx,
-                "action": plan["action"], "target": plan["service"], "param_names": param_names,
-                "http_status": status, "proposal_id": proposal_id,
-            }, result={"http_status": status, "body": body},
-        )
-        if updated is None:
-            return {"proceed_verify": False, "outcome": state, "error": "action already finalized"}
-        return self._post_fix_result(p, proposal_id, user_id, status)
 
-    def _post_fix_result(self, p: dict, proposal_id: str, user_id: str, status: int) -> dict:
-        cid, fix, plan = p["channel"], p["fix"], p["plan"]
-        state = ActionState.EXECUTED if 200 <= status < 300 else ActionState.FAILED
-        executed_at = now_iso()
-        if p["ts"]:
-            self.update_quiet(cid, p["ts"], M.fix_proposal_message(fix, proposal_id, f"*{state.label}.* HTTP {status}."))
-        try:
-            fix_res_ts = self.post(cid, M.fix_result_message(fix, status, user_id), proactive=True)
-        except Exception as e:
-            self.fail(cid, "I could not post the fix result.", str(e))
-            return {"proceed_verify": False, "outcome": state, "error": f"could not post the result: {e}"}
-        if not 200 <= status < 300:
-            self.fail(cid, "The fix call failed.", f"HTTP status {status}")
-            return {"proceed_verify": False, "outcome": "failed", "error": f"HTTP status {status}"}
-        return {
-            "proceed_verify": True, "user_id": user_id, "http_status": status, "executed_at": executed_at,
-            "result_ts": fix_res_ts, "fix": fix,
-            "agent_fix": {"action": plan["action"], "params": plan["params"], "target": plan["service"],
-                          "executed_at": executed_at, "approved_by": user_id},
+        return self._dispatch_fix(
+            cid, p, proposal_id, user_id, workflow_id, lease_epoch, exec_ctx, send, history_result=history_result,
+        )
+
+    def _dispatch_fix(
+        self, cid: str, p: dict, proposal_id: str, user_id: str, workflow_id: str,
+        lease_epoch: int, exec_ctx: dict, send: Callable[[], dict], *, resume_only: bool = False,
+        history_result: dict | None = None,
+    ) -> dict:
+        inv_id = p["investigation_id"]
+        dispatch_res = dispatch_external_write(
+            self.store, self.org_id, action_id=proposal_id, investigation_id=inv_id,
+            workflow_id=workflow_id, worker_id=self.workflow.worker_id, lease_epoch=lease_epoch,
+            step_run_id=store_workflows.current_step_run_id(), send_fn=send,
+        )
+        dispatch = dispatch_res["dispatch"]
+        status = dispatch["http_status"]
+        hint = dispatch["outcome_detail"]
+        if hint not in ("no_op", "not_applied", "partially_applied", "unknown"):
+            hint = None if dispatch["status"] == "succeeded" else "unknown"
+        info = {
+            "proposal_id": proposal_id, "investigation_id": inv_id, "user_id": user_id,
+            "proceed_verify": hint in (None, "no_op"),
+            "http_status": status, "response_hash": dispatch["response_hash"],
+            "request_not_sent": dispatch["request_not_sent"], "audit_context": exec_ctx,
+            "dispatch_step_id": dispatch["step_run_id"],
+            "fix": p["fix"], "card_ts": p["ts"], "result_ts": None,
+            "agent_fix": {"action": p["plan"]["action"], "params": p["plan"]["params"],
+                          "target": p["plan"]["service"], "executed_at": dispatch["dispatched_at"].isoformat(),
+                          "approved_by": user_id},
         }
+        if hint is not None:
+            self._finish_fix(cid, info, hint, history_result=history_result)
+        elif history_result:
+            store_action_history.record_pending_result(self.store, self.org_id, proposal_id, history_result)
+        if not info["proceed_verify"]:
+            return {**info, "outcome": hint, "error": (
+                "reconcile_required" if hint != "not_applied" else f"HTTP status {status}" if status else "call not sent"
+            )}
+        if resume_only:
+            return info
+        if p["ts"]:
+            self.update_quiet(cid, p["ts"], M.fix_proposal_message(
+                p["fix"], proposal_id,
+                f"*{ActionState.EXECUTED.label}.* HTTP {status}." if hint == "no_op"
+                else f"*{ActionState.RUNNING.label}.* HTTP {status}; checking the result.",
+            ))
+        try:
+            info["result_ts"] = self.post(cid, M.fix_result_message(p["fix"], status, user_id), proactive=True)
+        except Exception as exc:
+            self.fail(cid, "I could not post the fix result.", str(exc))
+        return info
+
+    def _finish_fix(
+        self, cid: str, info: dict, outcome: str, *, history_result: dict | None = None,
+    ) -> None:
+        proposal_id, fix = info["proposal_id"], info["fix"]
+        plan = info["agent_fix"]
+        row = store_proposals.get_proposal(self.store, self.org_id, proposal_id)
+        if row is None or row["state"] != ActionState.RUNNING:
+            return
+        result = {"http_status": info["http_status"], "response_hash": info["response_hash"], "outcome": outcome}
+        state = ActionState.EXECUTED if outcome in ("applied", "no_op") else ActionState.FAILED
+        updated = self._action_transition(row, state, None, outcome, data={
+            **info["audit_context"], **result, "action": plan["action"], "target": plan["target"],
+            "param_names": sorted(plan["params"]),
+        }, result=history_result, step_run_id=info["dispatch_step_id"], execution_outcome=outcome)
+        if updated is None:
+            return
+        if outcome == "applied" and info["card_ts"]:
+            self.update_quiet(cid, info["card_ts"], M.fix_proposal_message(
+                fix, proposal_id, f"*{state.label}.* HTTP {info['http_status']}.",
+            ))
+        if outcome in ("unknown", "partially_applied"):
+            card = M.check_target_message(plan["target"], outcome)
+            if info["card_ts"]:
+                self.update_quiet(cid, info["card_ts"], card)
+            self.post(cid, card, proactive=True)
+        elif outcome == "not_applied":
+            if info["card_ts"]:
+                self.update_quiet(cid, info["card_ts"], M.fix_proposal_message(
+                    fix, proposal_id, "*The fix was not applied.*",
+                ))
+            if info["http_status"] is not None:
+                self.post(cid, M.fix_result_message(fix, info["http_status"], info["user_id"]), proactive=True)
+            self.fail(cid, "The fix was not applied.", "The request was not sent." if info["request_not_sent"]
+                      else f"HTTP status {info['http_status']}", outcome=outcome, not_sent=info["request_not_sent"])
 
     def _persist_scratchpad(
         self,
@@ -2445,13 +2451,15 @@ class Flow:
         if inv_id:
             self._transition_session(inv_id, "follow_up_running")
 
-        # Spec 4.3.1: agent_resumed once, at the start of the verify turn.
-        self.events.add(cid, "agent_resumed", {
-            "session_id": session_id, "container": verify_name, "host": socket.gethostname(),
-        }, investigation_id=inv_id)
         res = self.agent_turn(cid, "verify", status_ts, {
             "incident_id": cid, "session_id": session_id, "fix": info["agent_fix"],
         }, name=verify_name, investigation_id=inv_id)
+        if inv_id:
+            result = (res or {}).get("result") or {}
+            self._finish_fix(cid, info, "applied" if result.get("recovered") is True else "unknown")
+        self.events.add(cid, "agent_resumed", {
+            "session_id": session_id, "container": verify_name, "host": socket.gethostname(),
+        }, investigation_id=inv_id)
         if res is None:
             if inv_id:
                 self._transition_session(inv_id, "failed")
@@ -2460,7 +2468,14 @@ class Flow:
             return {"ok": False}
         if inv_id:
             self._transition_session(inv_id, "idle")
-        body = res.get("result") or {}
+        body = dict(res.get("result") or {})
+        metric_recovered = body.get("recovered") is True
+        body["alert_stopped"] = metric_recovered and self._wait_for_alert_stopped(cid, inv_id)
+        body["recovered"] = body["alert_stopped"]
+        if metric_recovered and not body["alert_stopped"]:
+            body["summary"] = "The metric recovered, but the alert has not been confirmed stopped."
+        if body["recovered"]:
+            self.close_investigations(cid)
         self._persist_scratchpad(cid, inv_id, turn="verify", body=body)
         try:
             rec_ts = self.post(cid, M.recovery_message(body), proactive=True)
@@ -2482,6 +2497,28 @@ class Flow:
                         investigation_id=inv_id)
         # Feature B: after "Recovered", the runbook turn drafts a runbook for a person to approve.
         return {"ok": True, "recovered": bool(body.get("recovered"))}
+
+    def _wait_for_alert_stopped(self, cid: str, inv_id: str | None) -> bool:
+        investigation = store_investigations.get_investigation(self.store, self.org_id, inv_id) if inv_id else None
+        alert_id = (investigation or {}).get("alert_record_id")
+        end = time.monotonic() + ALERT_STOP_WAIT_SECONDS
+        while True:
+            if alert_id and store_alerts.was_resolved(self.store, self.org_id, alert_id):
+                return True
+            if not alert_id:
+                try:
+                    with urllib.request.urlopen("http://standin:8090/incidents", timeout=3) as response:
+                        incidents = json.load(response)
+                    if isinstance(incidents, list) and any(
+                        isinstance(row, dict) and row.get("channel_id") == cid and row.get("alert_stopped") is True
+                        for row in incidents
+                    ):
+                        return True
+                except (OSError, ValueError):
+                    return False
+            if time.monotonic() >= end:
+                return False
+            self.sleep(2)
 
     # ---------- questions in the channel (feature A) ----------
 
