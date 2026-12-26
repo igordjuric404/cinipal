@@ -9,6 +9,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, Depends, Request
 
 from api.errors import ApiError, ErrorCode
+from app.actions import ActionState
 from app.messages import redact_all
 from app.store import proposals
 
@@ -22,7 +23,9 @@ router = APIRouter(prefix="/api/v1/approvals")
 def list_pending(request: Request, user: User = Depends(require("actions.approve"))) -> dict:
     org_id = request.app.state.org_id
     store = request.app.state.audit_store
-    rows = proposals.list_proposals(store, org_id, state="pending") if store and user.org_id == org_id else []
+    rows = proposals.list_proposals(
+        store, org_id, state=ActionState.NEEDS_APPROVAL, expires_after=request.app.state.sessions.clock(),
+    ) if store and user.org_id == org_id else []
     items = [redact_all({key: row[key] for key in ("id", "tool_id", "action", "params", "target", "reason")})
              for row in rows]
     return {"items": items}
@@ -56,11 +59,12 @@ def _decide(request_id: str, request: Request, user: User, action: str) -> dict:
         "source": "api" if request.state.principal.key_kind else "web",
     })
     state = result.get("state")
-    if state == ("approved" if action == "approve" else "rejected"):
+    if state == {"approve": "approved", "reject": ActionState.REJECTED, "dismiss": ActionState.DISMISSED}[action]:
         return {"state": state}
     error = {
         "not_found": ErrorCode.not_found,
         "decided": ErrorCode.conflict,
+        ActionState.EXPIRED: ErrorCode.conflict,
         "refused": ErrorCode.permission_denied,
     }.get(state, ErrorCode.unavailable)
     raise ApiError(error, result.get("message") or "Could not decide the approval request.")
@@ -74,3 +78,8 @@ def approve(request_id: str, request: Request, user: User = Depends(require("act
 @router.post("/{request_id}/reject")
 def reject(request_id: str, request: Request, user: User = Depends(require("actions.approve"))) -> dict:
     return _decide(request_id, request, user, "reject")
+
+
+@router.post("/{request_id}/dismiss")
+def dismiss(request_id: str, request: Request, user: User = Depends(require("actions.approve"))) -> dict:
+    return _decide(request_id, request, user, "dismiss")

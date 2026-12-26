@@ -1,14 +1,17 @@
+from datetime import timedelta
 from unittest.mock import MagicMock
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from app.actions import APPROVAL_TTL
 from app.actor import ActorResult
 from app.approvals_api import router as connector_router
 from app.eventlog import EventLog
 from app.flow import Flow
 from app.store import DEFAULT_ORG_ID, MemoryDatabase, MemoryStore, investigations, proposals
+from app.store.db import now_utc
 from control.api import approvals
 from control.app import create_app
 from control.settings import Settings
@@ -54,7 +57,9 @@ def endpoints(tmp_path, monkeypatch):
     return client, internal, database, execute, user
 
 
-@pytest.mark.parametrize(("action", "state"), [("approve", "approved"), ("reject", "rejected")])
+@pytest.mark.parametrize(("action", "state"), [
+    ("approve", "approved"), ("reject", "rejected"), ("dismiss", "dismissed"),
+])
 def test_member_can_list_and_decide_shared_request(endpoints, action, state):
     client, _internal, database, execute, user = endpoints
     inv = investigations.create_investigation(database, ORG, slack_channel_id="C1")
@@ -72,9 +77,25 @@ def test_member_can_list_and_decide_shared_request(endpoints, action, state):
     assert response.json() == {"state": state}
     assert client.get(PATH).json() == {"items": []}
     row = proposals.get_proposal(database, ORG, "p1")
-    assert (row["state"], row["decided_by"]) == (state, user.id)
+    assert (row["state"], row["decided_by"]) == ("running" if action == "approve" else state, user.id)
     assert client.post(f"{PATH}/p1/{action}", headers=headers).status_code == 409
     assert execute.call_count == int(action == "approve")
+
+
+def test_expired_request_is_hidden_and_cannot_be_approved(endpoints):
+    client, _internal, database, execute, _user = endpoints
+    inv = investigations.create_investigation(database, ORG, slack_channel_id="C1")
+    proposals.create_proposal(
+        database, ORG, investigation_id=inv["id"], slack_channel_id="C1", slack_ts="1.2",
+        proposal_id="overdue", action="restart_worker_pool", target="orders-sync",
+        requested_at=now_utc() - timedelta(seconds=APPROVAL_TTL),
+    )
+    assert client.get(PATH).json() == {"items": []}
+    response = client.post(f"{PATH}/overdue/approve", headers={"X-CSRF-Token": "test-csrf"})
+    assert response.status_code == 409
+    assert "has expired" in response.json()["error"]["message"]
+    assert proposals.get_proposal(database, ORG, "overdue")["state"] == "expired"
+    execute.assert_not_called()
 
 
 def test_missing_request_and_unauthenticated_decisions(endpoints):

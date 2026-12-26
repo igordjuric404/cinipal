@@ -8,8 +8,10 @@ from app.actor import ActorResult
 from app.policy import PolicyDecision, check
 from app.store import DEFAULT_ORG_ID as ORG
 from app.store import investigations, proposals
+from common.crypto import EnvelopeCrypto, LocalFileKekProvider
 from connectors.demo import demo_writes_enabled, ensure_demo_connections
 from connectors.store import InMemoryConnectionStore
+from secrets_store import SecretStore
 from secrets_store.store import secret_repo_for_store
 from tools.executor import ActionExecutor
 from tools.policy_resolve import TaskOverride
@@ -31,6 +33,9 @@ def _connections(*, write_enabled: bool = True) -> InMemoryConnectionStore:
             ORG, name, "orders-sync", (), {"base_url": "http://orders-sync:8080"},
             write_enabled=write_enabled, connection_id=connection_id,
         )
+        store.add_destination(
+            ORG, connection_id, host="orders-sync", port=8080, scheme="http", approved_by=ORG,
+        )
     return store
 
 
@@ -42,11 +47,14 @@ def _set_write_enabled(connections: InMemoryConnectionStore, enabled: bool) -> N
     )
 
 
-def _propose(*, connections=None, actor_client=None):
+def _propose(*, connections=None, actor_client=None, with_credential=True):
     connections = connections or _connections()
     flow, slack, store, _registry, pol_store, tx = _make_world(
         connection_store=connections, actor_client=actor_client,
     )
+    flow.secret_store = SecretStore(EnvelopeCrypto(LocalFileKekProvider.from_bytes(b"\x18" * 32)), store)
+    if with_credential:
+        flow.secret_store.put(ORG, CONNECTION, "write", "gate-test-credential")
     inv_id = investigations.create_investigation(store, ORG, slack_channel_id="C_GATE")["id"]
     res = flow._run_propose_fix_step(
         "C_GATE",
@@ -72,7 +80,7 @@ def _click(flow, proposal_id: str, user: str = "U_MEMBER") -> None:
 
 def _approve(flow, store, proposal_id: str) -> None:
     _click(flow, proposal_id)
-    assert proposals.get_proposal(store, ORG, proposal_id)["state"] == "approved"
+    assert proposals.get_proposal(store, ORG, proposal_id)["state"] == "running"
 
 
 def _execute(flow, store, proposal_id: str) -> dict:
@@ -112,7 +120,7 @@ def test_blocked_after_proposal_is_refused_at_approval():
     pol_store.set_policy(ORG, "restart_worker_pool", "blocked", set_by="admin")
     _click(flow, res["proposal_id"])
 
-    assert proposals.get_proposal(store, ORG, res["proposal_id"])["state"] == "pending"
+    assert proposals.get_proposal(store, ORG, res["proposal_id"])["state"] == "needs_approval"
     assert _events(flow, "approval_refused")[0]["reason"] == "tool_blocked"
     assert tx.requests == []
 
@@ -179,7 +187,7 @@ def test_connection_state_refuses_the_write_at_approval(change, reason):
     change(connections, store)
     _click(flow, res["proposal_id"])
 
-    assert proposals.get_proposal(store, ORG, res["proposal_id"])["state"] == "pending"
+    assert proposals.get_proposal(store, ORG, res["proposal_id"])["state"] == "needs_approval"
     assert _events(flow, "approval_refused")[0]["reason"] == reason
     assert deferred == []
     assert tx.requests == []
@@ -198,7 +206,7 @@ def test_connection_state_changed_after_approval_refuses_the_write_at_execute(ch
 
 def test_action_naming_a_secret_needs_an_active_write_credential(monkeypatch):
     monkeypatch.setattr(ActionExecutor, "secret_names", lambda self, *args: ["TOKEN"])
-    _flow, _store, _pol, _tx, _conns, res, _ = _propose()
+    _flow, _store, _pol, _tx, _conns, res, _ = _propose(with_credential=False)
     assert res["blocked"] is True
 
 

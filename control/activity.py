@@ -75,6 +75,7 @@ _AUDIT_ACTIVITY_TO_STATUS: dict[str, str] = {
     "action_blocked": "blocked",
     "policy_blocked": "blocked",
     "action_rejected": "dismissed",
+    "action_dismissed": "dismissed",
     "action_expired": "expired",
 }
 

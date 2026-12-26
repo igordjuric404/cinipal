@@ -27,7 +27,10 @@ from typing import Any
 import uuid
 
 from tools.policy_resolve import TaskOverride, can_set_override, effective_permission as resolve_tool_permission
+from connectors.store import connection_exposes_write_capability, resolve_access_level
+from secrets_store import SecretStore
 from tools.registry import (
+    ClassifiedBy,
     DEFAULT_ORG_ID,
     ToolKind,
     ToolPermission,
@@ -94,6 +97,10 @@ class CheckResult:
     def requires_approval(self) -> bool:
         return self.decision is PolicyDecision.NEEDS_APPROVAL
 
+    @property
+    def identity(self) -> str:
+        return "shared" if self.permission is ToolPermission.ALWAYS_ALLOW else "user"
+
     def to_event_data(self) -> dict[str, Any]:
         return {
             "org_id": self.org_id,
@@ -101,6 +108,7 @@ class CheckResult:
             "stage": self.stage.value,
             "decision": self.decision.value,
             "permission": self.permission.value,
+            "identity": self.identity,
             "reason": self.reason,
             "task_id": self.task_id,
             "actor": self.actor_id,
@@ -503,6 +511,8 @@ def _check_connection_state(
     tool: Any,
     org_id: str,
     tool_kind: ToolKind | None,
+    secret_store: SecretStore | None,
+    has_write_credential: bool | None,
 ) -> str | None:
     """Verify M02 connection health, credentials, and write access when connection state is supplied."""
     conn = connection
@@ -519,10 +529,15 @@ def _check_connection_state(
         elif tool_kind is ToolKind.WRITE:
             return "connection_not_found"
     if conn is None:
+        if tool_kind is ToolKind.WRITE and (secret_store is not None or has_write_credential is not None):
+            return "connection_not_found"
         return None
     conn_org = _row_field(conn, "org_id")
     if conn_org is not None and str(conn_org).strip() != org_id:
         return "connection_wrong_org"
+    access_level = resolve_access_level(_row_field(conn, "access_level"), _row_field(conn, "write_enabled"))
+    if tool_kind is ToolKind.WRITE and access_level == "read_only":
+        return "connection_write_disabled"
     status = str(_row_field(conn, "status", "") or "").strip().lower()
     if status == "credentials_revoked":
         return "connection_credentials_revoked"
@@ -533,8 +548,25 @@ def _check_connection_state(
         return "connection_credentials_revoked"
     if _row_field(conn, "credentials_valid", None) is False:
         return "connection_credentials_revoked"
-    if tool_kind is ToolKind.WRITE and _row_field(conn, "write_enabled", None) is False:
-        return "connection_write_disabled"
+    if tool_kind is ToolKind.WRITE:
+        if has_write_credential is None and secret_store is not None:
+            conn_id = _row_field(conn, "id")
+            has_write_credential = bool(conn_id) and any(
+                row.status == "active"
+                for row in secret_store.repo.list_for_connection(str(conn_id), org_id=org_id, purpose="write")
+            )
+        if has_write_credential is not None:
+            spec = record if record is not None else tool
+            mcp_can_change_systems = (
+                _row_field(conn, "plugin") == "mcp"
+                or _row_field(spec, "classified_by") == ClassifiedBy.MCP_HINT
+                or _row_field(spec, "is_mcp") is True
+            )
+            if not connection_exposes_write_capability(
+                access_level, has_write_credential=has_write_credential,
+                mcp_can_change_systems=mcp_can_change_systems,
+            ):
+                return "connection_write_credential_missing"
     return None
 
 
@@ -605,6 +637,8 @@ def check(
     registry: Any = None,
     connection: Any = None,
     connection_store: Any = None,
+    secret_store: SecretStore | None = None,
+    has_write_credential: bool | None = None,
     stored_permission: ToolPermission | str | None = None,
     approved: bool | None = None,
     action_args: Mapping[str, Any] | None = None,
@@ -739,7 +773,7 @@ def check(
 
     # Check current M02 connection and credential state.
     conn_deny = _check_connection_state(
-        connection, connection_store, record, tool, cleaned_org, tool_kind
+        connection, connection_store, record, tool, cleaned_org, tool_kind, secret_store, has_write_credential,
     )
     if conn_deny is not None:
         return _emit(
@@ -753,6 +787,15 @@ def check(
                 permission=perm,
                 tool_kind=tool_kind,
                 actor_id=actor_id,
+            )
+        )
+
+    if tool_kind is ToolKind.WRITE and (secret_store is not None or has_write_credential is not None) and not explicit_allow:
+        return _emit(
+            CheckResult(
+                decision=PolicyDecision.DENY, reason="write_policy_missing", stage=parsed_stage,
+                tool_id=display_tool, org_id=cleaned_org, task_id=cleaned_task,
+                permission=perm, tool_kind=tool_kind, actor_id=actor_id,
             )
         )
 
@@ -889,6 +932,9 @@ def agent_visible_tools(
     kind: ToolKind | str | None = None,
     override_task_id: str | None = None,
     override_lookup: Callable[[ToolRecord, str], TaskOverride | None] | None = None,
+    connection_store: Any = None,
+    secret_store: SecretStore | None = None,
+    has_write_credential: Callable[[ToolRecord, Any], bool] | None = None,
 ) -> list[ToolRecord]:
     """Return tools visible to the agent for `(org_id, task_id)`, excluding all blocked tools (GOV-005)."""
     if registry is None:
@@ -898,6 +944,19 @@ def agent_visible_tools(
         return []
     visible: list[ToolRecord] = []
     for row in registry.list_tools(cleaned_org, kind=kind):
+        if row.kind is ToolKind.WRITE and connection_store is not None:
+            conn = connection_store.get_connection(row.connection_id, org_id=cleaned_org)
+            if conn is None:
+                continue
+            allowed = check(
+                "request", row, cleaned_org, task_id, policies=policies, registry=registry, connection=conn,
+                secret_store=secret_store,
+                has_write_credential=has_write_credential(row, conn) if has_write_credential is not None else None,
+                override_task_id=override_task_id, override_lookup=override_lookup,
+            )
+            if not allowed.denied:
+                visible.append(row)
+            continue
         selected = _matching_policy((row.id, row.name), cleaned_org, task_id, policies)
         perm, _ = _gate_permission(row, row.default_permission, selected, override_task_id, override_lookup)
         if perm is ToolPermission.BLOCKED:
@@ -1023,6 +1082,8 @@ class PolicyStoreBase:
         registry: Any = None,
         connection: Any = None,
         connection_store: Any = None,
+        secret_store: SecretStore | None = None,
+        has_write_credential: bool | None = None,
         stored_permission: ToolPermission | str | None = None,
         approved: bool | None = None,
         action_args: Mapping[str, Any] | None = None,
@@ -1039,6 +1100,8 @@ class PolicyStoreBase:
             registry=registry,
             connection=connection,
             connection_store=connection_store,
+            secret_store=secret_store,
+            has_write_credential=has_write_credential,
             stored_permission=stored_permission,
             approved=approved,
             action_args=action_args,

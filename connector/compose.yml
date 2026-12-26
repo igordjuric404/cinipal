@@ -23,8 +23,9 @@ services:
       CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
       AGENT_MODEL: ${AGENT_MODEL:-}
       INCIDENT_CHANNEL_PREFIX: ${INCIDENT_CHANNEL_PREFIX:-inc-}
-      # Optional (app/*.py has the same defaults): where a fix runs, and the agent turn limit.
+      # Bootstrap the demo connection URL once; subsequent fixes load the connection row.
       ORDERS_SYNC_URL: ${ORDERS_SYNC_URL:-http://orders-sync:8080}
+      CINIPAL_KEK_PATH: /run/secrets/cinipal_kek
       CONNECTION_HEALTH_S: ${CONNECTION_HEALTH_S:-300}
       AGENT_TURN_TIMEOUT: ${AGENT_TURN_TIMEOUT:-300}
       # Spec 4.3.1: per-run settings.
@@ -66,6 +67,7 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - connector-data:/data
+      - ${CINIPAL_KEK_FILE:-/dev/null}:/run/secrets/cinipal_kek:ro
       # Feature B: the knowledge base. Read-write here; agent containers mount it read-only.
       # At each start the connector copies the repo's kb/ files (the seed) that are missing in it.
       - cinipal-kb:/kb

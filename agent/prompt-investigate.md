@@ -106,6 +106,10 @@ Work in this order:
     system fact worth keeping for future incidents, include it in `memory_candidates`
     (`title`, `body`, `evidence_refs`) so a person can review and approve it. Leave it
     empty when there is nothing new to remember. Never write to `/kb`.
+11. Fill `scratchpad` with the current incident `impact`, `conclusions` (`{text, citation_ids}`),
+    `mitigation_status` (`none`, `proposed`, `approved`, `applied`, `verified`, or `failed`),
+    `mitigation_citations`, `remaining_risk` (`{text, citation_ids}`), and `evidence` (citation ids).
+    Every conclusion, non-`none` mitigation, and remaining-risk item must cite at least one evidence id.
 
 Rules:
 - Use only the component names of the service cards. `component` is where the cause is.

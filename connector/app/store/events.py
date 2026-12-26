@@ -2,6 +2,7 @@
 
 import copy
 import uuid
+from contextlib import nullcontext
 
 from psycopg.types.json import Jsonb
 
@@ -54,6 +55,8 @@ def append_event(
     audit_row: dict | None = None,
     history_row: dict | None = None,
     crypto=None,
+    conn=None,
+    memory_locked: bool = False,
 ) -> dict:
     """Append one event. `audit_row` and `history_row`, if given, are stored in the same transaction."""
     ev_id = event_id or str(uuid.uuid4())
@@ -68,7 +71,7 @@ def append_event(
         stored_data = data_val
 
     if store.is_memory:
-        with store.db.lock:
+        with nullcontext() if memory_locked else store.db.lock:
             row = {
                 "id": ev_id,
                 "org_id": org_id,
@@ -88,7 +91,7 @@ def append_event(
                 store_action_history.insert_in_memory(store.db, history_row)
             return _norm_event(row, crypto=enc)
 
-    with store.connection() as conn:
+    with nullcontext(conn) if conn is not None else store.connection() as conn:
         row = conn.execute(
             """
             INSERT INTO events (
